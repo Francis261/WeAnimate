@@ -1,0 +1,6 @@
+{
+  "name": "WeAnimate",
+  "description": "Frame-by-frame 2D animation studio with multi-layer drawing tools, onion skinning, timeline playback, and real GIF and MP4 video export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

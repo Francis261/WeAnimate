@@ -1,0 +1,498 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.model.BrushStyle
+import com.example.data.model.DrawingTool
+import com.example.data.model.GradientStyle
+import com.example.data.model.GuideMode
+import com.example.data.model.NormalizedPoint
+import com.example.data.model.ProjectData
+import com.example.data.model.SelectMode
+import com.example.data.model.ShapeKind
+import com.example.data.model.StrokeElement
+import com.example.engine.CanvasRenderer
+import com.example.engine.GuideSnapEngine
+import com.example.ui.theme.BrandPink
+import com.example.ui.theme.StudioOutline
+import kotlin.math.hypot
+import kotlin.math.pow
+
+@Composable
+fun InteractiveAnimationCanvas(
+    project: ProjectData,
+    currentFrameIndex: Int,
+    activeLayerIndex: Int,
+    activeTool: DrawingTool,
+    brushColorArgb: Long,
+    brushSizeNorm: Float,
+    brushOpacity: Float,
+    brushStyle: BrushStyle,
+    brushStabilizer: Float = 0.25f,
+    shapeKind: ShapeKind,
+    shapeFilled: Boolean,
+    gradientStyle: GradientStyle = GradientStyle.NONE,
+    gradientEndColorArgb: Long? = null,
+    selectMode: SelectMode,
+    selectedElementId: String?,
+    selectedElementIds: Set<String> = emptySet(),
+    isPlaying: Boolean,
+    isFullscreen: Boolean,
+    revision: Int,
+    zoom: Float,
+    panOffset: Offset,
+    flipHorizontal: Boolean = false,
+    flipVertical: Boolean = false,
+    stylusOnlyMode: Boolean = false,
+    pressureCurve: Float = 1f,
+    applyCamera: Boolean = false,
+    showCameraViewfinder: Boolean = false,
+    showGuides: Boolean = false,
+    onZoomPanChange: (Float, Offset) -> Unit,
+    onStrokeCommit: (StrokeElement) -> Unit,
+    onFillTap: (normX: Float, normY: Float) -> Unit,
+    onEyedropperTap: (normX: Float, normY: Float) -> Unit,
+    onSelectTap: (normX: Float, normY: Float) -> Unit,
+    onSelectDrag: (dxNorm: Float, dyNorm: Float) -> Unit,
+    onLassoCommit: (List<NormalizedPoint>) -> Unit = {},
+    onSmudgeStart: (normX: Float, normY: Float) -> Unit = { _, _ -> },
+    onTwoFingerUndo: () -> Unit = {},
+    onThreeFingerRedo: () -> Unit = {},
+    onToggleFullscreen: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var activeStroke by remember { mutableStateOf<StrokeElement?>(null) }
+    var lassoPolygon by remember { mutableStateOf<List<NormalizedPoint>>(emptyList()) }
+
+    val currentTool by rememberUpdatedState(activeTool)
+    val currentColor by rememberUpdatedState(brushColorArgb)
+    val currentSize by rememberUpdatedState(brushSizeNorm)
+    val currentOpacity by rememberUpdatedState(brushOpacity)
+    val currentStyle by rememberUpdatedState(brushStyle)
+    val currentStabilizer by rememberUpdatedState(brushStabilizer)
+    val currentShape by rememberUpdatedState(shapeKind)
+    val currentFilled by rememberUpdatedState(shapeFilled)
+    val currentGradientStyle by rememberUpdatedState(gradientStyle)
+    val currentGradientEnd by rememberUpdatedState(gradientEndColorArgb)
+    val currentSelectMode by rememberUpdatedState(selectMode)
+    val currentSelectedId by rememberUpdatedState(selectedElementId)
+    val currentSelectedIds by rememberUpdatedState(selectedElementIds)
+    val currentProject by rememberUpdatedState(project)
+    val currentFrameIdx by rememberUpdatedState(currentFrameIndex)
+    val currentLayerIdx by rememberUpdatedState(activeLayerIndex)
+    val playingState by rememberUpdatedState(isPlaying)
+    val currentZoom by rememberUpdatedState(zoom)
+    val currentPan by rememberUpdatedState(panOffset)
+    val currentStylusOnly by rememberUpdatedState(stylusOnlyMode)
+    val currentPressureCurve by rememberUpdatedState(pressureCurve)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        val ratio = project.aspectRatio.coerceIn(0.4f, 2.5f)
+        val fitModifier = if (maxWidth / maxHeight > ratio) {
+            Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = true)
+        } else {
+            Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = false)
+        }
+
+        Box(
+            modifier = fitModifier
+                .graphicsLayer {
+                    scaleX = zoom * if (flipHorizontal) -1f else 1f
+                    scaleY = zoom * if (flipVertical) -1f else 1f
+                    translationX = panOffset.x
+                    translationY = panOffset.y
+                }
+                .shadow(14.dp, RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(10.dp))
+                .border(
+                    width = if (project.onionSkin.enabled && !isPlaying) 1.5.dp else 1.dp,
+                    color = if (project.onionSkin.enabled && !isPlaying) BrandPink.copy(alpha = 0.55f) else StudioOutline,
+                    shape = RoundedCornerShape(10.dp),
+                )
+                .background(Color(project.backgroundColorArgb))
+                .testTag("animation_drawing_canvas"),
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(project.id, currentFrameIndex, activeLayerIndex) {
+                        awaitEachGesture {
+                            val firstDown = awaitFirstDown(requireUnconsumed = false)
+                            val canvasW = size.width.toFloat().coerceAtLeast(1f)
+                            val canvasH = size.height.toFloat().coerceAtLeast(1f)
+
+                            if (playingState) {
+                                do {
+                                    val e = awaitPointerEvent()
+                                } while (e.changes.any { it.pressed })
+                                return@awaitEachGesture
+                            }
+
+                            val isPalmPanOnly = currentStylusOnly && firstDown.type != PointerType.Stylus
+                            var isMultiTouch = false
+                            var maxPointerCount = 1
+                            var totalMultiMove = 0f
+                            val gestureStartMs = System.currentTimeMillis()
+                            val rawStart = NormalizedPoint(
+                                (firstDown.position.x / canvasW).coerceIn(-0.05f, 1.05f),
+                                (firstDown.position.y / canvasH).coerceIn(-0.05f, 1.05f),
+                                pressure = 0.55f,
+                            )
+                            val tool = currentTool
+
+                            val startNorm = if (!isPalmPanOnly && (tool == DrawingTool.DRAW || tool == DrawingTool.SHAPES) &&
+                                (currentProject.guideConfig.mode == GuideMode.RULER || currentProject.guideConfig.mode == GuideMode.ELLIPSE)
+                            ) {
+                                GuideSnapEngine.snapPointToGuide(rawStart, rawStart, currentProject.guideConfig)
+                            } else rawStart
+
+                            val points = mutableListOf(startNorm)
+                            val lassoPts = mutableListOf<NormalizedPoint>()
+                            var lastPos = firstDown.position
+                            var lastTimeMs = System.currentTimeMillis()
+                            var dragged = false
+                            var draggingLassoSelection = false
+
+                            if (!isPalmPanOnly && tool == DrawingTool.SELECT) {
+                                if (currentSelectMode == SelectMode.STROKE) {
+                                    onSelectTap(startNorm.x, startNorm.y)
+                                } else if (currentSelectMode == SelectMode.LASSO) {
+                                    val frame = currentProject.layers.getOrNull(currentLayerIdx)?.frames?.getOrNull(currentFrameIdx)
+                                    val hitSel = if (frame != null && currentSelectedIds.isNotEmpty()) {
+                                        val hitEl = CanvasRenderer.findElementAt(frame, startNorm.x, startNorm.y)
+                                        hitEl != null && hitEl.id in currentSelectedIds
+                                    } else false
+                                    if (hitSel) {
+                                        draggingLassoSelection = true
+                                    } else {
+                                        lassoPts.add(startNorm)
+                                        lassoPolygon = lassoPts.toList()
+                                    }
+                                }
+                            }
+
+                            if (!isPalmPanOnly && (tool == DrawingTool.DRAW || tool == DrawingTool.ERASER)) {
+                                if (tool == DrawingTool.DRAW && currentStyle == BrushStyle.SMUDGE) {
+                                    onSmudgeStart(rawStart.x.coerceIn(0f, 1f), rawStart.y.coerceIn(0f, 1f))
+                                }
+                                activeStroke = StrokeElement(
+                                    points = points.toList(),
+                                    colorArgb = currentColor,
+                                    strokeWidthNorm = currentSize,
+                                    opacity = currentOpacity,
+                                    brushStyle = currentStyle,
+                                    isEraser = tool == DrawingTool.ERASER,
+                                    tapered = currentStyle == BrushStyle.INK,
+                                )
+                            } else if (!isPalmPanOnly && tool == DrawingTool.SHAPES) {
+                                activeStroke = StrokeElement(
+                                    points = listOf(startNorm, startNorm),
+                                    colorArgb = currentColor,
+                                    strokeWidthNorm = currentSize,
+                                    opacity = currentOpacity,
+                                    brushStyle = BrushStyle.PEN,
+                                    shapeKind = currentShape,
+                                    shapeFilled = currentFilled,
+                                    gradientStyle = if (currentFilled) currentGradientStyle else GradientStyle.NONE,
+                                    gradientEndColorArgb = if (currentFilled) currentGradientEnd else null,
+                                )
+                            }
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount > maxPointerCount) maxPointerCount = pressedCount
+
+                                if (pressedCount >= 2) {
+                                    isMultiTouch = true
+                                    activeStroke = null
+                                    lassoPolygon = emptyList()
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    totalMultiMove += hypot(panChange.x, panChange.y) + kotlin.math.abs(zoomChange - 1f) * 80f
+                                    if (zoomChange != 1f || panChange != Offset.Zero) {
+                                        val nextZoom = (currentZoom * zoomChange).coerceIn(0.85f, 4f)
+                                        val maxPan = (nextZoom - 0.8f) * canvasW * 0.6f
+                                        val nextPan = Offset(
+                                            (currentPan.x + panChange.x).coerceIn(-maxPan, maxPan),
+                                            (currentPan.y + panChange.y).coerceIn(-maxPan, maxPan),
+                                        )
+                                        onZoomPanChange(nextZoom, nextPan)
+                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    }
+                                    if (event.changes.none { it.pressed }) break
+                                    continue
+                                }
+
+                                if (pressedCount == 0) break
+
+                                if (!isMultiTouch && isPalmPanOnly) {
+                                    val change = event.changes.firstOrNull { it.id == firstDown.id } ?: event.changes.first()
+                                    val pos = change.position
+                                    val panDelta = pos - lastPos
+                                    if (panDelta != Offset.Zero) {
+                                        val maxPan = (currentZoom.coerceAtLeast(1f) - 0.5f) * canvasW * 0.85f
+                                        val nextPan = Offset(
+                                            (currentPan.x + panDelta.x).coerceIn(-maxPan, maxPan),
+                                            (currentPan.y + panDelta.y).coerceIn(-maxPan, maxPan),
+                                        )
+                                        onZoomPanChange(currentZoom, nextPan)
+                                        lastPos = pos
+                                        change.consume()
+                                    }
+                                    continue
+                                }
+
+                                if (!isMultiTouch) {
+                                    val change = event.changes.firstOrNull { it.id == firstDown.id } ?: event.changes.first()
+                                    val pos = change.position
+                                    val dist = hypot(pos.x - lastPos.x, pos.y - lastPos.y)
+                                    val nowMs = System.currentTimeMillis()
+                                    val dt = (nowMs - lastTimeMs).coerceAtLeast(1L).toFloat()
+                                    val velocity = dist / dt
+                                    val rawP = (1.30f - velocity * 0.42f).coerceIn(0.28f, 1.32f)
+                                    val pressure = ((rawP / 1.32f).pow(currentPressureCurve.coerceIn(0.5f, 2.0f)) * 1.32f).coerceIn(0.25f, 1.45f)
+                                    val rawX = (pos.x / canvasW).coerceIn(-0.08f, 1.08f)
+                                    val rawY = (pos.y / canvasH).coerceIn(-0.08f, 1.08f)
+                                    val norm = NormalizedPoint(x = rawX, y = rawY, pressure = pressure)
+                                    when (tool) {
+                                        DrawingTool.DRAW, DrawingTool.ERASER -> {
+                                            if (dist >= 2.5f) {
+                                                val snapped = if (tool == DrawingTool.DRAW) {
+                                                    GuideSnapEngine.snapPointToGuide(norm, startNorm, currentProject.guideConfig)
+                                                } else norm
+                                                // Live lazy-brush stabilizer (exponential moving average)
+                                                val s = currentStabilizer.coerceIn(0f, 0.85f)
+                                                val prev = points.last()
+                                                val alpha = 1f - s
+                                                val smoothed = NormalizedPoint(
+                                                    x = prev.x + (snapped.x - prev.x) * alpha,
+                                                    y = prev.y + (snapped.y - prev.y) * alpha,
+                                                    pressure = pressure,
+                                                )
+                                                points.add(smoothed)
+                                                activeStroke = activeStroke?.copy(
+                                                    colorArgb = currentColor,
+                                                    points = points.toList(),
+                                                )
+                                                lastPos = pos
+                                                lastTimeMs = nowMs
+                                                dragged = true
+                                            }
+                                            change.consume()
+                                        }
+                                        DrawingTool.SHAPES -> {
+                                            if (dist >= 2f) {
+                                                val snappedEnd = GuideSnapEngine.snapPointToGuide(norm, startNorm, currentProject.guideConfig)
+                                                activeStroke = activeStroke?.copy(points = listOf(startNorm, snappedEnd))
+                                                lastPos = pos
+                                                dragged = true
+                                            }
+                                            change.consume()
+                                        }
+                                        DrawingTool.SELECT -> {
+                                            if (currentSelectMode == SelectMode.LASSO && !draggingLassoSelection) {
+                                                if (dist >= 5f) {
+                                                    lassoPts.add(norm)
+                                                    lassoPolygon = lassoPts.toList()
+                                                    lastPos = pos
+                                                    dragged = true
+                                                }
+                                            } else {
+                                                val dx = (pos.x - lastPos.x) / canvasW
+                                                val dy = (pos.y - lastPos.y) / canvasH
+                                                if (kotlin.math.abs(dx) > 0.001f || kotlin.math.abs(dy) > 0.001f) {
+                                                    onSelectDrag(dx, dy)
+                                                    lastPos = pos
+                                                    dragged = true
+                                                }
+                                            }
+                                            change.consume()
+                                        }
+                                        DrawingTool.FILL, DrawingTool.EYEDROPPER -> {
+                                            change.consume()
+                                        }
+                                        else -> {}
+                                    }
+                                }
+                            }
+
+                            val elapsed = System.currentTimeMillis() - gestureStartMs
+                            if (isMultiTouch) {
+                                // Pro quick-tap gestures: 2-finger tap = Undo, 3-finger tap = Redo
+                                if (elapsed < 340L && totalMultiMove < 26f) {
+                                    if (maxPointerCount >= 3) onThreeFingerRedo()
+                                    else if (maxPointerCount == 2) onTwoFingerUndo()
+                                }
+                            } else if (!isPalmPanOnly) {
+                                when (tool) {
+                                    DrawingTool.DRAW, DrawingTool.ERASER -> {
+                                        activeStroke?.let { if (it.points.isNotEmpty()) onStrokeCommit(it) }
+                                    }
+                                    DrawingTool.SHAPES -> {
+                                        if (dragged) activeStroke?.let { onStrokeCommit(it) }
+                                    }
+                                    DrawingTool.SELECT -> {
+                                        if (currentSelectMode == SelectMode.LASSO && !draggingLassoSelection) {
+                                            if (lassoPts.size >= 3) onLassoCommit(lassoPts.toList())
+                                        }
+                                    }
+                                    DrawingTool.FILL -> {
+                                        onFillTap(startNorm.x.coerceIn(0f, 1f), startNorm.y.coerceIn(0f, 1f))
+                                    }
+                                    DrawingTool.EYEDROPPER -> {
+                                        onEyedropperTap(startNorm.x.coerceIn(0f, 1f), startNorm.y.coerceIn(0f, 1f))
+                                    }
+                                    else -> {}
+                                }
+                            }
+                            activeStroke = null
+                            lassoPolygon = emptyList()
+                        }
+                    },
+            ) {
+                val rev = revision
+                if (rev >= 0) {
+                    drawIntoCanvas { canvas ->
+                        CanvasRenderer.drawProjectFrame(
+                            canvas = canvas.nativeCanvas,
+                            project = project,
+                            frameIndex = currentFrameIndex,
+                            width = size.width,
+                            height = size.height,
+                            includeOnionSkin = !isPlaying && project.onionSkin.enabled,
+                            includeGrid = project.showGrid && !isPlaying,
+                            activeLayerIndex = activeLayerIndex,
+                            activeStroke = activeStroke,
+                            showSymmetryGuides = !isPlaying && project.symmetryMode != com.example.data.model.SymmetryMode.OFF,
+                            selectedElementId = if (!isPlaying) currentSelectedId else null,
+                            selectedElementIds = if (!isPlaying) currentSelectedIds else emptySet(),
+                            lassoPolygon = if (!isPlaying) lassoPolygon else emptyList(),
+                            applyCamera = applyCamera,
+                            showCameraViewfinder = showCameraViewfinder,
+                            showGuides = showGuides && !isPlaying,
+                        )
+                    }
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(4.dp),
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0xAA16161D),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        ) {
+            IconButton(
+                onClick = onToggleFullscreen,
+                modifier = Modifier.testTag("toggle_fullscreen_preview"),
+            ) {
+                Icon(
+                    imageVector = if (isFullscreen) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
+                    contentDescription = stringResource(R.string.action_fullscreen),
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun FrameThumbnailCanvas(
+    project: ProjectData,
+    layerIndex: Int,
+    frameIndex: Int,
+    revision: Int,
+    modifier: Modifier = Modifier,
+) {
+    val layer = project.layers.getOrNull(layerIndex)
+    Canvas(modifier = modifier) {
+        val rev = revision
+        if (rev >= 0 && layer != null) {
+            drawIntoCanvas { canvas ->
+                val nc = canvas.nativeCanvas
+                nc.drawColor(project.backgroundColorArgb.toInt())
+                CanvasRenderer.drawLayerFrame(
+                    canvas = nc,
+                    layer = layer,
+                    frameIndex = frameIndex,
+                    width = size.width,
+                    height = size.height,
+                    tintColorArgb = null,
+                    alphaMultiplier = 1f,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ProjectPosterCanvas(
+    project: ProjectData,
+    frameIndex: Int,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        drawIntoCanvas { canvas ->
+            CanvasRenderer.drawProjectFrame(
+                canvas = canvas.nativeCanvas,
+                project = project,
+                frameIndex = frameIndex,
+                width = size.width,
+                height = size.height,
+                includeOnionSkin = false,
+                includeGrid = project.showGrid && project.layers.all { it.backgroundGradientTopArgb == null },
+                activeLayerIndex = (project.layers.size - 1).coerceAtLeast(0),
+            )
+        }
+    }
+}
