@@ -50,6 +50,22 @@ enum class FrameTag(val label: String, val shortLabel: String, val colorArgb: Lo
     INBETWEEN("In-Between", "I", 0xFF06D6A0),
 }
 
+enum class KeyframeEasing(val label: String) {
+    LINEAR("Linear"),
+    SMOOTH("Smooth"),
+    BOUNCE("Bounce"),
+    HOLD("Hold"),
+}
+
+enum class SceneTransition(val label: String) {
+    CUT("Cut"),
+    CROSSFADE("Fade"),
+    DIP_BLACK("Dip Black"),
+    WIPE_LEFT("Wipe"),
+    SLIDE_LEFT("Slide"),
+    FLASH_WHITE("Flash"),
+}
+
 enum class ShapeKind(val label: String) {
     OVAL("Circle"),
     RECT("Square"),
@@ -84,6 +100,45 @@ enum class TweenEasing(val label: String) {
 enum class FillMode(val label: String) {
     BUCKET("Bucket"),
     LAYER("Whole Layer"),
+}
+
+enum class TextFontFamily(val label: String) {
+    SANS("Sans"),
+    SERIF("Serif"),
+    MONO("Mono"),
+    ROUNDED("Rounded"),
+    CONDENSED("Condensed"),
+    CURSIVE("Script"),
+}
+
+enum class TextStylePreset(val label: String) {
+    PLAIN("Regular"),
+    BOLD("Bold"),
+    ITALIC("Italic"),
+    BOLD_ITALIC("Bold Italic"),
+    OUTLINE("Outline"),
+    BOXED("Boxed"),
+    NEON("Neon"),
+}
+
+enum class TextEffectKind(val label: String) {
+    NONE("None"),
+    SHADOW("Shadow"),
+    GLOW("Glow"),
+    OUTLINE("Stroke"),
+    GRADIENT("Gradient"),
+    CHROME("Chrome"),
+    COMIC_POP("Comic Pop"),
+}
+
+enum class TextAnimationKind(val label: String, val summary: String) {
+    NONE("None", "Static text"),
+    FADE_IN("Fade In", "Smooth opacity reveal"),
+    TYPEWRITER("Typewriter", "Types letter by letter"),
+    BOUNCE("Bounce", "Elastic vertical drop-in"),
+    SLIDE_UP("Slide Up", "Glides upward smoothly"),
+    ZOOM_POP("Zoom Pop", "Scales in with overshoot"),
+    WAVE("Wave", "Playful sway & bob"),
 }
 
 enum class SelectMode(val label: String) {
@@ -161,6 +216,13 @@ data class StrokeElement(
     val shapeFilled: Boolean = false,
     val textContent: String? = null,
     val textSizeNorm: Float = 0.08f,
+    val textFont: TextFontFamily = TextFontFamily.SANS,
+    val textStyle: TextStylePreset = TextStylePreset.BOLD,
+    val textEffect: TextEffectKind = TextEffectKind.NONE,
+    val textEffectColorArgb: Long? = null,
+    val textAnimation: TextAnimationKind = TextAnimationKind.NONE,
+    val textLetterSpacing: Float = 0f,
+    val textRotationDeg: Float = 0f,
     val fillColorArgb: Long? = null,
     val fillBitmapPath: String? = null,
     val gradientStyle: GradientStyle = GradientStyle.NONE,
@@ -174,6 +236,8 @@ data class LayerTransform(
     val offsetY: Float = 0f,
     val scale: Float = 1f,
     val rotationDeg: Float = 0f,
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
 )
 
 data class CameraKeyframe(
@@ -211,6 +275,7 @@ data class FrameData(
     val holdCount: Int = 1,
     val tag: FrameTag = FrameTag.NONE,
     val label: String = "",
+    val keyframeEasing: KeyframeEasing = KeyframeEasing.SMOOTH,
 )
 
 enum class VisemeShape(val label: String, val code: String) {
@@ -228,6 +293,39 @@ enum class MotionPathPreset(val label: String) {
     LINEAR_SLIDE("Linear Slide"),
     ORBIT("Orbit Loop"),
 }
+
+enum class ParticlePreset(val label: String, val defaultColorArgb: Long, val defaultSecondaryArgb: Long) {
+    RAIN("Rain", 0xFF7FD8FF, 0xFF3DA5D9),
+    SNOW("Snow", 0xFFFFFFFF, 0xFFD9F0FF),
+    SPARKLES("Sparkles", 0xFFFFE066, 0xFFFFFFFF),
+    DUST("Dust Puffs", 0xFFD6CCC2, 0xFFEDE0D4),
+    CONFETTI("Confetti", 0xFFFF1F71, 0xFF00D4FF),
+    EMBERS("Embers", 0xFFFF6B35, 0xFFFFD166),
+}
+
+enum class HarmonyMode(val label: String) {
+    COMPLEMENTARY("Complement"),
+    ANALOGOUS("Analogous"),
+    TRIADIC("Triadic"),
+    MONOCHROME("Mono"),
+}
+
+data class PaletteSet(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val colors: List<Long>,
+    val isBuiltIn: Boolean = false,
+)
+
+data class LayerRigConfig(
+    val enabled: Boolean = false,
+    val pivotX: Float = 0.5f,
+    val pivotY: Float = 0.65f,
+    val jointX: Float = 0.5f,
+    val jointY: Float = 0.35f,
+    val swingStartDeg: Float = -22f,
+    val swingEndDeg: Float = 22f,
+)
 
 data class LayerEffectConfig(
     val brightness: Float = 0f,       // -100..100
@@ -264,6 +362,9 @@ data class LayerData(
     val backgroundGradientTopArgb: Long? = null,
     val backgroundGradientBottomArgb: Long? = null,
     val effects: LayerEffectConfig = LayerEffectConfig(),
+    val parallaxDepth: Float = 1.0f,
+    val rigConfig: LayerRigConfig = LayerRigConfig(),
+    val parentLayerId: String? = null,
 )
 
 data class OnionSkinConfig(
@@ -302,6 +403,132 @@ data class SymbolItem(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
+enum class ScreenOverlayMode(val label: String) {
+    NONE("Clean"),
+    VIGNETTE("Vignette"),
+    FILM_GRAIN("Film Grain"),
+    SCANLINES("Scanlines"),
+    HALFTONE("Halftone"),
+    PAPER_TEXTURE("Paper"),
+}
+
+data class ScreenOverlayConfig(
+    val mode: ScreenOverlayMode = ScreenOverlayMode.NONE,
+    val intensity: Float = 0.45f,
+)
+
+enum class ActionBurstPreset(val label: String) {
+    RADIAL_SPEED("Speed Lines"),
+    WHIP_LINES("Whip Pan"),
+    IMPACT_FLASH("Impact Flash"),
+    STAR_BURST("Comic Burst"),
+}
+
+enum class ModelSheetPreset(val label: String, val headUnits: Float) {
+    OFF("Off", 0f),
+    CHIBI_3("3-Head Chibi", 3f),
+    CARTOON_5("5-Head Toon", 5f),
+    HEROIC_75("7.5-Head Hero", 7.5f),
+}
+
+enum class SquashStretchPreset(val label: String, val description: String) {
+    BOUNCE_SQUASH("Bounce", "Tall launch → flat impact squash → recovery"),
+    ANTICIPATION("Anticipation", "Crouch squash before snapping tall"),
+    OVERSHOOT("Overshoot", "Elastic pop past target then settle"),
+    IMPACT_PULSE("Impact Pop", "Sharp hit-frame expand & settle"),
+    SPEED_SMEAR("Smear Trail", "Directional motion ghosts behind strokes"),
+}
+
+enum class CyclePreset(val label: String) {
+    WALK("Walk"),
+    RUN("Run"),
+    SNEAK("Sneak"),
+    JUMP("Jump"),
+    IDLE("Idle"),
+    WAVE("Wave"),
+}
+
+enum class CelShadeMode(val label: String) {
+    SHADOW("Cel Shadow"),
+    RIM_LIGHT("Rim Light"),
+    DUAL_TONE("Shadow + Rim"),
+}
+
+enum class SafeZoneMode(val label: String) {
+    OFF("Off"),
+    TIKTOK_REELS("Reels / TikTok"),
+    YOUTUBE_SHORTS("YT Shorts"),
+    BROADCAST_TV("TV Safe"),
+}
+
+enum class LetterboxPreset(val label: String, val targetRatio: Float) {
+    OFF("Off", 0f),
+    CINEMA_235("2.35:1 Cinema", 2.35f),
+    WIDESCREEN_185("1.85:1 Film", 1.85f),
+    CLASSIC_43("4:3 Pillar", 4f / 3f),
+}
+
+enum class TransitionPreset(val label: String) {
+    FADE_IN("Fade In"),
+    FADE_OUT("Fade Out"),
+    IRIS_CLOSE("Iris Close"),
+    IRIS_OPEN("Iris Open"),
+    WIPE_LEFT("Wipe"),
+    FLASH_WHITE("Flash"),
+    GLITCH_BARS("Glitch"),
+    IMPACT_SHAKE("Hit Shake"),
+}
+
+data class SceneData(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val fps: Int = 12,
+    val frameCount: Int = 8,
+    val backgroundColorArgb: Long = 0xFFFFFFFF,
+    val layers: List<LayerData> = emptyList(),
+    val cameraKeyframes: List<CameraKeyframe> = emptyList(),
+    val sceneMarkers: List<SceneMarker> = emptyList(),
+    val audioTrack: AudioTrackData? = null,
+    val sfxClips: List<SfxClip> = emptyList(),
+    val loopInFrame: Int? = null,
+    val loopOutFrame: Int? = null,
+    val screenOverlay: ScreenOverlayConfig = ScreenOverlayConfig(),
+    val letterboxPreset: LetterboxPreset = LetterboxPreset.OFF,
+    val safeZoneMode: SafeZoneMode = SafeZoneMode.OFF,
+    val transitionOut: SceneTransition = SceneTransition.CUT,
+    val transitionFrames: Int = 4,
+    val audioFadeInMs: Long = 0L,
+    val audioFadeOutMs: Long = 0L,
+    val sfxMasterVolume: Float = 1f,
+) {
+    val durationSeconds: Float
+        get() = if (fps > 0) {
+            var total = 0
+            for (i in 0 until frameCount) {
+                var maxHold = 1
+                for (l in layers) {
+                    val h = l.frames.getOrNull(i)?.holdCount ?: 1
+                    if (h > maxHold) maxHold = h
+                }
+                total += maxHold.coerceIn(1, 8)
+            }
+            total.coerceAtLeast(1).toFloat() / fps.toFloat()
+        } else 0f
+
+    fun formattedShortDuration(): String {
+        val secs = durationSeconds
+        val mins = (secs / 60).toInt()
+        val s = kotlin.math.ceil(secs.toDouble()).toInt().coerceAtLeast(1)
+        return "%02d:%02d".format(mins, s % 60)
+    }
+}
+
+data class ResolvedSceneFrame(
+    val sceneProject: ProjectData,
+    val localFrameIndex: Int,
+    val holdCount: Int,
+)
+
 data class ProjectData(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
@@ -321,9 +548,253 @@ data class ProjectData(
     val sceneMarkers: List<SceneMarker> = emptyList(),
     val referenceImagePath: String? = null,
     val guideConfig: GuideConfig = GuideConfig(),
+    val screenOverlay: ScreenOverlayConfig = ScreenOverlayConfig(),
+    val modelSheetPreset: ModelSheetPreset = ModelSheetPreset.OFF,
+    val safeZoneMode: SafeZoneMode = SafeZoneMode.OFF,
+    val letterboxPreset: LetterboxPreset = LetterboxPreset.OFF,
+    val scenes: List<SceneData> = emptyList(),
+    val activeSceneIndex: Int = 0,
+    val transitionOut: SceneTransition = SceneTransition.CUT,
+    val transitionFrames: Int = 4,
+    val audioFadeInMs: Long = 0L,
+    val audioFadeOutMs: Long = 0L,
+    val sfxMasterVolume: Float = 1f,
     val updatedAt: Long = System.currentTimeMillis(),
     val createdAt: Long = System.currentTimeMillis(),
 ) {
+    /**
+     * Captures the live active timeline fields into a [SceneData] snapshot.
+     */
+    fun snapshotActiveScene(): SceneData {
+        val existing = scenes.getOrNull(activeSceneIndex.coerceIn(0, (scenes.size - 1).coerceAtLeast(0)))
+        return SceneData(
+            id = existing?.id?.ifBlank { UUID.randomUUID().toString() } ?: UUID.randomUUID().toString(),
+            name = existing?.name?.ifBlank { "Scene 1" } ?: "Scene 1",
+            fps = fps,
+            frameCount = frameCount,
+            backgroundColorArgb = backgroundColorArgb,
+            layers = layers,
+            cameraKeyframes = cameraKeyframes,
+            sceneMarkers = sceneMarkers,
+            audioTrack = audioTrack,
+            sfxClips = sfxClips,
+            loopInFrame = loopInFrame,
+            loopOutFrame = loopOutFrame,
+            screenOverlay = screenOverlay,
+            letterboxPreset = letterboxPreset,
+            safeZoneMode = safeZoneMode,
+            transitionOut = transitionOut,
+            transitionFrames = transitionFrames,
+            audioFadeInMs = audioFadeInMs,
+            audioFadeOutMs = audioFadeOutMs,
+            sfxMasterVolume = sfxMasterVolume,
+        )
+    }
+
+    /**
+     * Always returns >= 1 scene with the active slot synchronized to top-level project fields.
+     */
+    fun normalizedScenes(): List<SceneData> {
+        val currentSnap = snapshotActiveScene()
+        if (scenes.isEmpty()) return listOf(currentSnap)
+        val safeIdx = activeSceneIndex.coerceIn(0, scenes.lastIndex)
+        return scenes.toMutableList().apply { set(safeIdx, currentSnap) }
+    }
+
+    val totalSceneCount: Int
+        get() = scenes.size.coerceAtLeast(1)
+
+    val activeSceneName: String
+        get() = normalizedScenes().getOrNull(activeSceneIndex.coerceIn(0, totalSceneCount - 1))?.name ?: "Scene 1"
+
+    val totalFramesAcrossAllScenes: Int
+        get() = normalizedScenes().sumOf { it.frameCount }
+
+    /**
+     * Applies a target [SceneData] onto the top-level active timeline fields.
+     */
+    fun projectWithActiveScene(list: List<SceneData>, targetIdx: Int): ProjectData {
+        val safeIdx = targetIdx.coerceIn(0, list.lastIndex)
+        val scene = list[safeIdx]
+        return copy(
+            scenes = list,
+            activeSceneIndex = safeIdx,
+            fps = scene.fps,
+            frameCount = scene.frameCount.coerceAtLeast(1),
+            backgroundColorArgb = scene.backgroundColorArgb,
+            layers = scene.layers.ifEmpty {
+                listOf(LayerData(name = "Layer 1", frames = List(scene.frameCount.coerceAtLeast(1)) { FrameData() }))
+            },
+            cameraKeyframes = scene.cameraKeyframes,
+            sceneMarkers = scene.sceneMarkers,
+            audioTrack = scene.audioTrack,
+            sfxClips = scene.sfxClips,
+            loopInFrame = scene.loopInFrame,
+            loopOutFrame = scene.loopOutFrame,
+            screenOverlay = scene.screenOverlay,
+            letterboxPreset = scene.letterboxPreset,
+            safeZoneMode = scene.safeZoneMode,
+            transitionOut = scene.transitionOut,
+            transitionFrames = scene.transitionFrames,
+            audioFadeInMs = scene.audioFadeInMs,
+            audioFadeOutMs = scene.audioFadeOutMs,
+            sfxMasterVolume = scene.sfxMasterVolume,
+        )
+    }
+
+    fun switchToScene(index: Int): ProjectData {
+        val list = normalizedScenes()
+        val safeIdx = index.coerceIn(0, list.lastIndex)
+        if (safeIdx == activeSceneIndex.coerceIn(0, list.lastIndex) && scenes.isNotEmpty()) {
+            return copy(scenes = list, activeSceneIndex = safeIdx)
+        }
+        return projectWithActiveScene(list, safeIdx)
+    }
+
+    fun addScene(
+        name: String,
+        newFrameCount: Int = 8,
+        newFps: Int = fps,
+        newBackgroundColorArgb: Long = backgroundColorArgb,
+        copyBackgroundLayers: Boolean = false,
+    ): ProjectData {
+        val list = normalizedScenes().toMutableList()
+        val count = newFrameCount.coerceIn(2, 60)
+        val cleanName = name.trim().ifBlank { "Scene ${list.size + 1}" }.take(28)
+        val baseLayers = mutableListOf<LayerData>()
+        if (copyBackgroundLayers) {
+            val active = list[activeSceneIndex.coerceIn(0, list.lastIndex)]
+            active.layers.filter { it.isBackgroundFill || !it.staticImagePath.isNullOrBlank() }.forEach { bg ->
+                baseLayers.add(
+                    bg.copy(
+                        id = UUID.randomUUID().toString(),
+                        frames = List(count) { FrameData() },
+                    )
+                )
+            }
+        }
+        baseLayers.add(
+            LayerData(
+                name = "Layer 1",
+                frames = List(count) { FrameData() },
+            )
+        )
+        val newScene = SceneData(
+            name = cleanName,
+            fps = newFps.coerceIn(4, 60),
+            frameCount = count,
+            backgroundColorArgb = newBackgroundColorArgb,
+            layers = baseLayers,
+        )
+        list.add(newScene)
+        return projectWithActiveScene(list, list.lastIndex)
+    }
+
+    fun duplicateScene(index: Int): ProjectData {
+        val list = normalizedScenes().toMutableList()
+        val safeIdx = index.coerceIn(0, list.lastIndex)
+        val src = list[safeIdx]
+        val clonedLayers = src.layers.map { layer ->
+            layer.copy(
+                id = UUID.randomUUID().toString(),
+                frames = layer.frames.map { f ->
+                    f.copy(
+                        id = UUID.randomUUID().toString(),
+                        elements = f.elements.map { el -> el.copy(id = UUID.randomUUID().toString()) },
+                    )
+                },
+            )
+        }
+        val clone = src.copy(
+            id = UUID.randomUUID().toString(),
+            name = "${src.name.take(20)} Copy",
+            layers = clonedLayers,
+            sfxClips = src.sfxClips.map { it.copy(id = UUID.randomUUID().toString()) },
+        )
+        val insertIdx = (safeIdx + 1).coerceAtMost(list.size)
+        list.add(insertIdx, clone)
+        return projectWithActiveScene(list, insertIdx)
+    }
+
+    fun renameScene(index: Int, newName: String): ProjectData {
+        val list = normalizedScenes().toMutableList()
+        val safeIdx = index.coerceIn(0, list.lastIndex)
+        val trimmed = newName.trim().take(28)
+        if (trimmed.isEmpty()) return copy(scenes = list)
+        list[safeIdx] = list[safeIdx].copy(name = trimmed)
+        return copy(scenes = list)
+    }
+
+    fun updateSceneBackground(index: Int, bgArgb: Long): ProjectData {
+        val list = normalizedScenes().toMutableList()
+        val safeIdx = index.coerceIn(0, list.lastIndex)
+        list[safeIdx] = list[safeIdx].copy(backgroundColorArgb = bgArgb)
+        return if (safeIdx == activeSceneIndex.coerceIn(0, list.lastIndex)) {
+            copy(scenes = list, backgroundColorArgb = bgArgb)
+        } else {
+            copy(scenes = list)
+        }
+    }
+
+    fun updateSceneTransition(index: Int, transition: SceneTransition, durationFrames: Int = 4): ProjectData {
+        val list = normalizedScenes().toMutableList()
+        val safeIdx = index.coerceIn(0, list.lastIndex)
+        val clamped = durationFrames.coerceIn(2, 12)
+        list[safeIdx] = list[safeIdx].copy(transitionOut = transition, transitionFrames = clamped)
+        return if (safeIdx == activeSceneIndex.coerceIn(0, list.lastIndex)) {
+            copy(scenes = list, transitionOut = transition, transitionFrames = clamped)
+        } else {
+            copy(scenes = list)
+        }
+    }
+
+    fun updateSceneAudioMix(index: Int, fadeInMs: Long, fadeOutMs: Long, sfxMasterVolume: Float): ProjectData {
+        val list = normalizedScenes().toMutableList()
+        val safeIdx = index.coerceIn(0, list.lastIndex)
+        val fi = fadeInMs.coerceIn(0L, 4000L)
+        val fo = fadeOutMs.coerceIn(0L, 4000L)
+        val sfxVol = sfxMasterVolume.coerceIn(0f, 1.5f)
+        list[safeIdx] = list[safeIdx].copy(audioFadeInMs = fi, audioFadeOutMs = fo, sfxMasterVolume = sfxVol)
+        return if (safeIdx == activeSceneIndex.coerceIn(0, list.lastIndex)) {
+            copy(scenes = list, audioFadeInMs = fi, audioFadeOutMs = fo, sfxMasterVolume = sfxVol)
+        } else {
+            copy(scenes = list)
+        }
+    }
+
+    fun moveScene(fromIndex: Int, toIndex: Int): ProjectData {
+        val list = normalizedScenes().toMutableList()
+        if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return this
+        val currentId = list[activeSceneIndex.coerceIn(0, list.lastIndex)].id
+        val item = list.removeAt(fromIndex)
+        list.add(toIndex, item)
+        val nextActiveIdx = list.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
+        return projectWithActiveScene(list, nextActiveIdx)
+    }
+
+    fun deleteScene(index: Int): ProjectData {
+        val list = normalizedScenes().toMutableList()
+        if (list.size <= 1 || index !in list.indices) return this
+        list.removeAt(index)
+        val nextActiveIdx = activeSceneIndex.coerceAtMost(list.lastIndex)
+        return projectWithActiveScene(list, nextActiveIdx)
+    }
+
+    /**
+     * Expands every scene sequentially into a flat list of renderable frames (honoring holds).
+     */
+    fun expandAllSceneFrames(): List<ResolvedSceneFrame> {
+        val list = normalizedScenes()
+        return buildList {
+            list.forEachIndexed { sIdx, _ ->
+                val sp = projectWithActiveScene(list, sIdx)
+                for (fIdx in 0 until sp.frameCount) {
+                    val hold = sp.effectiveHoldForFrame(fIdx)
+                    add(ResolvedSceneFrame(sceneProject = sp, localFrameIndex = fIdx, holdCount = hold))
+                }
+            }
+        }
+    }
     val effectiveLoopStart: Int
         get() = (loopInFrame ?: 0).coerceIn(0, (frameCount - 1).coerceAtLeast(0))
 

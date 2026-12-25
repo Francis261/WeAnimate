@@ -235,6 +235,16 @@ class TimelineAudioPlayer {
         }
     }
 
+    fun setGain(multiplier: Float, track: com.example.data.model.AudioTrackData?) {
+        val p = player ?: return
+        if (track == null || track.isMuted) {
+            runCatching { p.setVolume(0f, 0f) }
+            return
+        }
+        val vol = (track.volume * multiplier).coerceIn(0f, 1f)
+        runCatching { p.setVolume(vol, vol) }
+    }
+
     fun pause() {
         runCatching { if (player?.isPlaying == true) player?.pause() }
     }

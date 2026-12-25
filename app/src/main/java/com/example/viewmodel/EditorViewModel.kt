@@ -16,6 +16,7 @@ import com.example.data.model.FrameData
 import com.example.data.model.FrameTag
 import com.example.data.model.GradientStyle
 import com.example.data.model.GuideConfig
+import com.example.data.model.KeyframeEasing
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.ToneGenerator
@@ -28,18 +29,27 @@ import com.example.data.model.NormalizedPoint
 import com.example.data.model.OnionSkinConfig
 import com.example.data.model.ProjectData
 import com.example.data.model.SceneMarker
+import com.example.data.model.SceneTransition
 import com.example.data.model.SelectMode
 import com.example.data.model.SfxClip
 import com.example.data.model.ShapeKind
 import com.example.data.model.SpriteSheetLayout
+import com.example.ai.AiTextFxAgent
 import com.example.data.model.StrokeElement
 import com.example.data.model.SymbolItem
 import com.example.data.model.SymmetryMode
+import com.example.data.model.TextAnimationKind
+import com.example.data.model.TextEffectKind
+import com.example.data.model.TextFontFamily
+import com.example.data.model.TextStylePreset
 import com.example.data.model.TweenEasing
 import com.example.data.model.VisemeShape
 import com.example.data.repository.AnimationRepository
 import com.example.engine.AudioEngine
+import com.example.engine.AudioMixerEngine
 import com.example.engine.CanvasRenderer
+import com.example.engine.TextStudioEngine
+import com.example.ui.components.TextSubTab
 import com.example.engine.FloodFillEngine
 import com.example.engine.GifEncoder
 import com.example.engine.LipSyncEngine
@@ -47,11 +57,53 @@ import com.example.engine.MotionPathEngine
 import com.example.engine.Mp4Exporter
 import com.example.engine.ProjectBackupManager
 import com.example.engine.RotoscopeEngine
+import com.example.engine.SceneSequenceEngine
 import com.example.engine.SpriteSheetExporter
 import com.example.engine.TimelapseEngine
 import com.example.engine.TimelineAudioPlayer
+import com.example.engine.TimelineCellEngine
+import com.example.engine.TimelineCellRef
 import com.example.engine.TweenEngine
+import com.example.data.model.LayerRigConfig
+import com.example.data.model.PaletteSet
+import com.example.data.model.ParticlePreset
+import com.example.engine.BeatSyncEngine
+import com.example.engine.ColorHarmonyEngine
+import com.example.engine.ParticleFxEngine
+import com.example.data.model.ActionBurstPreset
+import com.example.data.model.ModelSheetPreset
+import com.example.data.model.ScreenOverlayConfig
+import com.example.engine.ActionBurstEngine
+import com.example.engine.ContactSheetExporter
+import com.example.engine.LayerCleanupEngine
+import com.example.engine.LoopCheckerEngine
+import com.example.engine.RigEngine
 import com.example.engine.VoiceRecorderEngine
+import com.example.data.model.CelShadeMode
+import com.example.data.model.CyclePreset
+import com.example.data.model.LetterboxPreset
+import com.example.data.model.SafeZoneMode
+import com.example.data.model.SquashStretchPreset
+import com.example.data.model.TransitionPreset
+import com.example.engine.CelShadeEngine
+import com.example.engine.CycleGuideEngine
+import com.example.engine.SquashStretchEngine
+import com.example.engine.StrokeCleanupEngine
+import com.example.engine.TransitionEngine
+import android.util.Log
+import com.example.ai.AiAnimationAgent
+import com.example.ai.AiAnimationAssistant
+import com.example.ai.AiChatMessage
+import com.example.ai.AiChatRole
+import com.example.ai.AiPaletteResult
+import com.example.ai.AiStoryboardResult
+import com.example.ai.AiToolExecutionBadge
+import com.example.ai.AiToolExecutor
+import com.example.ai.AiToolKind
+import com.example.ui.components.AiStudioUiState
+import com.example.ui.components.WideInspectorTab
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -142,6 +194,62 @@ data class EditorUiState(
     val showRadialMenu: Boolean = false,
     val undoLabels: List<String> = emptyList(),
     val redoLabels: List<String> = emptyList(),
+    // Wave 7 fields
+    val showParticleDialog: Boolean = false,
+    val showRigDialog: Boolean = false,
+    val showBeatSyncDialog: Boolean = false,
+    val showPaletteSetsDialog: Boolean = false,
+    val showStatsDialog: Boolean = false,
+    val showMotionHeatmap: Boolean = false,
+    val showRigOverlay: Boolean = false,
+    val paletteSets: List<PaletteSet> = emptyList(),
+    // Wave 8 fields
+    val showFinishingDialog: Boolean = false,
+    val showActionBurstDialog: Boolean = false,
+    val showLoopCheckerDialog: Boolean = false,
+    val showLayerCleanupDialog: Boolean = false,
+    val showModelSheetGuide: Boolean = false,
+    // Wave 9 fields
+    val showSquashDialog: Boolean = false,
+    val showCycleGuideDialog: Boolean = false,
+    val showCelShadeDialog: Boolean = false,
+    val showStrokeCleanupDialog: Boolean = false,
+    val showTransitionsDialog: Boolean = false,
+    // AI Studio fields
+    val showAiStudioDialog: Boolean = false,
+    val aiState: AiStudioUiState = AiStudioUiState.Idle,
+    val aiChatMessages: List<AiChatMessage> = emptyList(),
+    val aiIsThinking: Boolean = false,
+    val aiThinkingLabel: String = "",
+    // Scene Management & Keyframe dialogs
+    val showSceneManagerDialog: Boolean = false,
+    val showKeyframeDialog: Boolean = false,
+    val playAllScenes: Boolean = true,
+    // Wave 11: live transitions, cross-scene onion skin & wide-screen workspace
+    val liveTransitionFromBitmap: Bitmap? = null,
+    val liveTransitionType: SceneTransition = SceneTransition.CUT,
+    val liveTransitionProgress: Float = 0f,
+    val showCrossSceneOnion: Boolean = true,
+    val showMotionArc: Boolean = true,
+    val wideInspectorTab: WideInspectorTab = WideInspectorTab.TOOLS,
+    val wideSidebarOpen: Boolean = true,
+    // Per-layer multi-select timeline cells & cross-layer move dialog
+    val selectedTimelineCells: Set<TimelineCellRef> = emptySet(),
+    val showMoveCellsDialog: Boolean = false,
+    // Text Studio fields
+    val activeTextSubTab: TextSubTab = TextSubTab.FONTS,
+    val textFont: TextFontFamily = TextFontFamily.SANS,
+    val textStyle: TextStylePreset = TextStylePreset.BOLD,
+    val textEffect: TextEffectKind = TextEffectKind.NONE,
+    val textEffectColorArgb: Long = 0xFF00D4FFL,
+    val textSizeNorm: Float = 0.09f,
+    val textLetterSpacing: Float = 0f,
+    val textRotationDeg: Float = 0f,
+    val showTextAnimDialog: Boolean = false,
+    val showTextToAudioDialog: Boolean = false,
+    val showAiTextFxDialog: Boolean = false,
+    val isGeneratingAiTextFx: Boolean = false,
+    val isSynthesizingTts: Boolean = false,
 )
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
@@ -159,6 +267,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             pressureCurve = repository.getPressureCurve(),
             audioScrubEnabled = repository.isAudioScrubEnabled(),
             symbols = repository.loadSymbols(),
+            paletteSets = ColorHarmonyEngine.builtInPalettes + repository.loadPaletteSets(),
         )
     )
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
@@ -222,7 +331,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
-            repository.saveProject(project, generateThumbnail = true)
+            val snapshot = if (project.scenes.isEmpty()) project else project.copy(scenes = project.normalizedScenes())
+            repository.saveProject(snapshot, generateThumbnail = true)
             currentProjectId = null
             onSaved()
         }
@@ -285,6 +395,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 currentFrameIndex = safeFrame,
                 activeLayerIndex = safeLayer,
                 selectedElementId = null,
+                selectedTimelineCells = emptySet(),
+                showMoveCellsDialog = false,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 undoLabels = undoLabelStack.toList(),
@@ -310,6 +422,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 currentFrameIndex = safeFrame,
                 activeLayerIndex = safeLayer,
                 selectedElementId = null,
+                selectedTimelineCells = emptySet(),
+                showMoveCellsDialog = false,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 undoLabels = undoLabelStack.toList(),
@@ -568,10 +682,293 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             colorArgb = state.brushColorArgb,
             opacity = state.brushOpacity,
             textContent = trimmed,
-            textSizeNorm = (state.brushSizeNorm * 5.2f).coerceIn(0.055f, 0.18f),
+            textSizeNorm = state.textSizeNorm.coerceIn(0.03f, 0.24f),
+            textFont = state.textFont,
+            textStyle = state.textStyle,
+            textEffect = state.textEffect,
+            textEffectColorArgb = if (state.textEffect != TextEffectKind.NONE || state.textStyle == TextStylePreset.BOXED) state.textEffectColorArgb else null,
+            textLetterSpacing = state.textLetterSpacing,
+            textRotationDeg = state.textRotationDeg,
         )
-        _uiState.update { it.copy(showTextDialog = false) }
+        _uiState.update {
+            it.copy(
+                showTextDialog = false,
+                activeTool = DrawingTool.TEXT,
+                selectedElementId = el.id,
+                selectedElementIds = setOf(el.id),
+                inspectorExpanded = true,
+            )
+        }
         addStroke(el)
+    }
+
+    // ---- Text Studio Actions ----
+    fun setTextSubTab(tab: TextSubTab) = _uiState.update {
+        it.copy(activeTextSubTab = tab, activeTool = DrawingTool.TEXT, inspectorExpanded = true)
+    }
+
+    fun setShowTextAnimDialog(show: Boolean) = _uiState.update { it.copy(showTextAnimDialog = show) }
+    fun setShowTextToAudioDialog(show: Boolean) = _uiState.update { it.copy(showTextToAudioDialog = show) }
+    fun setShowAiTextFxDialog(show: Boolean) = _uiState.update { it.copy(showAiTextFxDialog = show) }
+
+    fun getSelectedTextElement(): StrokeElement? {
+        val state = _uiState.value
+        val proj = state.project ?: return null
+        val frame = proj.layers.getOrNull(state.activeLayerIndex)?.frames?.getOrNull(state.currentFrameIndex) ?: return null
+        val selId = state.selectedElementId
+        if (selId != null) {
+            frame.elements.firstOrNull { it.id == selId && it.textContent != null }?.let { return it }
+        }
+        return frame.elements.lastOrNull { it.textContent != null }
+    }
+
+    private fun updateActiveTextElement(
+        recordUndo: Boolean = true,
+        transform: (StrokeElement) -> StrokeElement,
+    ) {
+        val target = getSelectedTextElement() ?: return
+        val state = _uiState.value
+        commitMutation(recordUndo = recordUndo) { proj ->
+            val layers = proj.layers.toMutableList()
+            val layer = layers.getOrNull(state.activeLayerIndex) ?: return@commitMutation proj
+            val frames = layer.frames.toMutableList()
+            val frame = frames.getOrNull(state.currentFrameIndex) ?: return@commitMutation proj
+            val updatedEls = frame.elements.map { el -> if (el.id == target.id) transform(el) else el }
+            frames[state.currentFrameIndex] = frame.copy(elements = updatedEls)
+            layers[state.activeLayerIndex] = layer.copy(frames = frames)
+            proj.copy(layers = layers)
+        }
+    }
+
+    fun setTextFont(font: TextFontFamily) {
+        _uiState.update { it.copy(textFont = font) }
+        updateActiveTextElement { it.copy(textFont = font) }
+    }
+
+    fun setTextStyle(style: TextStylePreset) {
+        _uiState.update { it.copy(textStyle = style) }
+        updateActiveTextElement { it.copy(textStyle = style) }
+    }
+
+    fun setTextEffect(effect: TextEffectKind) {
+        val fxColor = _uiState.value.textEffectColorArgb
+        _uiState.update { it.copy(textEffect = effect) }
+        updateActiveTextElement {
+            it.copy(
+                textEffect = effect,
+                textEffectColorArgb = if (effect == TextEffectKind.NONE) null else (it.textEffectColorArgb ?: fxColor),
+            )
+        }
+    }
+
+    fun setTextEffectColor(colorArgb: Long) {
+        _uiState.update { it.copy(textEffectColorArgb = colorArgb) }
+        updateActiveTextElement { it.copy(textEffectColorArgb = colorArgb) }
+    }
+
+    fun setTextPrimaryColor(colorArgb: Long) {
+        _uiState.update { it.copy(brushColorArgb = colorArgb) }
+        updateActiveTextElement { it.copy(colorArgb = colorArgb) }
+    }
+
+    fun setTextSizeNorm(size: Float) {
+        val clamped = size.coerceIn(0.03f, 0.24f)
+        _uiState.update { it.copy(textSizeNorm = clamped) }
+        updateActiveTextElement(recordUndo = false) { it.copy(textSizeNorm = clamped) }
+    }
+
+    fun setTextOpacity(opacity: Float) {
+        val clamped = opacity.coerceIn(0.1f, 1f)
+        _uiState.update { it.copy(brushOpacity = clamped) }
+        updateActiveTextElement(recordUndo = false) { it.copy(opacity = clamped) }
+    }
+
+    fun setTextLetterSpacing(spacing: Float) {
+        val clamped = spacing.coerceIn(-0.04f, 0.28f)
+        _uiState.update { it.copy(textLetterSpacing = clamped) }
+        updateActiveTextElement(recordUndo = false) { it.copy(textLetterSpacing = clamped) }
+    }
+
+    fun setTextRotationDeg(deg: Float) {
+        val clamped = deg.coerceIn(-45f, 45f)
+        _uiState.update { it.copy(textRotationDeg = clamped) }
+        updateActiveTextElement(recordUndo = false) { it.copy(textRotationDeg = clamped) }
+    }
+
+    fun rotateSelectedTextBy(deltaDeg: Float) {
+        val target = getSelectedTextElement()
+        val base = target?.textRotationDeg ?: _uiState.value.textRotationDeg
+        val next = ((base + deltaDeg + 180f) % 360f) - 180f
+        val clamped = if (next > 45f || next < -45f) 0f else next
+        _uiState.update { it.copy(textRotationDeg = clamped) }
+        if (target != null) {
+            updateActiveTextElement { it.copy(textRotationDeg = clamped) }
+            showStatus("Rotated text to ${clamped.toInt()}°")
+        } else {
+            showStatus("Add text first to rotate")
+        }
+    }
+
+    fun duplicateSelectedText() {
+        val target = getSelectedTextElement()
+        if (target == null) {
+            showStatus("Add or select text first to duplicate")
+            return
+        }
+        val pt = target.points.firstOrNull() ?: NormalizedPoint(0.5f, 0.5f)
+        val copyEl = target.copy(
+            id = java.util.UUID.randomUUID().toString(),
+            points = listOf(NormalizedPoint((pt.x + 0.04f).coerceIn(0.08f, 0.92f), (pt.y + 0.06f).coerceIn(0.08f, 0.92f))),
+        )
+        _uiState.update { it.copy(selectedElementId = copyEl.id, selectedElementIds = setOf(copyEl.id)) }
+        addStroke(copyEl)
+        showStatus("Duplicated text")
+    }
+
+    fun applyTextAnimation(animation: TextAnimationKind, durationFrames: Int, customText: String) {
+        val state = _uiState.value
+        val existing = getSelectedTextElement()
+        val baseEl = (existing ?: StrokeElement(
+            points = listOf(NormalizedPoint(0.5f, 0.5f)),
+            colorArgb = state.brushColorArgb,
+            opacity = state.brushOpacity,
+            textContent = customText,
+            textSizeNorm = state.textSizeNorm,
+            textFont = state.textFont,
+            textStyle = state.textStyle,
+            textEffect = state.textEffect,
+            textEffectColorArgb = if (state.textEffect != TextEffectKind.NONE) state.textEffectColorArgb else null,
+            textLetterSpacing = state.textLetterSpacing,
+            textRotationDeg = state.textRotationDeg,
+        )).copy(textContent = customText, textAnimation = animation)
+
+        val steps = durationFrames.coerceIn(3, 24)
+        val startFrame = state.currentFrameIndex
+        commitMutation(recordUndo = true) { proj ->
+            val targetCount = maxOf(proj.frameCount, startFrame + steps)
+            val updatedLayers = proj.layers.mapIndexed { lIdx, layer ->
+                val frames = ensureFrameListSize(layer.frames, targetCount)
+                if (lIdx == state.activeLayerIndex) {
+                    for (i in 0 until steps) {
+                        val fIdx = startFrame + i
+                        val animatedEl = TextStudioEngine.computeAnimatedTextFrameElement(baseEl, animation, i, steps)
+                        val oldEls = frames[fIdx].elements.filterNot { existing != null && it.id == existing.id && i == 0 }
+                        frames[fIdx] = frames[fIdx].copy(elements = oldEls + animatedEl)
+                    }
+                }
+                layer.copy(frames = frames)
+            }
+            proj.copy(layers = updatedLayers)
+        }
+        _uiState.update { it.copy(showTextAnimDialog = false, activeTool = DrawingTool.TEXT) }
+        showStatus("Animated \"${customText.take(16)}\" (${animation.label}, ${steps}f)")
+    }
+
+    fun generateTextToAudio(text: String, pitch: Float, speechRate: Float, anchorAsSfx: Boolean) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val frameIdx = _uiState.value.currentFrameIndex
+        _uiState.update { it.copy(isSynthesizingTts = true) }
+        viewModelScope.launch {
+            val track = TextStudioEngine.synthesizeTextToAudio(
+                context = getApplication(),
+                text = clean,
+                outputDir = repository.audioDir,
+                pitch = pitch,
+                speechRate = speechRate,
+            )
+            _uiState.update { it.copy(isSynthesizingTts = false, showTextToAudioDialog = false) }
+            if (track != null) {
+                if (anchorAsSfx) {
+                    val clip = SfxClip(
+                        filePath = track.filePath,
+                        displayName = track.displayName,
+                        frameIndex = frameIdx,
+                        volume = 1f,
+                        isMuted = false,
+                    )
+                    commitMutation(recordUndo = true) { p ->
+                        p.copy(sfxClips = (p.sfxClips + clip).sortedBy { it.frameIndex })
+                    }
+                    showStatus("Added voice SFX at F${frameIdx + 1}")
+                } else {
+                    commitMutation(recordUndo = false) { p -> p.copy(audioTrack = track) }
+                    audioPlayer.prepare(track)
+                    showStatus("Set TTS narration as main audio track")
+                }
+            } else {
+                showStatus("Text-to-Speech unavailable on this device")
+            }
+        }
+    }
+
+    fun generateAiTextFx(prompt: String, textOverride: String?) {
+        val state = _uiState.value
+        val existing = getSelectedTextElement()
+        val seedText = textOverride?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.textContent
+        _uiState.update { it.copy(isGeneratingAiTextFx = true) }
+        viewModelScope.launch {
+            val result = AiTextFxAgent.generateTextFx(prompt = prompt, currentText = seedText)
+            result.fold(
+                onSuccess = { fx ->
+                    val sized = (state.textSizeNorm * fx.sizeScale).coerceIn(0.04f, 0.22f)
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingAiTextFx = false,
+                            showAiTextFxDialog = false,
+                            activeTool = DrawingTool.TEXT,
+                            inspectorExpanded = true,
+                            brushColorArgb = fx.textColorArgb,
+                            textFont = fx.font,
+                            textStyle = fx.style,
+                            textEffect = fx.effect,
+                            textEffectColorArgb = fx.effectColorArgb,
+                            textLetterSpacing = fx.letterSpacing,
+                            textRotationDeg = fx.rotationDeg,
+                            textSizeNorm = sized,
+                        )
+                    }
+                    if (existing != null) {
+                        updateActiveTextElement { el ->
+                            el.copy(
+                                textContent = fx.displayText,
+                                colorArgb = fx.textColorArgb,
+                                textFont = fx.font,
+                                textStyle = fx.style,
+                                textEffect = fx.effect,
+                                textEffectColorArgb = fx.effectColorArgb,
+                                textAnimation = fx.animation,
+                                textLetterSpacing = fx.letterSpacing,
+                                textRotationDeg = fx.rotationDeg,
+                                textSizeNorm = sized,
+                            )
+                        }
+                    } else {
+                        val el = StrokeElement(
+                            points = listOf(NormalizedPoint(0.5f, 0.5f)),
+                            colorArgb = fx.textColorArgb,
+                            opacity = state.brushOpacity,
+                            textContent = fx.displayText,
+                            textSizeNorm = sized,
+                            textFont = fx.font,
+                            textStyle = fx.style,
+                            textEffect = fx.effect,
+                            textEffectColorArgb = fx.effectColorArgb,
+                            textAnimation = fx.animation,
+                            textLetterSpacing = fx.letterSpacing,
+                            textRotationDeg = fx.rotationDeg,
+                        )
+                        _uiState.update { it.copy(selectedElementId = el.id, selectedElementIds = setOf(el.id)) }
+                        addStroke(el)
+                    }
+                    showStatus("AI Text FX: ${fx.tip}")
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isGeneratingAiTextFx = false) }
+                    showStatus(err.message ?: "AI Text FX failed. Please try again.")
+                },
+            )
+        }
     }
 
     // Individual Stroke & Lasso Multi-Selection Manipulation
@@ -766,6 +1163,111 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             p.copy(layers = updatedLayers)
         }
         _uiState.update { it.copy(selectedElementId = null, selectedElementIds = emptySet()) }
+    }
+
+    // Wave 11: Vector Control-Point Editing & Post-Draw Restyling
+    fun updateSelectedStrokePoint(elementId: String, pointIndex: Int, newX: Float, newY: Float) {
+        val state = _uiState.value
+        val clampedX = newX.coerceIn(0f, 1f)
+        val clampedY = newY.coerceIn(0f, 1f)
+        commitMutation(recordUndo = false) { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
+            val frames = ensureFrameListSize(layer.frames, p.frameCount)
+            val frame = frames[state.currentFrameIndex]
+            val newEls = frame.elements.map { el ->
+                if (el.id == elementId && pointIndex in el.points.indices) {
+                    val pts = el.points.toMutableList()
+                    val old = pts[pointIndex]
+                    pts[pointIndex] = old.copy(x = clampedX, y = clampedY)
+                    el.copy(points = pts)
+                } else el
+            }
+            frames[state.currentFrameIndex] = frame.copy(elements = newEls)
+            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
+            p.copy(layers = updatedLayers)
+        }
+    }
+
+    fun setSelectedStrokeWidth(widthNorm: Float) {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) return
+        val clamped = widthNorm.coerceIn(0.004f, 0.08f)
+        commitMutation(recordUndo = false) { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
+            val frames = ensureFrameListSize(layer.frames, p.frameCount)
+            val frame = frames[state.currentFrameIndex]
+            frames[state.currentFrameIndex] = frame.copy(
+                elements = frame.elements.map { if (it.id in selIds) it.copy(strokeWidthNorm = clamped) else it }
+            )
+            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
+            p.copy(layers = updatedLayers)
+        }
+    }
+
+    fun setSelectedStrokeOpacity(opacity: Float) {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) return
+        val clamped = opacity.coerceIn(0.1f, 1f)
+        commitMutation(recordUndo = false) { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
+            val frames = ensureFrameListSize(layer.frames, p.frameCount)
+            val frame = frames[state.currentFrameIndex]
+            frames[state.currentFrameIndex] = frame.copy(
+                elements = frame.elements.map { if (it.id in selIds) it.copy(opacity = clamped) else it }
+            )
+            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
+            p.copy(layers = updatedLayers)
+        }
+    }
+
+    fun toggleSelectedShapeFilled() {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) return
+        commitMutation(recordUndo = true, historyLabel = "Toggle Fill") { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
+            val frames = ensureFrameListSize(layer.frames, p.frameCount)
+            val frame = frames[state.currentFrameIndex]
+            frames[state.currentFrameIndex] = frame.copy(
+                elements = frame.elements.map { el ->
+                    if (el.id in selIds && el.shapeKind != null) el.copy(shapeFilled = !el.shapeFilled) else el
+                }
+            )
+            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
+            p.copy(layers = updatedLayers)
+        }
+    }
+
+    fun nudgeActiveLayerTransform(dxNorm: Float, dyNorm: Float) {
+        updateCurrentFrameTransform { t ->
+            t.copy(
+                offsetX = (t.offsetX + dxNorm).coerceIn(-0.8f, 0.8f),
+                offsetY = (t.offsetY + dyNorm).coerceIn(-0.8f, 0.8f),
+            )
+        }
+    }
+
+    fun toggleCrossSceneOnion() {
+        _uiState.update { it.copy(showCrossSceneOnion = !it.showCrossSceneOnion) }
+        showStatus(if (_uiState.value.showCrossSceneOnion) "Cross-Scene Onion Skin ON" else "Cross-Scene Onion Skin OFF")
+    }
+
+    fun toggleMotionArc() {
+        _uiState.update { it.copy(showMotionArc = !it.showMotionArc) }
+    }
+
+    fun setWideInspectorTab(tab: WideInspectorTab) {
+        _uiState.update { it.copy(wideInspectorTab = tab, wideSidebarOpen = true) }
+    }
+
+    fun toggleWideSidebar() {
+        _uiState.update { it.copy(wideSidebarOpen = !it.wideSidebarOpen) }
     }
 
     // Whole-layer frame transform
@@ -977,11 +1479,36 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleLooping() = _uiState.update { it.copy(isLooping = !it.isLooping) }
 
+    fun togglePlayAllScenes() {
+        _uiState.update { it.copy(playAllScenes = !it.playAllScenes) }
+        val enabled = _uiState.value.playAllScenes
+        showStatus(if (enabled) "Continuous Play All Scenes ON" else "Playback loops active scene only")
+    }
+
+    private fun computeAudioFadeMultiplier(proj: ProjectData, frameIndex: Int): Float {
+        val elapsedMs = (proj.startExpandedIndexOf(frameIndex) * 1000L) / proj.fps.coerceIn(1, 60)
+        val totalMs = (proj.totalExpandedFrames * 1000L) / proj.fps.coerceIn(1, 60)
+        val fadeIn = proj.audioFadeInMs.coerceAtLeast(0L)
+        val fadeOut = proj.audioFadeOutMs.coerceAtLeast(0L)
+        var gain = 1f
+        if (fadeIn > 0L && elapsedMs < fadeIn) {
+            gain = minOf(gain, (elapsedMs.toFloat() / fadeIn.toFloat()).coerceIn(0f, 1f))
+        }
+        if (fadeOut > 0L) {
+            val remaining = (totalMs - elapsedMs).coerceAtLeast(0L)
+            if (remaining < fadeOut) {
+                gain = minOf(gain, (remaining.toFloat() / fadeOut.toFloat()).coerceIn(0f, 1f))
+            }
+        }
+        return gain
+    }
+
     private fun startPlayback() {
         val p = _uiState.value.project ?: return
         val loopStart = p.effectiveLoopStart
         val loopEnd = p.effectiveLoopEnd
-        if (p.frameCount <= 1 || loopEnd <= loopStart) return
+        val canSpanScenes = _uiState.value.playAllScenes && p.totalSceneCount > 1
+        if (!canSpanScenes && (p.frameCount <= 1 || loopEnd <= loopStart)) return
         playbackJob?.cancel()
         val initialIdx = _uiState.value.currentFrameIndex.coerceIn(loopStart, loopEnd)
         _uiState.update { it.copy(isPlaying = true, currentFrameIndex = initialIdx, selectedElementId = null) }
@@ -989,6 +1516,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val startExpanded = p.startExpandedIndexOf(initialIdx)
         val startMs = (startExpanded * 1000L) / p.fps.coerceIn(1, 60)
         audioPlayer.startFrom(startMs, p.audioTrack)
+        audioPlayer.setGain(computeAudioFadeMultiplier(p, initialIdx), p.audioTrack)
         playSfxAtFrame(p, initialIdx)
 
         playbackJob = viewModelScope.launch {
@@ -1001,11 +1529,96 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val frameDelayMs = ((1000L * hold) / proj.fps.coerceIn(1, 60)).coerceAtLeast(16L)
                 delay(frameDelayMs)
                 val nextIdx = curState.currentFrameIndex + 1
+                val spanning = curState.playAllScenes && proj.totalSceneCount > 1
                 if (nextIdx > rEnd) {
-                    if (curState.isLooping) {
+                    if (spanning) {
+                        val sceneCount = proj.totalSceneCount
+                        val nextSceneIdx = proj.activeSceneIndex + 1
+                        if (nextSceneIdx < sceneCount) {
+                            val outgoingScene = proj.snapshotActiveScene()
+                            val outgoingTransition = outgoingScene.transitionOut
+                            val trFrames = outgoingScene.transitionFrames.coerceIn(2, 10)
+                            val fromBmp = if (outgoingTransition != SceneTransition.CUT) {
+                                withContext(Dispatchers.Default) {
+                                    runCatching {
+                                        val tw = 640
+                                        val th = (tw / proj.aspectRatio.coerceIn(0.45f, 2.2f)).toInt().coerceIn(240, 960)
+                                        CanvasRenderer.renderProjectFrameToBitmap(
+                                            project = proj,
+                                            frameIndex = curState.currentFrameIndex,
+                                            width = tw,
+                                            height = th,
+                                            includeOnionSkin = false,
+                                            includeGrid = false,
+                                            applyCamera = true,
+                                        )
+                                    }.getOrNull()
+                                }
+                            } else null
+                            val nextProj = proj.switchToScene(nextSceneIdx)
+                            _uiState.update {
+                                it.copy(
+                                    project = nextProj,
+                                    currentFrameIndex = 0,
+                                    activeLayerIndex = (nextProj.layers.size - 1).coerceAtLeast(0),
+                                    liveTransitionFromBitmap = fromBmp,
+                                    liveTransitionType = if (fromBmp != null) outgoingTransition else SceneTransition.CUT,
+                                    liveTransitionProgress = if (fromBmp != null) 0.05f else 0f,
+                                )
+                            }
+                            audioPlayer.startFrom(0L, nextProj.audioTrack)
+                            audioPlayer.setGain(computeAudioFadeMultiplier(nextProj, 0), nextProj.audioTrack)
+                            playSfxAtFrame(nextProj, 0)
+                            if (fromBmp != null) {
+                                val stepDelayMs = (1000L / proj.fps.coerceIn(1, 60)).coerceAtLeast(24L)
+                                for (step in 1..trFrames) {
+                                    delay(stepDelayMs)
+                                    val prog = step.toFloat() / trFrames.toFloat()
+                                    _uiState.update { it.copy(liveTransitionProgress = prog) }
+                                }
+                                _uiState.update {
+                                    it.copy(
+                                        liveTransitionFromBitmap = null,
+                                        liveTransitionType = SceneTransition.CUT,
+                                        liveTransitionProgress = 0f,
+                                    )
+                                }
+                                fromBmp.recycle()
+                            }
+                        } else if (curState.isLooping) {
+                            val firstProj = proj.switchToScene(0)
+                            _uiState.update {
+                                it.copy(
+                                    project = firstProj,
+                                    currentFrameIndex = 0,
+                                    activeLayerIndex = (firstProj.layers.size - 1).coerceAtLeast(0),
+                                    liveTransitionFromBitmap = null,
+                                    liveTransitionType = SceneTransition.CUT,
+                                    liveTransitionProgress = 0f,
+                                )
+                            }
+                            audioPlayer.startFrom(0L, firstProj.audioTrack)
+                            audioPlayer.setGain(computeAudioFadeMultiplier(firstProj, 0), firstProj.audioTrack)
+                            playSfxAtFrame(firstProj, 0)
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    isPlaying = false,
+                                    currentFrameIndex = rStart,
+                                    liveTransitionFromBitmap = null,
+                                    liveTransitionType = SceneTransition.CUT,
+                                    liveTransitionProgress = 0f,
+                                )
+                            }
+                            audioPlayer.pause()
+                            stopAllSfx()
+                            break
+                        }
+                    } else if (curState.isLooping) {
                         _uiState.update { it.copy(currentFrameIndex = rStart) }
                         val loopMs = (proj.startExpandedIndexOf(rStart) * 1000L) / proj.fps.coerceIn(1, 60)
                         audioPlayer.startFrom(loopMs, proj.audioTrack)
+                        audioPlayer.setGain(computeAudioFadeMultiplier(proj, rStart), proj.audioTrack)
                         playSfxAtFrame(proj, rStart)
                     } else {
                         _uiState.update { it.copy(isPlaying = false, currentFrameIndex = rStart) }
@@ -1015,6 +1628,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 } else {
                     _uiState.update { it.copy(currentFrameIndex = nextIdx) }
+                    audioPlayer.setGain(computeAudioFadeMultiplier(proj, nextIdx), proj.audioTrack)
                     playSfxAtFrame(proj, nextIdx)
                 }
             }
@@ -1026,42 +1640,42 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         playbackJob = null
         audioPlayer.pause()
         stopAllSfx()
-        _uiState.update { it.copy(isPlaying = false) }
+        _uiState.update {
+            it.copy(
+                isPlaying = false,
+                liveTransitionFromBitmap = null,
+                liveTransitionType = SceneTransition.CUT,
+                liveTransitionProgress = 0f,
+            )
+        }
     }
 
     fun addBlankFrameAfterCurrent() {
         stopPlayback()
-        val insertIdx = _uiState.value.currentFrameIndex + 1
-        commitMutation(recordUndo = true) { p ->
-            val newCount = p.frameCount + 1
-            val updatedLayers = p.layers.map { layer ->
-                val frames = ensureFrameListSize(layer.frames, p.frameCount)
-                val safePos = insertIdx.coerceIn(0, frames.size)
-                frames.add(safePos, FrameData())
-                layer.copy(frames = frames)
-            }
-            p.copy(frameCount = newCount, layers = updatedLayers)
+        val state = _uiState.value
+        val activeLayerName = state.project?.layers?.getOrNull(state.activeLayerIndex)?.name ?: "layer"
+        var targetFrame = state.currentFrameIndex + 1
+        commitMutation(recordUndo = true, historyLabel = "Add Frame ($activeLayerName)") { p ->
+            val (updated, idx) = TimelineCellEngine.addBlankFrameOnLayer(p, state.activeLayerIndex, state.currentFrameIndex)
+            targetFrame = idx
+            updated
         }
-        _uiState.update { it.copy(currentFrameIndex = insertIdx.coerceAtMost((it.project?.frameCount ?: 1) - 1)) }
-        showStatus("Added frame ${insertIdx + 1}")
+        _uiState.update { it.copy(currentFrameIndex = targetFrame, selectedElementId = null) }
+        showStatus("Added frame ${targetFrame + 1} on $activeLayerName")
     }
 
     fun duplicateCurrentFrame() {
         stopPlayback()
-        val srcIdx = _uiState.value.currentFrameIndex
-        commitMutation(recordUndo = true) { p ->
-            val newCount = p.frameCount + 1
-            val updatedLayers = p.layers.map { layer ->
-                val frames = ensureFrameListSize(layer.frames, p.frameCount)
-                val safeSrc = srcIdx.coerceIn(0, (frames.size - 1).coerceAtLeast(0))
-                val copy = frames[safeSrc].copy(id = UUID.randomUUID().toString())
-                frames.add((safeSrc + 1).coerceAtMost(frames.size), copy)
-                layer.copy(frames = frames)
-            }
-            p.copy(frameCount = newCount, layers = updatedLayers)
+        val state = _uiState.value
+        val activeLayerName = state.project?.layers?.getOrNull(state.activeLayerIndex)?.name ?: "layer"
+        var targetFrame = state.currentFrameIndex + 1
+        commitMutation(recordUndo = true, historyLabel = "Duplicate Frame ($activeLayerName)") { p ->
+            val (updated, idx) = TimelineCellEngine.duplicateFrameOnLayer(p, state.activeLayerIndex, state.currentFrameIndex)
+            targetFrame = idx
+            updated
         }
-        _uiState.update { it.copy(currentFrameIndex = srcIdx + 1) }
-        showStatus("Duplicated frame ${srcIdx + 1}")
+        _uiState.update { it.copy(currentFrameIndex = targetFrame, selectedElementId = null) }
+        showStatus("Duplicated frame ${state.currentFrameIndex + 1} on $activeLayerName")
     }
 
     fun clearActiveLayerOnCurrentFrame() {
@@ -1079,24 +1693,29 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteCurrentFrame() {
-        val p = _uiState.value.project ?: return
+        val state = _uiState.value
+        val p = state.project ?: return
         if (p.frameCount <= 1) {
             clearActiveLayerOnCurrentFrame()
             return
         }
         stopPlayback()
-        val delIdx = _uiState.value.currentFrameIndex
-        commitMutation(recordUndo = true) { proj ->
-            val newCount = proj.frameCount - 1
-            val updatedLayers = proj.layers.map { layer ->
-                val frames = ensureFrameListSize(layer.frames, proj.frameCount)
-                if (delIdx in frames.indices) frames.removeAt(delIdx)
-                layer.copy(frames = frames)
-            }
-            proj.copy(frameCount = newCount, layers = updatedLayers)
+        val activeLayerName = p.layers.getOrNull(state.activeLayerIndex)?.name ?: "layer"
+        val delIdx = state.currentFrameIndex
+        var nextFrame = delIdx
+        commitMutation(recordUndo = true, historyLabel = "Delete Frame ($activeLayerName)") { proj ->
+            val (updated, idx) = TimelineCellEngine.deleteFrameOnLayer(proj, state.activeLayerIndex, delIdx)
+            nextFrame = idx
+            updated
         }
-        _uiState.update { it.copy(selectedElementId = null) }
-        showStatus("Deleted frame ${delIdx + 1}")
+        _uiState.update {
+            it.copy(
+                currentFrameIndex = nextFrame,
+                selectedElementId = null,
+                selectedTimelineCells = emptySet(),
+            )
+        }
+        showStatus("Removed frame ${delIdx + 1} on $activeLayerName")
     }
 
     // Layer management
@@ -1143,6 +1762,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val updated = proj.layers.toMutableList().apply { if (index in indices) removeAt(index) }
             proj.copy(layers = updated)
         }
+        val nextLayer = _uiState.value.activeLayerIndex
+            .coerceIn(0, ((_uiState.value.project?.layers?.size ?: 1) - 1).coerceAtLeast(0))
+        _uiState.update {
+            it.copy(
+                activeLayerIndex = nextLayer,
+                selectedElementId = null,
+                selectedTimelineCells = emptySet(),
+                showMoveCellsDialog = false,
+            )
+        }
     }
 
     fun setLayerBlendMode(index: Int, mode: LayerBlendMode) {
@@ -1173,7 +1802,208 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             updated.add(target, item)
             proj.copy(layers = updated)
         }
-        _uiState.update { it.copy(activeLayerIndex = target) }
+        _uiState.update {
+            it.copy(
+                activeLayerIndex = target,
+                selectedTimelineCells = emptySet(),
+                showMoveCellsDialog = false,
+            )
+        }
+    }
+
+    fun setLayerParent(layerIdx: Int, parentLayerId: String?) {
+        val p = _uiState.value.project ?: return
+        val child = p.layers.getOrNull(layerIdx) ?: return
+        if (SceneSequenceEngine.wouldCreateCycle(p.layers, child.id, parentLayerId)) {
+            showStatus("Cannot link: would create a circular rig loop")
+            return
+        }
+        commitMutation(recordUndo = true, historyLabel = "Rig Parent") { proj ->
+            val updated = proj.layers.toMutableList()
+            val target = updated.getOrNull(layerIdx) ?: return@commitMutation proj
+            updated[layerIdx] = target.copy(parentLayerId = parentLayerId?.takeIf { it.isNotBlank() })
+            proj.copy(layers = updated)
+        }
+        val parentName = p.layers.firstOrNull { it.id == parentLayerId }?.name
+        showStatus(if (parentName != null) "Parented \"${child.name}\" → \"$parentName\"" else "Unlinked \"${child.name}\"")
+    }
+
+    fun moveCurrentFrame(delta: Int) {
+        val state = _uiState.value
+        val p = state.project ?: return
+        val cur = state.currentFrameIndex
+        val target = cur + delta
+        if (cur !in 0 until p.frameCount || target !in 0 until p.frameCount) return
+        val activeLayerName = p.layers.getOrNull(state.activeLayerIndex)?.name ?: "layer"
+        stopPlayback()
+        commitMutation(recordUndo = true, historyLabel = "Move Frame ($activeLayerName)") { proj ->
+            TimelineCellEngine.moveSingleCell(proj, state.activeLayerIndex, cur, state.activeLayerIndex, target)
+        }
+        _uiState.update { it.copy(currentFrameIndex = target, selectedElementId = null) }
+        showStatus("Moved $activeLayerName F${cur + 1} → F${target + 1}")
+    }
+
+    fun toggleTimelineCellSelection(layerIdx: Int, frameIdx: Int) {
+        val p = _uiState.value.project ?: return
+        if (layerIdx !in p.layers.indices || frameIdx !in 0 until p.frameCount) return
+        val ref = TimelineCellRef(layerIdx, frameIdx)
+        _uiState.update { st ->
+            val next = if (ref in st.selectedTimelineCells) {
+                st.selectedTimelineCells - ref
+            } else {
+                st.selectedTimelineCells + ref
+            }
+            st.copy(selectedTimelineCells = next)
+        }
+    }
+
+    fun clearTimelineCellSelection() {
+        _uiState.update { it.copy(selectedTimelineCells = emptySet(), showMoveCellsDialog = false) }
+    }
+
+    fun setShowMoveCellsDialog(show: Boolean) {
+        _uiState.update { it.copy(showMoveCellsDialog = show) }
+    }
+
+    fun moveSingleTimelineCell(fromLayer: Int, fromFrame: Int, toLayer: Int, toFrame: Int) {
+        val p = _uiState.value.project ?: return
+        if (fromLayer == toLayer && fromFrame == toFrame) return
+        if (fromLayer !in p.layers.indices || toLayer !in p.layers.indices) return
+        if (fromFrame !in 0 until p.frameCount || toFrame < 0) return
+        val srcName = p.layers[fromLayer].name
+        val dstName = p.layers[toLayer].name
+        stopPlayback()
+        commitMutation(recordUndo = true, historyLabel = "Drag Frame") { proj ->
+            TimelineCellEngine.moveSingleCell(proj, fromLayer, fromFrame, toLayer, toFrame)
+        }
+        val maxFrame = (_uiState.value.project?.frameCount ?: 1) - 1
+        _uiState.update {
+            it.copy(
+                activeLayerIndex = toLayer.coerceIn(0, (it.project?.layers?.size ?: 1) - 1),
+                currentFrameIndex = toFrame.coerceIn(0, maxFrame.coerceAtLeast(0)),
+                selectedElementId = null,
+            )
+        }
+        showStatus(
+            if (fromLayer == toLayer) "Moved $srcName F${fromFrame + 1} → F${toFrame + 1}"
+            else "Moved $srcName F${fromFrame + 1} → $dstName F${toFrame + 1}"
+        )
+    }
+
+    fun moveOrCopySelectedTimelineCells(
+        targetLayer: Int,
+        startFrame: Int,
+        packContiguously: Boolean,
+        copyMode: Boolean,
+    ) {
+        val state = _uiState.value
+        val cells = state.selectedTimelineCells
+        val p = state.project ?: return
+        if (cells.isEmpty() || targetLayer !in p.layers.indices) return
+        val dstName = p.layers[targetLayer].name
+        stopPlayback()
+        commitMutation(
+            recordUndo = true,
+            historyLabel = if (copyMode) "Copy Frames" else "Move Frames",
+        ) { proj ->
+            TimelineCellEngine.moveOrCopySelectedCells(
+                project = proj,
+                cells = cells,
+                targetLayer = targetLayer,
+                startFrame = startFrame,
+                packContiguously = packContiguously,
+                copyMode = copyMode,
+            )
+        }
+        val safeTargetFrame = if (packContiguously) {
+            startFrame.coerceIn(0, ((_uiState.value.project?.frameCount ?: 1) - 1).coerceAtLeast(0))
+        } else {
+            cells.minOf { it.frameIndex }.coerceIn(0, ((_uiState.value.project?.frameCount ?: 1) - 1).coerceAtLeast(0))
+        }
+        _uiState.update {
+            it.copy(
+                activeLayerIndex = targetLayer,
+                currentFrameIndex = safeTargetFrame,
+                selectedTimelineCells = emptySet(),
+                showMoveCellsDialog = false,
+                selectedElementId = null,
+            )
+        }
+        showStatus("${if (copyMode) "Copied" else "Moved"} ${cells.size} frame${if (cells.size == 1) "" else "s"} → $dstName")
+    }
+
+    fun deleteSelectedTimelineCells() {
+        val state = _uiState.value
+        val cells = state.selectedTimelineCells
+        if (cells.isEmpty()) return
+        stopPlayback()
+        commitMutation(recordUndo = true, historyLabel = "Clear Selected Frames") { proj ->
+            TimelineCellEngine.clearSelectedCells(proj, cells)
+        }
+        _uiState.update {
+            it.copy(
+                selectedTimelineCells = emptySet(),
+                showMoveCellsDialog = false,
+                selectedElementId = null,
+            )
+        }
+        showStatus("Cleared ${cells.size} selected frame${if (cells.size == 1) "" else "s"}")
+    }
+
+    fun setHoldForLoopRange(hold: Int) {
+        val clamped = hold.coerceIn(1, 6)
+        commitMutation(recordUndo = true, historyLabel = "Batch Hold") { p ->
+            val rStart = p.effectiveLoopStart
+            val rEnd = p.effectiveLoopEnd
+            val updatedLayers = p.layers.map { layer ->
+                val frames = ensureFrameListSize(layer.frames, p.frameCount)
+                for (i in rStart..rEnd) {
+                    if (i in frames.indices) frames[i] = frames[i].copy(holdCount = clamped)
+                }
+                layer.copy(frames = frames)
+            }
+            p.copy(layers = updatedLayers)
+        }
+        showStatus("Set hold ${clamped}× for active range")
+    }
+
+    fun deleteFramesInLoopRange() {
+        val p = _uiState.value.project ?: return
+        val rStart = p.effectiveLoopStart
+        val rEnd = p.effectiveLoopEnd
+        val countToRemove = (rEnd - rStart + 1)
+        if (p.frameCount - countToRemove < 1) {
+            showStatus("Keep at least 1 frame in the scene")
+            return
+        }
+        stopPlayback()
+        commitMutation(recordUndo = true, historyLabel = "Delete Range") { proj ->
+            val updatedLayers = proj.layers.map { layer ->
+                val frames = ensureFrameListSize(layer.frames, proj.frameCount)
+                val kept = frames.filterIndexed { idx, _ -> idx !in rStart..rEnd }
+                layer.copy(frames = kept)
+            }
+            val newCount = (proj.frameCount - countToRemove).coerceAtLeast(1)
+            val keptMarkers = proj.sceneMarkers
+                .filterNot { it.frameIndex in rStart..rEnd }
+                .map { if (it.frameIndex > rEnd) it.copy(frameIndex = it.frameIndex - countToRemove) else it }
+            val keptCam = proj.cameraKeyframes
+                .filterNot { it.frameIndex in rStart..rEnd }
+                .map { if (it.frameIndex > rEnd) it.copy(frameIndex = it.frameIndex - countToRemove) else it }
+            proj.copy(
+                frameCount = newCount,
+                layers = updatedLayers,
+                sceneMarkers = keptMarkers,
+                cameraKeyframes = keptCam,
+                loopInFrame = null,
+                loopOutFrame = null,
+            )
+        }
+        _uiState.update {
+            val nextMax = ((it.project?.frameCount ?: 1) - 1).coerceAtLeast(0)
+            it.copy(currentFrameIndex = rStart.coerceIn(0, nextMax), selectedElementId = null)
+        }
+        showStatus("Removed frames F${rStart + 1}–F${rEnd + 1}")
     }
 
     fun toggleLayerAlphaLock(index: Int) {
@@ -1364,6 +2194,257 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         showStatus("Cleared loop range")
     }
 
+    // --- Scene Management (Multi-Scene Film Sequence) ---
+    fun setShowSceneManagerDialog(show: Boolean) {
+        _uiState.update { it.copy(showSceneManagerDialog = show) }
+    }
+
+    fun setShowKeyframeDialog(show: Boolean) {
+        _uiState.update { it.copy(showKeyframeDialog = show) }
+    }
+
+    fun switchScene(index: Int) {
+        val current = _uiState.value.project ?: return
+        val scenes = current.normalizedScenes()
+        val safeIdx = index.coerceIn(0, scenes.lastIndex)
+        if (safeIdx == current.activeSceneIndex.coerceIn(0, scenes.lastIndex) && current.scenes.isNotEmpty()) return
+        stopPlayback()
+        commitMutation(recordUndo = false) { p -> p.switchToScene(safeIdx) }
+        val updated = _uiState.value.project ?: return
+        audioPlayer.prepare(updated.audioTrack)
+        val topLayer = (updated.layers.size - 1).coerceAtLeast(0)
+        _uiState.update {
+            it.copy(
+                currentFrameIndex = 0,
+                activeLayerIndex = topLayer,
+                selectedElementId = null,
+                selectedElementIds = emptySet(),
+                selectedTimelineCells = emptySet(),
+                showMoveCellsDialog = false,
+            )
+        }
+        showStatus("Switched to \"${updated.activeSceneName}\"")
+    }
+
+    fun addScene(
+        name: String,
+        frameCount: Int = 8,
+        fps: Int = _uiState.value.project?.fps ?: 12,
+        bgColorArgb: Long = _uiState.value.project?.backgroundColorArgb ?: 0xFFFFFFFFL,
+        copyBackgroundLayers: Boolean = false,
+    ) {
+        stopPlayback()
+        commitMutation(recordUndo = true, historyLabel = "Add Scene") { p ->
+            p.addScene(
+                name = name,
+                newFrameCount = frameCount,
+                newFps = fps,
+                newBackgroundColorArgb = bgColorArgb,
+                copyBackgroundLayers = copyBackgroundLayers,
+            )
+        }
+        val updated = _uiState.value.project ?: return
+        audioPlayer.prepare(updated.audioTrack)
+        val topLayer = (updated.layers.size - 1).coerceAtLeast(0)
+        _uiState.update {
+            it.copy(
+                currentFrameIndex = 0,
+                activeLayerIndex = topLayer,
+                selectedElementId = null,
+                selectedElementIds = emptySet(),
+                selectedTimelineCells = emptySet(),
+                showMoveCellsDialog = false,
+            )
+        }
+        showStatus("Created \"${updated.activeSceneName}\" (${updated.frameCount} frames)")
+    }
+
+    fun duplicateScene(index: Int) {
+        stopPlayback()
+        commitMutation(recordUndo = true, historyLabel = "Duplicate Scene") { p ->
+            p.duplicateScene(index)
+        }
+        val updated = _uiState.value.project ?: return
+        audioPlayer.prepare(updated.audioTrack)
+        _uiState.update {
+            it.copy(
+                currentFrameIndex = 0,
+                activeLayerIndex = (updated.layers.size - 1).coerceAtLeast(0),
+                selectedElementId = null,
+                selectedElementIds = emptySet(),
+                selectedTimelineCells = emptySet(),
+                showMoveCellsDialog = false,
+            )
+        }
+        showStatus("Duplicated into \"${updated.activeSceneName}\"")
+    }
+
+    fun renameScene(index: Int, newName: String) {
+        val trimmed = newName.trim().take(28)
+        if (trimmed.isEmpty()) return
+        commitMutation(recordUndo = true, historyLabel = "Rename Scene") { p ->
+            p.renameScene(index, trimmed)
+        }
+        showStatus("Renamed scene to \"$trimmed\"")
+    }
+
+    fun updateSceneBackground(index: Int, bgColorArgb: Long) {
+        commitMutation(recordUndo = true, historyLabel = "Scene BG Color") { p ->
+            p.updateSceneBackground(index, bgColorArgb)
+        }
+    }
+
+    fun moveScene(fromIndex: Int, toIndex: Int) {
+        commitMutation(recordUndo = true, historyLabel = "Reorder Scenes") { p ->
+            p.moveScene(fromIndex, toIndex)
+        }
+    }
+
+    fun deleteScene(index: Int) {
+        val current = _uiState.value.project ?: return
+        if (current.totalSceneCount <= 1) {
+            showStatus("At least one scene is required")
+            return
+        }
+        stopPlayback()
+        val deletedName = current.normalizedScenes().getOrNull(index)?.name ?: "Scene"
+        commitMutation(recordUndo = true, historyLabel = "Delete Scene") { p ->
+            p.deleteScene(index)
+        }
+        val updated = _uiState.value.project ?: return
+        audioPlayer.prepare(updated.audioTrack)
+        _uiState.update {
+            it.copy(
+                currentFrameIndex = 0,
+                activeLayerIndex = (updated.layers.size - 1).coerceAtLeast(0),
+                selectedElementId = null,
+                selectedElementIds = emptySet(),
+                selectedTimelineCells = emptySet(),
+                showMoveCellsDialog = false,
+            )
+        }
+        showStatus("Deleted \"$deletedName\"")
+    }
+
+    fun updateSceneTransition(index: Int, transition: SceneTransition, durationFrames: Int) {
+        commitMutation(recordUndo = true, historyLabel = "Scene Transition") { p ->
+            p.updateSceneTransition(index, transition, durationFrames)
+        }
+        showStatus("Transition: ${transition.label} (${durationFrames.coerceIn(2, 12)}f)")
+    }
+
+    fun updateSceneAudioMix(index: Int, fadeInMs: Long, fadeOutMs: Long, sfxMasterVolume: Float) {
+        commitMutation(recordUndo = false) { p ->
+            p.updateSceneAudioMix(index, fadeInMs, fadeOutMs, sfxMasterVolume)
+        }
+    }
+
+    // --- Explicit Pose & Property Keyframe Actions ---
+    fun saveKeyframeOnCurrentFrame(
+        offsetX: Float,
+        offsetY: Float,
+        scaleX: Float,
+        scaleY: Float,
+        rotationDeg: Float,
+        cameraZoom: Float,
+        label: String,
+        easing: KeyframeEasing = KeyframeEasing.SMOOTH,
+    ) {
+        val state = _uiState.value
+        val frameIdx = state.currentFrameIndex
+        val layerIdx = state.activeLayerIndex
+        commitMutation(recordUndo = true, historyLabel = "Set Keyframe") { p ->
+            val layers = p.layers.toMutableList()
+            val layer = layers.getOrNull(layerIdx) ?: return@commitMutation p
+            val frames = ensureFrameListSize(layer.frames, p.frameCount)
+            val safeF = frameIdx.coerceIn(0, (frames.size - 1).coerceAtLeast(0))
+            val prevFrame = frames[safeF]
+            frames[safeF] = prevFrame.copy(
+                tag = FrameTag.KEY,
+                label = label.trim().take(24),
+                keyframeEasing = easing,
+                transform = prevFrame.transform.copy(
+                    offsetX = offsetX.coerceIn(-0.9f, 0.9f),
+                    offsetY = offsetY.coerceIn(-0.9f, 0.9f),
+                    scaleX = scaleX.coerceIn(0.4f, 2.0f),
+                    scaleY = scaleY.coerceIn(0.4f, 2.0f),
+                    rotationDeg = rotationDeg.coerceIn(-180f, 180f),
+                ),
+            )
+            layers[layerIdx] = layer.copy(frames = frames)
+
+            val existingCam = p.cameraKeyframes.firstOrNull { it.frameIndex == safeF }
+            val nextCamera = if (kotlin.math.abs(cameraZoom - 1f) > 0.02f || existingCam != null) {
+                val base = existingCam ?: CameraKeyframe(frameIndex = safeF)
+                val updatedCam = base.copy(zoom = cameraZoom.coerceIn(1f, 3f))
+                (p.cameraKeyframes.filterNot { it.frameIndex == safeF } + updatedCam).sortedBy { it.frameIndex }
+            } else {
+                p.cameraKeyframes
+            }
+            p.copy(layers = layers, cameraKeyframes = nextCamera)
+        }
+        showStatus("Keyframe set on F${frameIdx + 1} (${easing.label})")
+    }
+
+    fun setCurrentFrameEasing(easing: KeyframeEasing) {
+        val state = _uiState.value
+        val frameIdx = state.currentFrameIndex
+        val layerIdx = state.activeLayerIndex
+        commitMutation(recordUndo = true, historyLabel = "Keyframe Easing") { p ->
+            val layers = p.layers.toMutableList()
+            val layer = layers.getOrNull(layerIdx) ?: return@commitMutation p
+            val frames = ensureFrameListSize(layer.frames, p.frameCount)
+            val safeF = frameIdx.coerceIn(0, (frames.size - 1).coerceAtLeast(0))
+            frames[safeF] = frames[safeF].copy(keyframeEasing = easing)
+            layers[layerIdx] = layer.copy(frames = frames)
+            p.copy(layers = layers)
+        }
+        showStatus("Easing: ${easing.label}")
+    }
+
+    fun bakeKeyframeInterpolation(easing: KeyframeEasing = KeyframeEasing.SMOOTH) {
+        val state = _uiState.value
+        val layerIdx = state.activeLayerIndex
+        var interpolatedCount = 0
+        commitMutation(recordUndo = true, historyLabel = "Interpolate Keys") { p ->
+            val layers = p.layers.toMutableList()
+            val layer = layers.getOrNull(layerIdx) ?: return@commitMutation p
+            val frames = ensureFrameListSize(layer.frames, p.frameCount)
+            val (baked, count) = SceneSequenceEngine.interpolateBetweenKeyframes(frames, easing)
+            interpolatedCount = count
+            if (count == 0) return@commitMutation p
+            layers[layerIdx] = layer.copy(frames = baked)
+            p.copy(layers = layers)
+        }
+        if (interpolatedCount > 0) {
+            showStatus("Auto-interpolated $interpolatedCount frame(s) (${easing.label})")
+        } else {
+            showStatus("Add at least 2 Keyframes (with a gap) to interpolate")
+        }
+    }
+
+    fun removeKeyframeOnCurrentFrame() {
+        val state = _uiState.value
+        val frameIdx = state.currentFrameIndex
+        val layerIdx = state.activeLayerIndex
+        commitMutation(recordUndo = true, historyLabel = "Clear Keyframe") { p ->
+            val layers = p.layers.toMutableList()
+            val layer = layers.getOrNull(layerIdx) ?: return@commitMutation p
+            val frames = ensureFrameListSize(layer.frames, p.frameCount)
+            val safeF = frameIdx.coerceIn(0, (frames.size - 1).coerceAtLeast(0))
+            val prevFrame = frames[safeF]
+            frames[safeF] = prevFrame.copy(
+                tag = FrameTag.NONE,
+                label = "",
+                transform = LayerTransform(),
+            )
+            layers[layerIdx] = layer.copy(frames = frames)
+            val nextCam = p.cameraKeyframes.filterNot { it.frameIndex == safeF }
+            p.copy(layers = layers, cameraKeyframes = nextCam)
+        }
+        showStatus("Cleared keyframe on F${frameIdx + 1}")
+    }
+
     // Wave 4: Frame Tags (Key / Breakdown / In-Between) & Labels for Exposure Sheet
     fun setFrameTag(frameIndex: Int, tag: FrameTag) {
         val layerIdx = _uiState.value.activeLayerIndex
@@ -1518,7 +2599,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             runCatching {
                 val mp = MediaPlayer().apply {
                     setDataSource(f.absolutePath)
-                    setVolume(clip.volume, clip.volume)
+                    val mixedVol = (clip.volume * project.sfxMasterVolume).coerceIn(0f, 1f)
+                    setVolume(mixedVol, mixedVol)
                     setOnCompletionListener { player ->
                         runCatching { player.release() }
                         activeSfxPlayers.remove(player)
@@ -1822,6 +2904,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun setShowMotionPathDialog(show: Boolean) = _uiState.update { it.copy(showMotionPathDialog = show) }
     fun setShowLipSyncDialog(show: Boolean) = _uiState.update { it.copy(showLipSyncDialog = show) }
     fun setShowHistoryDialog(show: Boolean) = _uiState.update { it.copy(showHistoryDialog = show) }
+    fun setShowParticleDialog(show: Boolean) = _uiState.update { it.copy(showParticleDialog = show) }
+    fun setShowRigDialog(show: Boolean) = _uiState.update { it.copy(showRigDialog = show) }
+    fun setShowBeatSyncDialog(show: Boolean) = _uiState.update { it.copy(showBeatSyncDialog = show) }
+    fun setShowPaletteSetsDialog(show: Boolean) = _uiState.update { it.copy(showPaletteSetsDialog = show) }
+    fun setShowStatsDialog(show: Boolean) = _uiState.update { it.copy(showStatsDialog = show) }
+    fun toggleMotionHeatmap() = _uiState.update { it.copy(showMotionHeatmap = !it.showMotionHeatmap) }
+    fun toggleRigOverlay() = _uiState.update { it.copy(showRigOverlay = !it.showRigOverlay) }
     fun toggleMiniPreview() = _uiState.update { it.copy(showMiniPreview = !it.showMiniPreview) }
     fun toggleRadialMenu() = _uiState.update { it.copy(showRadialMenu = !it.showRadialMenu) }
     fun setShowRadialMenu(show: Boolean) = _uiState.update { it.copy(showRadialMenu = show) }
@@ -1830,6 +2919,1070 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun setWatermarkText(text: String) = _uiState.update { it.copy(watermarkText = text.take(28)) }
     fun setShowExportDialog(show: Boolean) = _uiState.update {
         it.copy(showExportDialog = show, exportState = if (!show) ExportUiState.Idle else it.exportState)
+    }
+
+    // Wave 7: Particle & Weather FX Layer Generator
+    fun bakeParticleFxLayer(
+        preset: ParticlePreset,
+        density: Int,
+        wind: Float,
+        speed: Float,
+        startFrame: Int,
+        endFrame: Int,
+        primaryColorArgb: Long,
+        secondaryColorArgb: Long,
+    ) {
+        val state = _uiState.value
+        val project = state.project ?: return
+        val sIdx = startFrame.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
+        val eIdx = endFrame.coerceIn(sIdx, (project.frameCount - 1).coerceAtLeast(0))
+        val spanCount = (eIdx - sIdx + 1).coerceAtLeast(1)
+        val generated = ParticleFxEngine.generateParticleFrames(
+            preset = preset,
+            frameCount = spanCount,
+            density = density,
+            wind = wind,
+            speed = speed,
+            primaryColorArgb = primaryColorArgb,
+            secondaryColorArgb = secondaryColorArgb,
+            seed = (System.currentTimeMillis() and 0xFFFF).toInt(),
+        )
+        commitMutation(recordUndo = true, historyLabel = "Bake ${preset.label} FX") { p ->
+            val fullFrames = MutableList(p.frameCount) { fIdx ->
+                if (fIdx in sIdx..eIdx) generated[fIdx - sIdx] else FrameData()
+            }
+            val newLayer = LayerData(name = "${preset.label} FX", frames = fullFrames)
+            p.copy(layers = p.layers + newLayer)
+        }
+        _uiState.update {
+            it.copy(
+                showParticleDialog = false,
+                activeLayerIndex = ((it.project?.layers?.size ?: 1) - 1).coerceAtLeast(0),
+            )
+        }
+        showStatus("Baked ${preset.label} FX layer (F${sIdx + 1}–F${eIdx + 1})")
+    }
+
+    // Wave 7: Parallax Multi-Plane Depth
+    fun updateLayerParallaxDepth(index: Int, depth: Float) {
+        val clamped = depth.coerceIn(0.2f, 2.0f)
+        commitMutation(recordUndo = false) { p ->
+            val updated = p.layers.toMutableList()
+            val layer = updated.getOrNull(index) ?: return@commitMutation p
+            updated[index] = layer.copy(parallaxDepth = clamped)
+            p.copy(layers = updated)
+        }
+    }
+
+    // Wave 7: 2D Pivot & Joint Rigging
+    fun updateLayerRig(index: Int, rig: LayerRigConfig) {
+        commitMutation(recordUndo = false) { p ->
+            val updated = p.layers.toMutableList()
+            val layer = updated.getOrNull(index) ?: return@commitMutation p
+            updated[index] = layer.copy(rigConfig = rig)
+            p.copy(layers = updated)
+        }
+        _uiState.update { it.copy(showRigOverlay = rig.enabled) }
+    }
+
+    fun bakeRigSwing(
+        rig: LayerRigConfig,
+        startFrame: Int,
+        endFrame: Int,
+        easeInOut: Boolean,
+        pingPong: Boolean,
+    ) {
+        val idx = _uiState.value.activeLayerIndex
+        commitMutation(recordUndo = true, historyLabel = "Bake Rig Swing") { p ->
+            val updated = p.layers.toMutableList()
+            val target = updated.getOrNull(idx) ?: return@commitMutation p
+            val frames = ensureFrameListSize(target.frames, p.frameCount)
+            RigEngine.bakeSwingAnimation(
+                frames = frames,
+                rig = rig.copy(enabled = true),
+                startFrame = startFrame,
+                endFrame = endFrame,
+                easeInOut = easeInOut,
+                pingPong = pingPong,
+            )
+            updated[idx] = target.copy(rigConfig = rig.copy(enabled = true), frames = frames)
+            p.copy(layers = updated)
+        }
+        _uiState.update { it.copy(showRigDialog = false, showRigOverlay = true) }
+        showStatus("Baked pivoted rig swing (F${startFrame + 1}–F${endFrame + 1})")
+    }
+
+    // Wave 7: BPM Beat Markers
+    fun stampBeatMarkers(bpm: Int, replaceExisting: Boolean) {
+        val project = _uiState.value.project ?: return
+        val beats = BeatSyncEngine.generateBeatMarkers(
+            frameCount = project.frameCount,
+            fps = project.fps,
+            bpm = bpm,
+        )
+        commitMutation(recordUndo = true, historyLabel = "Stamp $bpm BPM Beats") { p ->
+            val base = if (replaceExisting) emptyList() else p.sceneMarkers
+            val merged = (base.filterNot { m -> beats.any { b -> b.frameIndex == m.frameIndex } } + beats)
+                .sortedBy { it.frameIndex }
+            p.copy(sceneMarkers = merged)
+        }
+        _uiState.update { it.copy(showBeatSyncDialog = false) }
+        showStatus("Stamped ${beats.size} beat markers at $bpm BPM")
+    }
+
+    // Wave 7: Named Palette Sets & Global Recolor
+    fun savePaletteSet(name: String, colors: List<Long>) {
+        val trimmed = name.trim().take(20)
+        if (trimmed.isEmpty() || colors.isEmpty()) return
+        val custom = repository.loadPaletteSets() + PaletteSet(name = trimmed, colors = colors.distinct().take(12), isBuiltIn = false)
+        repository.savePaletteSets(custom)
+        _uiState.update { it.copy(paletteSets = ColorHarmonyEngine.builtInPalettes + custom) }
+        showStatus("Saved palette \"$trimmed\"")
+    }
+
+    fun deletePaletteSet(id: String) {
+        val custom = repository.loadPaletteSets().filterNot { it.id == id }
+        repository.savePaletteSets(custom)
+        _uiState.update { it.copy(paletteSets = ColorHarmonyEngine.builtInPalettes + custom) }
+    }
+
+    fun applyPaletteSet(colors: List<Long>) {
+        val next = (colors + _uiState.value.savedPalette).distinct().take(24)
+        repository.saveCustomPalette(next)
+        _uiState.update { it.copy(savedPalette = next, brushColorArgb = colors.firstOrNull() ?: it.brushColorArgb) }
+        showStatus("Loaded palette swatches")
+    }
+
+    fun applyGlobalRecolor(fromArgb: Long, toArgb: Long, entireProject: Boolean) {
+        val state = _uiState.value
+        var replaced = 0
+        commitMutation(recordUndo = true, historyLabel = if (entireProject) "Recolor Project" else "Recolor Layer") { p ->
+            if (entireProject) {
+                val (nextP, count) = ColorHarmonyEngine.recolorProject(p, fromArgb, toArgb)
+                replaced = count
+                nextP
+            } else {
+                val updated = p.layers.toMutableList()
+                val layer = updated.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
+                val (nextL, count) = ColorHarmonyEngine.recolorLayer(layer, fromArgb, toArgb)
+                replaced = count
+                updated[state.activeLayerIndex] = nextL
+                p.copy(layers = updated)
+            }
+        }
+        showStatus(if (replaced > 0) "Recolored $replaced elements!" else "No matching colors found")
+    }
+
+    // Wave 8 dialog toggles & actions
+    fun setShowFinishingDialog(show: Boolean) = _uiState.update { it.copy(showFinishingDialog = show) }
+    fun setShowActionBurstDialog(show: Boolean) = _uiState.update { it.copy(showActionBurstDialog = show) }
+    fun setShowLoopCheckerDialog(show: Boolean) = _uiState.update { it.copy(showLoopCheckerDialog = show) }
+    fun setShowLayerCleanupDialog(show: Boolean) = _uiState.update { it.copy(showLayerCleanupDialog = show) }
+
+    fun updateScreenOverlay(config: ScreenOverlayConfig) {
+        commitMutation(recordUndo = false) { p -> p.copy(screenOverlay = config) }
+    }
+
+    fun updateModelSheetPreset(preset: ModelSheetPreset) {
+        commitMutation(recordUndo = false) { p -> p.copy(modelSheetPreset = preset) }
+        _uiState.update { it.copy(showModelSheetGuide = preset != ModelSheetPreset.OFF) }
+        showStatus(if (preset == ModelSheetPreset.OFF) "Model sheet guide off" else "Model sheet: ${preset.label}")
+    }
+
+    fun bakeActionBurstLayer(
+        preset: ActionBurstPreset,
+        burstFrames: Int,
+        intensity: Float,
+        colorArgb: Long,
+        accentColorArgb: Long,
+    ) {
+        val state = _uiState.value
+        val project = state.project ?: return
+        val startIdx = state.currentFrameIndex.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
+        val generated = ActionBurstEngine.generateBurstFrames(
+            preset = preset,
+            frameCount = burstFrames,
+            intensity = intensity,
+            colorArgb = colorArgb,
+            accentColorArgb = accentColorArgb,
+            seed = (System.currentTimeMillis() and 0xFFFF).toInt(),
+        )
+        commitMutation(recordUndo = true, historyLabel = "Add ${preset.label}") { p ->
+            val fullFrames = MutableList(p.frameCount) { fIdx ->
+                val rel = fIdx - startIdx
+                if (rel in generated.indices) generated[rel] else FrameData()
+            }
+            p.copy(layers = p.layers + LayerData(name = preset.label, frames = fullFrames))
+        }
+        _uiState.update {
+            it.copy(
+                showActionBurstDialog = false,
+                activeLayerIndex = ((it.project?.layers?.size ?: 1) - 1).coerceAtLeast(0),
+            )
+        }
+        showStatus("Added ${preset.label} on F${startIdx + 1}–F${(startIdx + burstFrames).coerceAtMost(project.frameCount)}")
+    }
+
+    fun bridgeLoopFrames(bridgeCount: Int) {
+        commitMutation(recordUndo = true, historyLabel = "Bridge Loop (+${bridgeCount}f)") { p ->
+            LoopCheckerEngine.bridgeLoop(p, bridgeCount)
+        }
+        _uiState.update { it.copy(showLoopCheckerDialog = false) }
+        showStatus("Added $bridgeCount smooth bridge frames to close loop!")
+    }
+
+    fun mergeActiveLayerDown() {
+        val idx = _uiState.value.activeLayerIndex
+        if (idx <= 0) {
+            showStatus("No layer below to merge into")
+            return
+        }
+        commitMutation(recordUndo = true, historyLabel = "Merge Layer Down") { p ->
+            LayerCleanupEngine.mergeLayerDown(p, idx)
+        }
+        _uiState.update { it.copy(activeLayerIndex = (idx - 1).coerceAtLeast(0)) }
+        showStatus("Merged layer down")
+    }
+
+    fun flattenVisibleLayers() {
+        commitMutation(recordUndo = true, historyLabel = "Flatten Visible Layers") { p ->
+            LayerCleanupEngine.flattenVisibleLayers(p)
+        }
+        _uiState.update { it.copy(activeLayerIndex = ((it.project?.layers?.size ?: 1) - 1).coerceAtLeast(0)) }
+        showStatus("Flattened visible layers")
+    }
+
+    fun spreadCurrentFrameToAll() {
+        val state = _uiState.value
+        commitMutation(recordUndo = true, historyLabel = "Spread Frame to All") { p ->
+            val updated = p.layers.toMutableList()
+            val layer = updated.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
+            updated[state.activeLayerIndex] = LayerCleanupEngine.spreadFrameToAll(layer, p.frameCount, state.currentFrameIndex)
+            p.copy(layers = updated)
+        }
+        showStatus("Copied F${state.currentFrameIndex + 1} across all frames on layer")
+    }
+
+    fun trimBlankTailFrames() {
+        var removed = 0
+        commitMutation(recordUndo = true, historyLabel = "Trim Blank Tail") { p ->
+            val (next, r) = LayerCleanupEngine.trimBlankTailFrames(p)
+            removed = r
+            next
+        }
+        _uiState.update {
+            val maxIdx = ((it.project?.frameCount ?: 1) - 1).coerceAtLeast(0)
+            it.copy(currentFrameIndex = it.currentFrameIndex.coerceAtMost(maxIdx))
+        }
+        showStatus(if (removed > 0) "Trimmed $removed empty tail frame(s)" else "No empty tail frames found")
+    }
+
+    fun exportContactSheetPng() {
+        val project = _uiState.value.project ?: return
+        _uiState.update { it.copy(isBusy = true, showLayerCleanupDialog = false) }
+        viewModelScope.launch {
+            val file = withContext(Dispatchers.IO) {
+                runCatching {
+                    val out = java.io.File(repository.exportsDir, "${project.title.replace(" ", "_")}_sheet_${System.currentTimeMillis()}.png")
+                    ContactSheetExporter.exportContactSheet(project, out, columns = 4)
+                }.getOrNull()
+            }
+            _uiState.update { it.copy(isBusy = false) }
+            if (file != null) {
+                showStatus("Saved Contact Sheet PNG (${file.name})")
+            } else {
+                showStatus("Could not render contact sheet")
+            }
+        }
+    }
+
+    fun runQuickBatchExport() {
+        val project = _uiState.value.project ?: return
+        stopPlayback()
+        _uiState.update { it.copy(showLayerCleanupDialog = false, isBusy = true) }
+        viewModelScope.launch {
+            val doneCount = withContext(Dispatchers.IO) {
+                var saved = 0
+                val outSheet = java.io.File(repository.exportsDir, "${project.title.replace(" ", "_")}_batch_sheet_${System.currentTimeMillis()}.png")
+                if (runCatching { ContactSheetExporter.exportContactSheet(project, outSheet, 4) }.isSuccess) saved++
+                val gifOut = java.io.File(repository.exportsDir, "${project.title.replace(" ", "_")}_batch_${System.currentTimeMillis()}.gif")
+                val gifW = 360
+                val gifH = (gifW / project.aspectRatio.coerceIn(0.5f, 2f)).toInt().coerceAtLeast(16)
+                val baseDelayCentis = (100.0 / project.fps.coerceIn(1, 50)).roundToInt().coerceAtLeast(2)
+                val gifDelays = (0 until project.frameCount).map { idx ->
+                    (baseDelayCentis * project.effectiveHoldForFrame(idx)).coerceAtLeast(2)
+                }
+                val encoded = runCatching {
+                    GifEncoder.encode(
+                        outputFile = gifOut,
+                        width = gifW,
+                        height = gifH,
+                        fps = project.fps,
+                        loopForever = true,
+                        frameCount = project.frameCount,
+                        frameProvider = { idx ->
+                            CanvasRenderer.renderProjectFrameToBitmap(
+                                project = project,
+                                frameIndex = idx,
+                                width = gifW,
+                                height = gifH,
+                                applyCamera = true,
+                            )
+                        },
+                        frameDelaysCentis = gifDelays,
+                    )
+                }.isSuccess
+                if (encoded) saved++
+                saved
+            }
+            _uiState.update { it.copy(isBusy = false) }
+            showStatus("Batch export saved $doneCount assets (Contact Sheet + GIF)!")
+        }
+    }
+
+    // --- Wave 9 actions ---
+    fun setShowSquashDialog(show: Boolean) = _uiState.update { it.copy(showSquashDialog = show) }
+    fun setShowCycleGuideDialog(show: Boolean) = _uiState.update { it.copy(showCycleGuideDialog = show) }
+    fun setShowCelShadeDialog(show: Boolean) = _uiState.update { it.copy(showCelShadeDialog = show) }
+    fun setShowStrokeCleanupDialog(show: Boolean) = _uiState.update { it.copy(showStrokeCleanupDialog = show) }
+    fun setShowTransitionsDialog(show: Boolean) = _uiState.update { it.copy(showTransitionsDialog = show) }
+
+    fun updateSafeZoneMode(mode: SafeZoneMode) {
+        commitMutation(recordUndo = false) { p -> p.copy(safeZoneMode = mode) }
+        showStatus(if (mode == SafeZoneMode.OFF) "Safe-zone guide off" else "Safe zone: ${mode.label}")
+    }
+
+    fun updateLetterboxPreset(preset: LetterboxPreset) {
+        commitMutation(recordUndo = false) { p -> p.copy(letterboxPreset = preset) }
+        showStatus(if (preset == LetterboxPreset.OFF) "Letterbox off" else "Framing: ${preset.label}")
+    }
+
+    fun applySquashStretch(
+        preset: SquashStretchPreset,
+        startFrame: Int,
+        endFrame: Int,
+        intensity: Float,
+        directionDeg: Float,
+    ) {
+        val layerIdx = _uiState.value.activeLayerIndex
+        commitMutation(recordUndo = true, historyLabel = preset.label) { p ->
+            val layers = p.layers.toMutableList()
+            val layer = layers.getOrNull(layerIdx) ?: return@commitMutation p
+            val nextFrames = SquashStretchEngine.applyPresetToFrames(
+                frames = layer.frames,
+                startFrame = startFrame,
+                endFrame = endFrame,
+                preset = preset,
+                intensity = intensity,
+                directionDeg = directionDeg,
+            )
+            layers[layerIdx] = layer.copy(frames = nextFrames)
+            p.copy(layers = layers)
+        }
+        _uiState.update { it.copy(showSquashDialog = false) }
+        showStatus("Applied ${preset.label} to F${startFrame + 1}–F${endFrame + 1}")
+    }
+
+    fun resetLayerTransformsInRange(startFrame: Int, endFrame: Int) {
+        val layerIdx = _uiState.value.activeLayerIndex
+        commitMutation(recordUndo = true, historyLabel = "Reset Transforms") { p ->
+            val layers = p.layers.toMutableList()
+            val layer = layers.getOrNull(layerIdx) ?: return@commitMutation p
+            layers[layerIdx] = layer.copy(
+                frames = SquashStretchEngine.resetTransformsInRange(layer.frames, startFrame, endFrame)
+            )
+            p.copy(layers = layers)
+        }
+        _uiState.update { it.copy(showSquashDialog = false) }
+        showStatus("Reset transforms on F${startFrame + 1}–F${endFrame + 1}")
+    }
+
+    fun bakeCycleGuideLayer(
+        preset: CyclePreset,
+        stride: Float,
+        bounce: Float,
+        colorArgb: Long,
+    ) {
+        commitMutation(recordUndo = true, historyLabel = "${preset.label} Guide") { p ->
+            val guideFrames = CycleGuideEngine.generateCycleFrames(
+                preset = preset,
+                frameCount = p.frameCount,
+                stride = stride,
+                bounce = bounce,
+                colorArgb = colorArgb,
+            )
+            val newLayer = LayerData(
+                name = "Guide: ${preset.label}",
+                frames = guideFrames,
+                opacity = 0.65f,
+            )
+            // Place guide below existing layers so users can draw right on top
+            p.copy(layers = listOf(newLayer) + p.layers)
+        }
+        _uiState.update { it.copy(showCycleGuideDialog = false, activeLayerIndex = (_uiState.value.activeLayerIndex + 1).coerceAtLeast(1)) }
+        showStatus("Added ${preset.label} cycle guide layer underneath")
+    }
+
+    fun bakeCelShadeLayer(
+        mode: CelShadeMode,
+        lightAngleDeg: Float,
+        offsetNorm: Float,
+        shadowColorArgb: Long,
+        rimColorArgb: Long,
+        opacity: Float,
+    ) {
+        val layerIdx = _uiState.value.activeLayerIndex
+        commitMutation(recordUndo = true, historyLabel = mode.label) { p ->
+            val src = p.layers.getOrNull(layerIdx) ?: return@commitMutation p
+            val celLayer = CelShadeEngine.generateCelPassLayer(
+                sourceLayer = src,
+                mode = mode,
+                lightAngleDeg = lightAngleDeg,
+                offsetNorm = offsetNorm,
+                shadowColorArgb = shadowColorArgb,
+                rimColorArgb = rimColorArgb,
+                passOpacity = opacity,
+            )
+            val updated = p.layers.toMutableList()
+            updated.add((layerIdx + 1).coerceAtMost(updated.size), celLayer)
+            p.copy(layers = updated)
+        }
+        _uiState.update { it.copy(showCelShadeDialog = false) }
+        showStatus("Created clipped ${mode.label} layer!")
+    }
+
+    fun applyStrokeCleanup(
+        entireLayer: Boolean,
+        smoothPasses: Int,
+        simplifyTolerance: Float,
+        widthMultiplier: Float,
+        taperOverride: Boolean?,
+    ) {
+        val state = _uiState.value
+        val layerIdx = state.activeLayerIndex
+        var count = 0
+        commitMutation(recordUndo = true, historyLabel = "Stroke Cleanup") { p ->
+            val layers = p.layers.toMutableList()
+            val layer = layers.getOrNull(layerIdx) ?: return@commitMutation p
+            val (next, stat) = StrokeCleanupEngine.cleanupLayer(
+                layer = layer,
+                onlyFrameIndex = if (entireLayer) null else state.currentFrameIndex,
+                smoothPasses = smoothPasses,
+                simplifyTolerance = simplifyTolerance,
+                widthMultiplier = widthMultiplier,
+                taperOverride = taperOverride,
+            )
+            count = stat
+            layers[layerIdx] = next
+            p.copy(layers = layers)
+        }
+        _uiState.update { it.copy(showStrokeCleanupDialog = false) }
+        val scopeLabel = if (entireLayer) "layer" else "F${state.currentFrameIndex + 1}"
+        showStatus(
+            if (simplifyTolerance > 0f) "Cleaned $scopeLabel ($count redundant points removed)"
+            else "Polished $count stroke(s) on $scopeLabel"
+        )
+    }
+
+    fun applyTransitionOrShake(
+        preset: TransitionPreset,
+        startFrame: Int,
+        durationFrames: Int,
+        colorArgb: Long,
+        intensity: Float,
+    ) {
+        if (preset == TransitionPreset.IMPACT_SHAKE) {
+            commitMutation(recordUndo = true, historyLabel = "Impact Shake") { p ->
+                val nextCam = TransitionEngine.generateImpactShakeKeyframes(
+                    existing = p.cameraKeyframes,
+                    totalFrameCount = p.frameCount,
+                    startFrame = startFrame,
+                    durationFrames = durationFrames,
+                    intensity = intensity,
+                )
+                p.copy(cameraKeyframes = nextCam)
+            }
+            _uiState.update { it.copy(showTransitionsDialog = false, applyCameraPreview = true) }
+            showStatus("Added camera hit shake at F${startFrame + 1}")
+        } else {
+            commitMutation(recordUndo = true, historyLabel = preset.label) { p ->
+                val fxLayer = TransitionEngine.generateTransitionLayer(
+                    preset = preset,
+                    totalFrameCount = p.frameCount,
+                    startFrame = startFrame,
+                    durationFrames = durationFrames,
+                    colorArgb = colorArgb,
+                )
+                p.copy(layers = p.layers + fxLayer)
+            }
+            _uiState.update { it.copy(showTransitionsDialog = false) }
+            showStatus("Added ${preset.label} transition layer!")
+        }
+    }
+
+    // --- AI Studio (Firebase AI Logic / Gemini) ---
+    fun setShowAiStudioDialog(show: Boolean) {
+        _uiState.update {
+            it.copy(
+                showAiStudioDialog = show,
+                aiState = if (!show) AiStudioUiState.Idle else it.aiState,
+            )
+        }
+    }
+
+    fun clearAiChat() {
+        _uiState.update {
+            it.copy(
+                aiChatMessages = emptyList(),
+                aiIsThinking = false,
+                aiThinkingLabel = "",
+            )
+        }
+    }
+
+    fun sendAiChatMessage(prompt: String, attachFrame: Boolean) {
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty() || _uiState.value.aiIsThinking) return
+        val stateBefore = _uiState.value
+        val project = stateBefore.project ?: return
+        val frameIdx = stateBefore.currentFrameIndex.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
+        val activeLayerIdx = stateBefore.activeLayerIndex.coerceIn(0, (project.layers.size - 1).coerceAtLeast(0))
+        val recentHistory = stateBefore.aiChatMessages
+
+        val userMessage = AiChatMessage(
+            role = AiChatRole.USER,
+            text = trimmed,
+            attachedFrameLabel = if (attachFrame) "Frame F${frameIdx + 1}" else null,
+        )
+        _uiState.update {
+            it.copy(
+                aiChatMessages = it.aiChatMessages + userMessage,
+                aiIsThinking = true,
+                aiThinkingLabel = if (attachFrame) "Inspecting frame & directing..." else "Directing & running tools...",
+            )
+        }
+
+        viewModelScope.launch {
+            var attachedBmp: Bitmap? = null
+            try {
+                if (attachFrame) {
+                    attachedBmp = withContext(Dispatchers.Default) {
+                        val w = 512
+                        val h = (w / project.aspectRatio.coerceIn(0.5f, 2f)).toInt().coerceIn(256, 768)
+                        CanvasRenderer.renderProjectFrameToBitmap(
+                            project = project,
+                            frameIndex = frameIdx,
+                            width = w,
+                            height = h,
+                            includeOnionSkin = false,
+                            includeGrid = false,
+                            applyCamera = true,
+                        )
+                    }
+                }
+
+                val activeLayerName = project.layers.getOrNull(activeLayerIdx)?.name ?: "Layer 1"
+                val projectSummary = "title=\"${project.title}\", frames=${project.frameCount}, fps=${project.fps}, " +
+                    "layers=${project.layers.size} (active=\"$activeLayerName\"), currentFrame=F${frameIdx + 1}, " +
+                    "aspect=${"%.2f".format(project.aspectRatio)}"
+
+                val turn = AiAnimationAgent.runDirectorTurn(
+                    userMessage = trimmed,
+                    recentHistory = recentHistory,
+                    projectSummary = projectSummary,
+                    attachedFrameBitmap = attachedBmp,
+                )
+
+                val latestProject = _uiState.value.project ?: project
+                val latestFrameIdx = _uiState.value.currentFrameIndex.coerceIn(0, (latestProject.frameCount - 1).coerceAtLeast(0))
+                val latestLayerIdx = _uiState.value.activeLayerIndex.coerceIn(0, (latestProject.layers.size - 1).coerceAtLeast(0))
+
+                val outcome = withContext(Dispatchers.Default) {
+                    AiToolExecutor.executeBatch(
+                        initialProject = latestProject,
+                        currentFrameIndex = latestFrameIdx,
+                        activeLayerIndex = latestLayerIdx,
+                        calls = turn.toolCalls,
+                    )
+                }
+
+                val allBadges = outcome.badges.toMutableList()
+                val projectMutated = outcome.updatedProject != latestProject
+                if (projectMutated) {
+                    commitMutation(recordUndo = true, historyLabel = "AI Director") { outcome.updatedProject }
+                    _uiState.update { st ->
+                        val nextFrameCount = outcome.updatedProject.frameCount.coerceAtLeast(1)
+                        val nextLayerCount = outcome.updatedProject.layers.size.coerceAtLeast(1)
+                        st.copy(
+                            currentFrameIndex = (outcome.shouldJumpToFrame ?: st.currentFrameIndex).coerceIn(0, nextFrameCount - 1),
+                            activeLayerIndex = (outcome.activeLayerHint ?: st.activeLayerIndex).coerceIn(0, nextLayerCount - 1),
+                        )
+                    }
+                } else if (outcome.activeLayerHint != null) {
+                    val count = latestProject.layers.size.coerceAtLeast(1)
+                    _uiState.update { st ->
+                        st.copy(activeLayerIndex = outcome.activeLayerHint.coerceIn(0, count - 1))
+                    }
+                }
+
+                if (outcome.newSymbols.isNotEmpty()) {
+                    val updatedSymbols = _uiState.value.symbols + outcome.newSymbols
+                    repository.saveSymbols(updatedSymbols)
+                    _uiState.update { it.copy(symbols = updatedSymbols) }
+                }
+
+                outcome.newPalettes.forEach { (paletteName, paletteColors) ->
+                    savePaletteSet(paletteName, paletteColors)
+                    applyPaletteSet(paletteColors)
+                }
+
+                var generatedImagePath: String? = null
+                val extraErrorTexts = mutableListOf<String>()
+                if (outcome.imagePromptsToGenerate.isNotEmpty()) {
+                    for (imgPrompt in outcome.imagePromptsToGenerate) {
+                        _uiState.update { it.copy(aiThinkingLabel = "Synthesizing AI image (30–60s)...") }
+                        var generatedBmp: Bitmap? = null
+                        try {
+                            generatedBmp = AiAnimationAgent.generateRasterAsset(imgPrompt)
+                            val savedPath = withContext(Dispatchers.IO) {
+                                val dir = File(getApplication<Application>().filesDir, "ai_assets")
+                                dir.mkdirs()
+                                val outFile = File(dir, "ai_${System.currentTimeMillis()}.png")
+                                FileOutputStream(outFile).use { fos ->
+                                    generatedBmp.compress(Bitmap.CompressFormat.PNG, 95, fos)
+                                }
+                                outFile.absolutePath
+                            }
+                            generatedImagePath = savedPath
+                            allBadges.add(
+                                AiToolExecutionBadge(
+                                    kind = AiToolKind.GENERATE_IMAGE_ASSET,
+                                    title = "Generated AI Image",
+                                    detail = imgPrompt.take(48),
+                                    succeeded = true,
+                                )
+                            )
+                        } catch (e: TimeoutCancellationException) {
+                            Log.e("EditorViewModel", "Nano Banana image generation timed out", e)
+                            allBadges.add(
+                                AiToolExecutionBadge(
+                                    kind = AiToolKind.GENERATE_IMAGE_ASSET,
+                                    title = "AI Image Timed Out",
+                                    detail = "Nano Banana took too long to respond.",
+                                    succeeded = false,
+                                )
+                            )
+                            extraErrorTexts.add("Image generation timed out. Please try again.")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.e("EditorViewModel", "Nano Banana image generation failed", e)
+                            val reason = e.localizedMessage?.ifBlank { null } ?: "Image generation unavailable."
+                            allBadges.add(
+                                AiToolExecutionBadge(
+                                    kind = AiToolKind.GENERATE_IMAGE_ASSET,
+                                    title = "AI Image Failed",
+                                    detail = reason.take(64),
+                                    succeeded = false,
+                                )
+                            )
+                            extraErrorTexts.add("Image generation failed: $reason")
+                        } finally {
+                            generatedBmp?.recycle()
+                        }
+                    }
+                }
+
+                val assistantMessage = AiChatMessage(
+                    role = AiChatRole.ASSISTANT,
+                    text = turn.reply.ifBlank { "Done! Executed the requested studio tools." },
+                    toolBadges = allBadges,
+                    generatedImagePath = generatedImagePath,
+                    hasExportAction = turn.toolCalls.any {
+                        it.tool == AiToolKind.CREATE_PRODUCTION || it.tool == AiToolKind.DRAW_ARTWORK
+                    },
+                )
+
+                _uiState.update { st ->
+                    val appended = mutableListOf(assistantMessage)
+                    extraErrorTexts.forEach { errMsg ->
+                        appended.add(
+                            AiChatMessage(
+                                role = AiChatRole.ASSISTANT,
+                                text = errMsg,
+                                isError = true,
+                            )
+                        )
+                    }
+                    st.copy(
+                        aiChatMessages = st.aiChatMessages + appended,
+                        aiIsThinking = false,
+                        aiThinkingLabel = "",
+                    )
+                }
+
+                when (outcome.requestedExportFormat?.uppercase()) {
+                    "MP4" -> exportVideoFromAiChat()
+                    "GIF" -> {
+                        val active = _uiState.value.project ?: return@launch
+                        _uiState.update { it.copy(showAiStudioDialog = false) }
+                        exportAnimation(ExportFormat.GIF, ExportResolution.HD_720, active.fps, 0)
+                    }
+                    "SPRITE_SHEET" -> {
+                        val active = _uiState.value.project ?: return@launch
+                        _uiState.update { it.copy(showAiStudioDialog = false) }
+                        exportAnimation(ExportFormat.SPRITE_SHEET, ExportResolution.HD_720, active.fps, 0)
+                    }
+                    "CONTACT_SHEET" -> {
+                        _uiState.update { it.copy(showAiStudioDialog = false) }
+                        exportContactSheetPng()
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("EditorViewModel", "AI Director turn timed out", e)
+                _uiState.update {
+                    it.copy(
+                        aiChatMessages = it.aiChatMessages + AiChatMessage(
+                            role = AiChatRole.ASSISTANT,
+                            text = "AI Director timed out. Please try a shorter prompt or retry.",
+                            isError = true,
+                        ),
+                        aiIsThinking = false,
+                        aiThinkingLabel = "",
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "AI Director turn failed", e)
+                _uiState.update {
+                    it.copy(
+                        aiChatMessages = it.aiChatMessages + AiChatMessage(
+                            role = AiChatRole.ASSISTANT,
+                            text = e.localizedMessage?.ifBlank { null } ?: "AI Director request failed.",
+                            isError = true,
+                        ),
+                        aiIsThinking = false,
+                        aiThinkingLabel = "",
+                    )
+                }
+            } finally {
+                attachedBmp?.recycle()
+            }
+        }
+    }
+
+    fun setAiImageAsBgLayer(filePath: String) {
+        if (filePath.isBlank()) return
+        val file = File(filePath)
+        if (!file.exists()) {
+            showStatus("Generated image file not found")
+            return
+        }
+        commitMutation(recordUndo = true, historyLabel = "AI BG Image") { p ->
+            val bgLayer = LayerData(
+                name = "AI BG Image",
+                frames = List(p.frameCount) { FrameData() },
+                staticImagePath = filePath,
+            )
+            p.copy(layers = listOf(bgLayer) + p.layers)
+        }
+        _uiState.update { it.copy(showAiStudioDialog = false) }
+        showStatus("Added AI image as background layer!")
+    }
+
+    fun exportVideoFromAiChat() {
+        val project = _uiState.value.project ?: return
+        _uiState.update { it.copy(showAiStudioDialog = false) }
+        exportAnimation(
+            format = ExportFormat.MP4,
+            resolution = ExportResolution.HD_720,
+            fps = project.fps,
+            loopCount = 0,
+        )
+    }
+
+    fun previewLoopFromAiChat() {
+        val state = _uiState.value
+        _uiState.update { it.copy(showAiStudioDialog = false) }
+        if (!state.isPlaying) {
+            togglePlayback()
+        }
+    }
+
+    // Wave 11: AI Script-to-Multi-Scene Animatic builder
+    fun generateAiAnimatic(premise: String, sceneCount: Int = 3, generateBgs: Boolean = true) {
+        val trimmed = premise.trim()
+        if (trimmed.isEmpty() || _uiState.value.aiIsThinking) return
+        val project = _uiState.value.project ?: return
+
+        val userMsg = AiChatMessage(
+            role = AiChatRole.USER,
+            text = "Build a $sceneCount-scene animatic: $trimmed${if (generateBgs) " (with AI backgrounds)" else ""}",
+        )
+        _uiState.update {
+            it.copy(
+                aiChatMessages = it.aiChatMessages + userMsg,
+                aiIsThinking = true,
+                aiThinkingLabel = "Planning $sceneCount-scene animatic script...",
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val plan = AiAnimationAgent.generateAnimaticPlan(trimmed, sceneCount)
+                if (plan.scenes.isEmpty()) {
+                    throw IllegalStateException("Animatic planner returned no scenes.")
+                }
+
+                var createdCount = 0
+                var generatedBgCount = 0
+                val badges = mutableListOf<AiToolExecutionBadge>()
+                var working = _uiState.value.project ?: project
+
+                for ((idx, spec) in plan.scenes.withIndex()) {
+                    val bgColor = runCatching { android.graphics.Color.parseColor(spec.bgHex).toLong() and 0xFFFFFFFFL }
+                        .getOrDefault(0xFF181C2EL)
+                    val transition = runCatching { SceneTransition.valueOf(spec.transitionOut) }
+                        .getOrDefault(SceneTransition.CROSSFADE)
+
+                    var bgFilePath: String? = null
+                    if (generateBgs && spec.bgImagePrompt.isNotBlank()) {
+                        _uiState.update {
+                            it.copy(aiThinkingLabel = "Painting BG ${idx + 1}/${plan.scenes.size}: ${spec.name}...")
+                        }
+                        var bmp: Bitmap? = null
+                        try {
+                            bmp = AiAnimationAgent.generateRasterAsset(spec.bgImagePrompt)
+                            bgFilePath = withContext(Dispatchers.IO) {
+                                val dir = File(getApplication<Application>().filesDir, "ai_assets")
+                                dir.mkdirs()
+                                val outFile = File(dir, "animatic_${System.currentTimeMillis()}_${idx}.png")
+                                FileOutputStream(outFile).use { fos ->
+                                    bmp.compress(Bitmap.CompressFormat.PNG, 92, fos)
+                                }
+                                outFile.absolutePath
+                            }
+                            generatedBgCount++
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("EditorViewModel", "Animatic BG ${idx + 1} failed: ${e.message}")
+                        } finally {
+                            bmp?.recycle()
+                        }
+                    }
+
+                    working = working.addScene(
+                        name = spec.name,
+                        newFrameCount = spec.frameCount,
+                        newFps = spec.fps,
+                        newBackgroundColorArgb = bgColor,
+                        copyBackgroundLayers = false,
+                    )
+                    val newSceneIdx = working.activeSceneIndex
+                    working = working.updateSceneTransition(newSceneIdx, transition, durationFrames = 5)
+
+                    // Tag Frame 1 as KEY cue + attach generated background if available
+                    val topLayerIdx = (working.layers.size - 1).coerceAtLeast(0)
+                    val updatedLayers = working.layers.toMutableList()
+                    val topLayer = updatedLayers[topLayerIdx]
+                    val topFrames = ensureFrameListSize(topLayer.frames, working.frameCount)
+                    topFrames[0] = topFrames[0].copy(
+                        tag = FrameTag.KEY,
+                        label = spec.keyframeCue.ifBlank { "Key Pose" },
+                    )
+                    updatedLayers[topLayerIdx] = topLayer.copy(frames = topFrames)
+                    val withBg = if (bgFilePath != null) {
+                        val bgLayer = LayerData(
+                            name = "AI BG",
+                            frames = List(working.frameCount) { FrameData() },
+                            staticImagePath = bgFilePath,
+                        )
+                        listOf(bgLayer) + updatedLayers
+                    } else updatedLayers
+                    val marker = SceneMarker(
+                        frameIndex = 0,
+                        name = spec.narration.take(28).ifBlank { spec.name },
+                        colorArgb = 0xFF00D4FFL,
+                    )
+                    working = working.copy(
+                        layers = withBg,
+                        sceneMarkers = listOf(marker),
+                    )
+                    createdCount++
+                    badges.add(
+                        AiToolExecutionBadge(
+                            kind = AiToolKind.ADD_SCENE,
+                            title = spec.name,
+                            detail = "${spec.frameCount}f · ${transition.label}",
+                            succeeded = true,
+                        )
+                    )
+                }
+
+                // Jump to the first newly added scene
+                val firstNewSceneIdx = (working.totalSceneCount - createdCount).coerceAtLeast(0)
+                val finalProject = working.switchToScene(firstNewSceneIdx)
+                commitMutation(recordUndo = true, historyLabel = "AI Animatic") { finalProject }
+                audioPlayer.prepare(finalProject.audioTrack)
+
+                val summary = buildString {
+                    append("Built \"${plan.title}\" with $createdCount scenes")
+                    if (generatedBgCount > 0) append(" and $generatedBgCount AI backgrounds")
+                    append("!")
+                    if (plan.logline.isNotBlank()) append("\n${plan.logline}")
+                }
+                _uiState.update { st ->
+                    st.copy(
+                        currentFrameIndex = 0,
+                        activeLayerIndex = (finalProject.layers.size - 1).coerceAtLeast(0),
+                        playAllScenes = true,
+                        aiChatMessages = st.aiChatMessages + AiChatMessage(
+                            role = AiChatRole.ASSISTANT,
+                            text = summary,
+                            toolBadges = badges,
+                            hasExportAction = true,
+                        ),
+                        aiIsThinking = false,
+                        aiThinkingLabel = "",
+                    )
+                }
+                showStatus("Animatic ready ($createdCount scenes)!")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "Animatic generation failed", e)
+                _uiState.update {
+                    it.copy(
+                        aiChatMessages = it.aiChatMessages + AiChatMessage(
+                            role = AiChatRole.ASSISTANT,
+                            text = e.localizedMessage?.ifBlank { null } ?: "Failed to build animatic.",
+                            isError = true,
+                        ),
+                        aiIsThinking = false,
+                        aiThinkingLabel = "",
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAiState() = _uiState.update { it.copy(aiState = AiStudioUiState.Idle) }
+
+    fun generateAiStoryboard(idea: String) {
+        val project = _uiState.value.project ?: return
+        _uiState.update { it.copy(aiState = AiStudioUiState.Loading) }
+        viewModelScope.launch {
+            try {
+                val result = AiAnimationAssistant.generateStoryboard(
+                    idea = idea,
+                    frameCount = project.frameCount,
+                    fps = project.fps,
+                )
+                _uiState.update { it.copy(aiState = AiStudioUiState.StoryboardReady(result)) }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("EditorViewModel", "AI storyboard timed out", e)
+                _uiState.update { it.copy(aiState = AiStudioUiState.Error("Request timed out. Please try again.")) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "AI storyboard failed", e)
+                _uiState.update { it.copy(aiState = AiStudioUiState.Error(e.localizedMessage ?: "Failed to generate storyboard.")) }
+            }
+        }
+    }
+
+    fun applyAiStoryboardMarkers(result: AiStoryboardResult) {
+        val markerColors = listOf(0xFFFF1F71L, 0xFF00D4FFL, 0xFFFFD166L, 0xFF4ADE80L)
+        commitMutation(recordUndo = true, historyLabel = "AI Markers") { p ->
+            val incoming = result.beats.mapIndexed { idx, beat ->
+                SceneMarker(
+                    frameIndex = (beat.frameNumber - 1).coerceIn(0, (p.frameCount - 1).coerceAtLeast(0)),
+                    name = beat.label,
+                    colorArgb = markerColors[idx % markerColors.size],
+                )
+            }
+            val replaced = incoming.map { it.frameIndex }.toSet()
+            p.copy(sceneMarkers = (p.sceneMarkers.filterNot { it.frameIndex in replaced } + incoming).sortedBy { it.frameIndex })
+        }
+        _uiState.update { it.copy(showAiStudioDialog = false, aiState = AiStudioUiState.Idle) }
+        showStatus("Added ${result.beats.size} AI scene markers to timeline!")
+    }
+
+    fun critiqueCurrentFrameWithAi(question: String) {
+        val state = _uiState.value
+        val project = state.project ?: return
+        val frameIdx = state.currentFrameIndex.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
+        _uiState.update { it.copy(aiState = AiStudioUiState.Loading) }
+        viewModelScope.launch {
+            var bmp: android.graphics.Bitmap? = null
+            try {
+                bmp = withContext(Dispatchers.Default) {
+                    val w = 512
+                    val h = (w / project.aspectRatio.coerceIn(0.5f, 2f)).toInt().coerceIn(256, 768)
+                    CanvasRenderer.renderProjectFrameToBitmap(
+                        project = project,
+                        frameIndex = frameIdx,
+                        width = w,
+                        height = h,
+                        includeOnionSkin = false,
+                        includeGrid = false,
+                        applyCamera = true,
+                    )
+                }
+                val finalText = AiAnimationAssistant.critiqueFrameStream(
+                    frameBitmap = bmp,
+                    frameNumber = frameIdx + 1,
+                    totalFrames = project.frameCount,
+                    fps = project.fps,
+                    question = question,
+                    onChunk = { partial ->
+                        _uiState.update { it.copy(aiState = AiStudioUiState.Streaming(partial)) }
+                    },
+                )
+                if (finalText.isNotBlank()) {
+                    _uiState.update { it.copy(aiState = AiStudioUiState.CritiqueReady(finalText)) }
+                } else {
+                    _uiState.update { it.copy(aiState = AiStudioUiState.Error("AI returned an empty critique.")) }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("EditorViewModel", "AI critique timed out", e)
+                _uiState.update { it.copy(aiState = AiStudioUiState.Error("Critique timed out. Please try again.")) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "AI critique failed", e)
+                _uiState.update { it.copy(aiState = AiStudioUiState.Error(e.localizedMessage ?: "Failed to analyze frame.")) }
+            } finally {
+                bmp?.recycle()
+            }
+        }
+    }
+
+    fun generateAiPalette(mood: String) {
+        _uiState.update { it.copy(aiState = AiStudioUiState.Loading) }
+        viewModelScope.launch {
+            try {
+                val result = AiAnimationAssistant.generatePalette(mood)
+                _uiState.update { it.copy(aiState = AiStudioUiState.PaletteReady(result)) }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("EditorViewModel", "AI palette timed out", e)
+                _uiState.update { it.copy(aiState = AiStudioUiState.Error("Palette generation timed out. Please try again.")) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "AI palette failed", e)
+                _uiState.update { it.copy(aiState = AiStudioUiState.Error(e.localizedMessage ?: "Failed to generate palette.")) }
+            }
+        }
+    }
+
+    fun applyAiPalette(result: AiPaletteResult) {
+        savePaletteSet(result.name, result.colorsArgb)
+        applyPaletteSet(result.colorsArgb)
+        _uiState.update { it.copy(showAiStudioDialog = false, aiState = AiStudioUiState.Idle) }
+        showStatus("Saved & applied \"${result.name}\" palette!")
     }
 
     fun clearStatusMessage() = _uiState.update { it.copy(statusMessage = null) }
@@ -1845,6 +3998,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         transparentSpriteBg: Boolean = false,
         watermarkText: String = "",
         aspectOverride: Float? = null,
+        exportAllScenes: Boolean = true,
     ) {
         val project = _uiState.value.project ?: return
         stopPlayback()
@@ -1874,14 +4028,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     val fileName = "${prefix}_${System.currentTimeMillis()}.${format.extension}"
                     val outFile = File(repository.exportsDir, fileName)
 
+                    val allScenesList = project.normalizedScenes()
+                    val stitchAllScenes = exportAllScenes && allScenesList.size > 1 && (format == ExportFormat.MP4 || format == ExportFormat.GIF)
+
                     val rangeStart = project.effectiveLoopStart
                     val rangeEnd = project.effectiveLoopEnd
                     val rangeFrames = (rangeStart..rangeEnd).toList()
 
-                    val frameProvider: (Int) -> Bitmap = { idx ->
+                    val renderSceneFrame: (ProjectData, Int) -> Bitmap = { targetProj, fIdx ->
                         val bmp = CanvasRenderer.renderProjectFrameToBitmap(
-                            project = project,
-                            frameIndex = idx,
+                            project = targetProj,
+                            frameIndex = fIdx,
                             width = outW,
                             height = outH,
                             includeOnionSkin = false,
@@ -1894,9 +4051,75 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         bmp
                     }
 
-                    val expandedIndices = buildList {
-                        for (i in rangeFrames) {
-                            repeat(project.effectiveHoldForFrame(i)) { add(i) }
+                    // Build flat export sequence including optional scene-to-scene visual transitions
+                    data class ExportStep(
+                        val isTransition: Boolean,
+                        val sceneProj: ProjectData,
+                        val localFrame: Int,
+                        val holdCount: Int,
+                        val nextSceneProj: ProjectData? = null,
+                        val transition: SceneTransition = SceneTransition.CUT,
+                        val progress: Float = 0f,
+                    )
+
+                    val stitchSteps = if (stitchAllScenes) {
+                        buildList {
+                            allScenesList.forEachIndexed { sIdx, scene ->
+                                val sProj = project.projectWithActiveScene(allScenesList, sIdx)
+                                for (fIdx in 0 until scene.frameCount) {
+                                    add(ExportStep(false, sProj, fIdx, sProj.effectiveHoldForFrame(fIdx)))
+                                }
+                                if (sIdx < allScenesList.lastIndex && scene.transitionOut != SceneTransition.CUT) {
+                                    val nextProj = project.projectWithActiveScene(allScenesList, sIdx + 1)
+                                    val trFrames = scene.transitionFrames.coerceIn(2, 12)
+                                    for (tIdx in 1..trFrames) {
+                                        val prog = tIdx.toFloat() / (trFrames + 1).toFloat()
+                                        add(
+                                            ExportStep(
+                                                isTransition = true,
+                                                sceneProj = sProj,
+                                                localFrame = (scene.frameCount - 1).coerceAtLeast(0),
+                                                holdCount = 1,
+                                                nextSceneProj = nextProj,
+                                                transition = scene.transitionOut,
+                                                progress = prog,
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else emptyList()
+
+                    val frameProvider: (Int) -> Bitmap = { idx ->
+                        if (stitchAllScenes && stitchSteps.isNotEmpty()) {
+                            val step = stitchSteps[idx.coerceIn(0, stitchSteps.lastIndex)]
+                            if (step.isTransition && step.nextSceneProj != null) {
+                                val fromBmp = renderSceneFrame(step.sceneProj, step.localFrame)
+                                val toBmp = renderSceneFrame(step.nextSceneProj, 0)
+                                val blended = SceneSequenceEngine.renderTransitionBitmap(fromBmp, toBmp, step.transition, step.progress)
+                                fromBmp.recycle()
+                                toBmp.recycle()
+                                blended
+                            } else {
+                                renderSceneFrame(step.sceneProj, step.localFrame)
+                            }
+                        } else {
+                            renderSceneFrame(project, idx)
+                        }
+                    }
+
+                    val expandedIndices = if (stitchAllScenes && stitchSteps.isNotEmpty()) {
+                        buildList {
+                            stitchSteps.forEachIndexed { globalIdx, st ->
+                                repeat(st.holdCount) { add(globalIdx) }
+                            }
+                        }
+                    } else {
+                        buildList {
+                            for (i in rangeFrames) {
+                                repeat(project.effectiveHoldForFrame(i)) { add(i) }
+                            }
                         }
                     }
 
@@ -1905,41 +4128,74 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     when (format) {
                         ExportFormat.GIF -> {
                             val baseDelay = (100.0 / fps.coerceIn(1, 50)).roundToInt().coerceAtLeast(2)
-                            val delays = rangeFrames.map { idx ->
-                                (baseDelay * project.effectiveHoldForFrame(idx)).coerceAtLeast(2)
+                            if (stitchAllScenes && stitchSteps.isNotEmpty()) {
+                                val delays = stitchSteps.map { (baseDelay * it.holdCount).coerceAtLeast(2) }
+                                GifEncoder.encode(
+                                    outputFile = outFile,
+                                    width = outW,
+                                    height = outH,
+                                    fps = fps,
+                                    loopForever = true,
+                                    frameCount = stitchSteps.size,
+                                    frameProvider = { idx -> frameProvider(idx) },
+                                    frameDelaysCentis = delays,
+                                    onProgress = { prog ->
+                                        _uiState.update { it.copy(exportState = ExportUiState.Rendering(format, prog)) }
+                                    },
+                                )
+                                exportedFrameCount = stitchSteps.size
+                            } else {
+                                val delays = rangeFrames.map { idx ->
+                                    (baseDelay * project.effectiveHoldForFrame(idx)).coerceAtLeast(2)
+                                }
+                                GifEncoder.encode(
+                                    outputFile = outFile,
+                                    width = outW,
+                                    height = outH,
+                                    fps = fps,
+                                    loopForever = true,
+                                    frameCount = rangeFrames.size,
+                                    frameProvider = { localIdx -> renderSceneFrame(project, rangeFrames[localIdx]) },
+                                    frameDelaysCentis = delays,
+                                    onProgress = { prog ->
+                                        _uiState.update { it.copy(exportState = ExportUiState.Rendering(format, prog)) }
+                                    },
+                                )
+                                exportedFrameCount = rangeFrames.size
                             }
-                            GifEncoder.encode(
-                                outputFile = outFile,
-                                width = outW,
-                                height = outH,
-                                fps = fps,
-                                loopForever = true,
-                                frameCount = rangeFrames.size,
-                                frameProvider = { localIdx -> frameProvider(rangeFrames[localIdx]) },
-                                frameDelaysCentis = delays,
-                                onProgress = { prog ->
-                                    _uiState.update { it.copy(exportState = ExportUiState.Rendering(format, prog)) }
-                                },
-                            )
-                            exportedFrameCount = rangeFrames.size
                         }
                         ExportFormat.MP4 -> {
-                            val audioPath = project.audioTrack?.takeIf { !it.isMuted }?.filePath
-                            Mp4Exporter.encode(
-                                outputFile = outFile,
-                                width = outW,
-                                height = outH,
-                                fps = fps,
-                                loopCount = loopCount,
-                                frameCount = project.frameCount,
-                                frameProvider = frameProvider,
-                                expandedFrameIndices = expandedIndices,
-                                audioFilePath = audioPath,
-                                onProgress = { prog ->
-                                    _uiState.update { it.copy(exportState = ExportUiState.Rendering(format, prog)) }
-                                },
-                            )
-                            exportedFrameCount = expandedIndices.size * loopCount
+                            val tmpMixedAudio = File(repository.exportsDir, "mix_${System.currentTimeMillis()}.m4a")
+                            val mixedAudio = runCatching {
+                                AudioMixerEngine.buildMixedAudioFile(
+                                    outputM4a = tmpMixedAudio,
+                                    project = project,
+                                    exportFps = fps,
+                                    exportAllScenes = stitchAllScenes,
+                                    loopCount = loopCount.coerceAtLeast(1),
+                                )
+                            }.getOrNull()
+                            val audioPath = mixedAudio?.absolutePath
+                                ?: project.audioTrack?.takeIf { !it.isMuted }?.filePath
+                            try {
+                                Mp4Exporter.encode(
+                                    outputFile = outFile,
+                                    width = outW,
+                                    height = outH,
+                                    fps = fps,
+                                    loopCount = loopCount,
+                                    frameCount = if (stitchAllScenes) stitchSteps.size else project.frameCount,
+                                    frameProvider = frameProvider,
+                                    expandedFrameIndices = expandedIndices,
+                                    audioFilePath = audioPath,
+                                    onProgress = { prog ->
+                                        _uiState.update { it.copy(exportState = ExportUiState.Rendering(format, prog)) }
+                                    },
+                                )
+                            } finally {
+                                tmpMixedAudio.delete()
+                            }
+                            exportedFrameCount = expandedIndices.size * loopCount.coerceAtLeast(1)
                         }
                         ExportFormat.TIMELAPSE -> {
                             val totalSteps = TimelapseEngine.totalStepCount(project, rangeStart, rangeEnd)

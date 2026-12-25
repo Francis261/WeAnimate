@@ -13,14 +13,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -110,6 +113,8 @@ import com.example.ui.components.MoviePlayerDialog
 import com.example.ui.components.NewProjectDialog
 import com.example.ui.components.ProjectPosterCanvas
 import com.example.ui.components.RenameProjectDialog
+import com.example.ui.components.classifyFormFactor
+import com.example.ui.theme.OnionPrevBlue
 import com.example.ui.theme.BrandPink
 import com.example.ui.theme.BrandPinkBright
 import com.example.ui.theme.BrandPinkContainer
@@ -172,14 +177,42 @@ fun HomeScreen(
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(StudioBlack)
             .statusBarsPadding(),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // 1. WeAnimate Brand Header (matches mockup!)
+        val formFactor = classifyFormFactor(maxWidth)
+        val isWide = formFactor.isWideScreen
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (isWide) {
+                HomeWideSidebar(
+                    widthDp = if (formFactor.showLabeledLeftRail) 224 else 188,
+                    navTab = state.navTab,
+                    topTab = state.topTab,
+                    movieCount = state.movies.size,
+                    sortOrder = state.sortOrder,
+                    aspectFilter = state.aspectFilter,
+                    onCreateNew = { showNewDialog = true },
+                    onImportBackup = { importBackupLauncher.launch(arrayOf("application/octet-stream", "*/*")) },
+                    onSelectProjects = {
+                        viewModel.selectNavTab(HomeNavTab.HOME)
+                        viewModel.selectTopTab(HomeTopTab.PROJECTS)
+                    },
+                    onSelectMovies = {
+                        viewModel.selectNavTab(HomeNavTab.HOME)
+                        viewModel.selectTopTab(HomeTopTab.MOVIES)
+                    },
+                    onSelectTemplates = { viewModel.selectNavTab(HomeNavTab.TEMPLATES) },
+                    onSelectSort = viewModel::setSortOrder,
+                    onSelectAspect = viewModel::setAspectFilter,
+                )
+            }
+
+        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            // 1. WeAnimate Brand Header (compact phone shows brand + quick create; wide shows section header)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -192,16 +225,30 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = buildAnnotatedString {
-                            withStyle(SpanStyle(color = TextPrimary, fontWeight = FontWeight.Bold)) {
-                                append("We")
+                        text = if (isWide) {
+                            buildAnnotatedString {
+                                withStyle(SpanStyle(color = TextPrimary, fontWeight = FontWeight.Bold)) {
+                                    append(
+                                        when {
+                                            state.navTab == HomeNavTab.TEMPLATES -> "Starter Templates"
+                                            state.topTab == HomeTopTab.MOVIES -> "Exported Movies"
+                                            else -> "Projects"
+                                        }
+                                    )
+                                }
                             }
-                            withStyle(SpanStyle(color = BrandPink, fontWeight = FontWeight.Bold)) {
-                                append("Animate")
+                        } else {
+                            buildAnnotatedString {
+                                withStyle(SpanStyle(color = TextPrimary, fontWeight = FontWeight.Bold)) {
+                                    append("We")
+                                }
+                                withStyle(SpanStyle(color = BrandPink, fontWeight = FontWeight.Bold)) {
+                                    append("Animate")
+                                }
                             }
                         },
                         fontFamily = DisplayFontFamily,
-                        fontSize = 27.sp,
+                        fontSize = if (isWide) 24.sp else 27.sp,
                         letterSpacing = (-0.6).sp,
                     )
                 }
@@ -255,8 +302,8 @@ fun HomeScreen(
                 }
             }
 
-            // 2. Segmented Tab Bar: Projects | Movies + Search toggle (matching mockup!)
-            if (state.navTab != HomeNavTab.TEMPLATES) {
+            // 2. Segmented Tab Bar: Projects | Movies + Search toggle
+            if (state.navTab != HomeNavTab.TEMPLATES && !isWide) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -448,10 +495,10 @@ fun HomeScreen(
                             )
                         } else {
                             LazyVerticalGrid(
-                                columns = GridCells.Adaptive(minSize = 156.dp),
-                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                                columns = GridCells.Adaptive(minSize = if (isWide) 210.dp else 156.dp),
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = if (isWide) 24.dp else 104.dp),
+                                horizontalArrangement = Arrangement.spacedBy(if (isWide) 16.dp else 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(if (isWide) 18.dp else 16.dp),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
                                 items(state.projects, key = { it.id }) { project ->
@@ -487,10 +534,10 @@ fun HomeScreen(
                             )
                         } else {
                             LazyVerticalGrid(
-                                columns = GridCells.Adaptive(minSize = 156.dp),
-                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                                columns = GridCells.Adaptive(minSize = if (isWide) 210.dp else 156.dp),
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = if (isWide) 24.dp else 104.dp),
+                                horizontalArrangement = Arrangement.spacedBy(if (isWide) 16.dp else 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(if (isWide) 18.dp else 16.dp),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
                                 items(state.movies, key = { it.id }) { movie ->
@@ -506,20 +553,23 @@ fun HomeScreen(
                 }
             }
         }
+        }
 
-        // 4. Floating Studio Bottom Nav Bar with centered Hot-Pink Circular '+' FAB (matching mockup!)
-        StudioBottomNavBar(
-            activeTab = state.navTab,
-            onSelectTab = viewModel::selectNavTab,
-            onCreateNew = { showNewDialog = true },
-            modifier = Modifier.align(Alignment.BottomCenter),
-        )
+        // 4. Floating Studio Bottom Nav Bar (compact phone layout only)
+        if (!isWide) {
+            StudioBottomNavBar(
+                activeTab = state.navTab,
+                onSelectTab = viewModel::selectNavTab,
+                onCreateNew = { showNewDialog = true },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
 
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 96.dp),
+                .padding(bottom = if (isWide) 20.dp else 96.dp),
         )
     }
 
@@ -598,6 +648,218 @@ fun HomeScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun HomeWideSidebar(
+    widthDp: Int,
+    navTab: HomeNavTab,
+    topTab: HomeTopTab,
+    movieCount: Int,
+    sortOrder: ProjectSort,
+    aspectFilter: AspectFilter,
+    onCreateNew: () -> Unit,
+    onImportBackup: () -> Unit,
+    onSelectProjects: () -> Unit,
+    onSelectMovies: () -> Unit,
+    onSelectTemplates: () -> Unit,
+    onSelectSort: (ProjectSort) -> Unit,
+    onSelectAspect: (AspectFilter) -> Unit,
+) {
+    Surface(
+        color = StudioSurface,
+        border = BorderStroke(1.dp, StudioOutlineSubtle),
+        modifier = Modifier
+            .width(widthDp.dp)
+            .fillMaxHeight(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 14.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Brand wordmark
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = TextPrimary, fontWeight = FontWeight.Bold)) { append("We") }
+                    withStyle(SpanStyle(color = BrandPink, fontWeight = FontWeight.Bold)) { append("Animate") }
+                },
+                fontFamily = DisplayFontFamily,
+                fontSize = 24.sp,
+                letterSpacing = (-0.5).sp,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            Text(
+                text = "STUDIO PRO",
+                color = TextTertiary,
+                fontFamily = MonoFontFamily,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+
+            Spacer(Modifier.height(6.dp))
+
+            Button(
+                onClick = onCreateNew,
+                colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("wide_home_new_btn"),
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("New Animation", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+
+            Surface(
+                onClick = onImportBackup,
+                shape = RoundedCornerShape(12.dp),
+                color = StudioSurfaceHigh,
+                border = BorderStroke(1.dp, StudioOutline),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(Icons.Rounded.FileOpen, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Import Backup", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+
+            HorizontalDivider(color = StudioOutlineSubtle, modifier = Modifier.padding(vertical = 6.dp))
+
+            WideHomeNavRow(
+                icon = Icons.Rounded.GridView,
+                label = "Projects",
+                selected = navTab != HomeNavTab.TEMPLATES && topTab == HomeTopTab.PROJECTS,
+                testTag = "wide_nav_projects",
+                onClick = onSelectProjects,
+            )
+            WideHomeNavRow(
+                icon = Icons.Rounded.Movie,
+                label = "Movies ($movieCount)",
+                selected = navTab != HomeNavTab.TEMPLATES && topTab == HomeTopTab.MOVIES,
+                testTag = "wide_nav_movies",
+                onClick = onSelectMovies,
+            )
+            WideHomeNavRow(
+                icon = Icons.Rounded.RocketLaunch,
+                label = "Templates",
+                selected = navTab == HomeNavTab.TEMPLATES,
+                testTag = "wide_nav_templates",
+                onClick = onSelectTemplates,
+            )
+
+            HorizontalDivider(color = StudioOutlineSubtle, modifier = Modifier.padding(vertical = 6.dp))
+
+            Text(
+                text = "SORT",
+                color = TextTertiary,
+                fontFamily = MonoFontFamily,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf(
+                    ProjectSort.RECENT to "New",
+                    ProjectSort.NAME to "A-Z",
+                    ProjectSort.FPS to "FPS",
+                ).forEach { (sort, lbl) ->
+                    val active = sortOrder == sort
+                    Surface(
+                        onClick = { onSelectSort(sort) },
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (active) BrandPink.copy(alpha = 0.2f) else StudioSurfaceHigh,
+                        border = BorderStroke(1.dp, if (active) BrandPink else StudioOutline),
+                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(lbl, color = if (active) BrandPink else TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            Text(
+                text = "FORMAT",
+                color = TextTertiary,
+                fontFamily = MonoFontFamily,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AspectFilter.entries.chunked(2).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                        row.forEach { af ->
+                            val active = aspectFilter == af
+                            Surface(
+                                onClick = { onSelectAspect(af) },
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (active) OnionPrevBlue.copy(alpha = 0.2f) else StudioSurfaceHigh,
+                                border = BorderStroke(1.dp, if (active) OnionPrevBlue else StudioOutline),
+                                modifier = Modifier.weight(1f).heightIn(min = 38.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(af.label, color = if (active) OnionPrevBlue else TextSecondary, fontFamily = MonoFontFamily, fontSize = 10.5.sp)
+                                }
+                            }
+                        }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WideHomeNavRow(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) BrandPink.copy(alpha = 0.18f) else Color.Transparent,
+        border = if (selected) BorderStroke(1.dp, BrandPink.copy(alpha = 0.55f)) else null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(icon, contentDescription = label, tint = if (selected) BrandPink else TextSecondary, modifier = Modifier.size(19.dp))
+            Text(
+                text = label,
+                color = if (selected) TextPrimary else TextSecondary,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

@@ -29,9 +29,15 @@ import com.example.data.model.GuideMode
 import com.example.data.model.LayerBlendMode
 import com.example.data.model.LayerData
 import com.example.data.model.LayerEffectConfig
+import com.example.data.model.LayerRigConfig
+import com.example.data.model.LetterboxPreset
+import com.example.data.model.ModelSheetPreset
 import com.example.data.model.NormalizedPoint
 import com.example.data.model.OnionSkinConfig
 import com.example.data.model.ProjectData
+import com.example.data.model.SafeZoneMode
+import com.example.data.model.ScreenOverlayConfig
+import com.example.data.model.ScreenOverlayMode
 import com.example.data.model.ShapeKind
 import com.example.data.model.StrokeElement
 import com.example.data.model.SymmetryMode
@@ -227,20 +233,19 @@ object CanvasRenderer {
         applyCamera: Boolean = false,
         showCameraViewfinder: Boolean = false,
         showGuides: Boolean = false,
+        showMotionHeatmap: Boolean = false,
+        showRigOverlay: Boolean = false,
     ) {
         canvas.drawColor(project.backgroundColorArgb.toInt())
 
-        val cameraSave = canvas.save()
-        if (applyCamera && project.hasAnimatedCamera) {
-            val cam = project.evaluateCamera(frameIndex)
-            canvas.translate(width / 2f, height / 2f)
-            canvas.rotate(-cam.rotationDeg)
-            canvas.scale(cam.zoom.coerceIn(0.5f, 4f), cam.zoom.coerceIn(0.5f, 4f))
-            canvas.translate(-cam.centerX * width, -cam.centerY * height)
-        }
+        val hasCam = applyCamera && project.hasAnimatedCamera
+        val cam = if (hasCam) project.evaluateCamera(frameIndex) else null
 
         if (includeGrid) {
+            val gridSave = canvas.save()
+            if (cam != null) applyParallaxCameraTransform(canvas, cam, 1f, width, height)
             drawGrid(canvas, width, height, project.backgroundColorArgb)
+            canvas.restoreToCount(gridSave)
         }
 
         val safeActiveIdx = activeLayerIndex.coerceIn(0, (project.layers.size - 1).coerceAtLeast(0))
@@ -248,6 +253,11 @@ object CanvasRenderer {
 
         project.layers.forEachIndexed { idx, layer ->
             if (!layer.isVisible) return@forEachIndexed
+
+            val layerCamSave = canvas.save()
+            if (cam != null) {
+                applyParallaxCameraTransform(canvas, cam, layer.parallaxDepth, width, height)
+            }
 
             if (drawOnionBehind && idx == safeActiveIdx) {
                 drawOnionSkinsForLayer(canvas, layer, frameIndex, project.frameCount, width, height, project.onionSkin)
@@ -260,6 +270,8 @@ object CanvasRenderer {
             val maskLayer = if (layer.clipToLayerBelow && idx > 0) {
                 project.layers.getOrNull(idx - 1)?.takeIf { it.isVisible }
             } else null
+
+            val resolvedTransform = SceneSequenceEngine.resolveHierarchyTransform(project.layers, idx, frameIndex)
 
             drawLayerFrame(
                 canvas = canvas,
@@ -274,12 +286,18 @@ object CanvasRenderer {
                     if (selectedElementId != null) selectedElementIds + selectedElementId else selectedElementIds
                 } else emptySet(),
                 maskSourceLayer = maskLayer,
+                overrideTransform = resolvedTransform,
             )
 
             if (includeOnionSkin && project.onionSkin.enabled && project.onionSkin.drawOnTop && idx == safeActiveIdx) {
                 drawOnionSkinsForLayer(canvas, layer, frameIndex, project.frameCount, width, height, project.onionSkin)
             }
+
+            canvas.restoreToCount(layerCamSave)
         }
+
+        val overlaySave = canvas.save()
+        if (cam != null) applyParallaxCameraTransform(canvas, cam, 1f, width, height)
 
         if (showSymmetryGuides && project.symmetryMode != SymmetryMode.OFF) {
             drawSymmetryGuides(canvas, width, height, project.symmetryMode)
@@ -306,7 +324,18 @@ object CanvasRenderer {
             canvas.drawPath(lPath, strokeP)
         }
 
-        canvas.restoreToCount(cameraSave)
+        if (showMotionHeatmap) {
+            drawMotionHeatmapOverlay(canvas, project, frameIndex, width, height)
+        }
+
+        if (showRigOverlay) {
+            val activeLayer = project.layers.getOrNull(safeActiveIdx)
+            if (activeLayer != null && activeLayer.rigConfig.enabled) {
+                drawRigOverlay(canvas, activeLayer.rigConfig, width, height)
+            }
+        }
+
+        canvas.restoreToCount(overlaySave)
 
         // Draw CineCam framing viewfinder when editing camera keyframes
         if (showCameraViewfinder) {
@@ -317,6 +346,331 @@ object CanvasRenderer {
         if (showGuides && project.guideConfig.mode != GuideMode.OFF) {
             drawGuides(canvas, width, height, project.guideConfig)
         }
+
+        // Draw Character Model Sheet proportion guides inside editor
+        if (showGuides && project.modelSheetPreset != ModelSheetPreset.OFF) {
+            drawModelSheetGuides(canvas, width, height, project.modelSheetPreset)
+        }
+
+        // Apply Wave 8 screen-space finishing overlay (renders in preview & all exports!)
+        if (project.screenOverlay.mode != ScreenOverlayMode.NONE) {
+            drawScreenOverlay(canvas, width, height, frameIndex, project.screenOverlay)
+        }
+
+        // Apply Wave 9 cinema letterbox / pillarbox matte (renders in preview & all exports!)
+        if (project.letterboxPreset != LetterboxPreset.OFF) {
+            drawLetterboxBars(canvas, width, height, project.letterboxPreset)
+        }
+
+        // Draw Wave 9 editor-only safe-zone framing guides
+        if (showGuides && project.safeZoneMode != SafeZoneMode.OFF) {
+            drawSafeZoneGuides(canvas, width, height, project.safeZoneMode)
+        }
+    }
+
+    private fun drawLetterboxBars(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        preset: LetterboxPreset,
+    ) {
+        if (preset == LetterboxPreset.OFF || preset.targetRatio <= 0f || height <= 0f) return
+        val currentRatio = width / height
+        val barPaint = Paint().apply {
+            color = Color.BLACK
+            style = Paint.Style.FILL
+        }
+        if (preset.targetRatio > currentRatio + 0.02f) {
+            // Top & bottom cinema bars
+            val innerH = width / preset.targetRatio
+            val barH = ((height - innerH) / 2f).coerceAtLeast(0f)
+            canvas.drawRect(0f, 0f, width, barH, barPaint)
+            canvas.drawRect(0f, height - barH, width, height, barPaint)
+        } else if (preset.targetRatio < currentRatio - 0.02f) {
+            // Left & right pillarbox bars
+            val innerW = height * preset.targetRatio
+            val barW = ((width - innerW) / 2f).coerceAtLeast(0f)
+            canvas.drawRect(0f, 0f, barW, height, barPaint)
+            canvas.drawRect(width - barW, 0f, width, height, barPaint)
+        }
+    }
+
+    private fun drawSafeZoneGuides(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        mode: SafeZoneMode,
+    ) {
+        if (mode == SafeZoneMode.OFF) return
+        val dangerPaint = Paint().apply {
+            color = Color.argb(68, 255, 31, 113)
+            style = Paint.Style.FILL
+        }
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(190, 255, 209, 102)
+            strokeWidth = 2f
+            style = Paint.Style.STROKE
+            pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(225, 255, 209, 102)
+            textSize = (min(width, height) * 0.026f).coerceIn(13f, 22f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+
+        when (mode) {
+            SafeZoneMode.OFF -> Unit
+            SafeZoneMode.TIKTOK_REELS -> {
+                // Top caption bar, bottom caption + audio, right-side icon rail
+                canvas.drawRect(0f, 0f, width, height * 0.11f, dangerPaint)
+                canvas.drawRect(0f, height * 0.78f, width, height, dangerPaint)
+                canvas.drawRect(width * 0.82f, height * 0.40f, width, height * 0.78f, dangerPaint)
+                canvas.drawRect(width * 0.05f, height * 0.11f, width * 0.82f, height * 0.78f, linePaint)
+                canvas.drawText("REELS SAFE", width * 0.07f, height * 0.145f, textPaint)
+                canvas.drawText("UI", width * 0.87f, height * 0.60f, textPaint)
+            }
+            SafeZoneMode.YOUTUBE_SHORTS -> {
+                canvas.drawRect(0f, 0f, width, height * 0.09f, dangerPaint)
+                canvas.drawRect(0f, height * 0.74f, width, height, dangerPaint)
+                canvas.drawRect(width * 0.84f, height * 0.44f, width, height * 0.74f, dangerPaint)
+                canvas.drawRect(width * 0.05f, height * 0.09f, width * 0.84f, height * 0.74f, linePaint)
+                canvas.drawText("SHORTS SAFE", width * 0.07f, height * 0.125f, textPaint)
+            }
+            SafeZoneMode.BROADCAST_TV -> {
+                // Action safe (90%) and Title safe (80%)
+                canvas.drawRect(width * 0.05f, height * 0.05f, width * 0.95f, height * 0.95f, linePaint)
+                canvas.drawRect(width * 0.10f, height * 0.10f, width * 0.90f, height * 0.90f, linePaint)
+                canvas.drawText("TITLE SAFE 80%", width * 0.12f, height * 0.135f, textPaint)
+                canvas.drawText("ACTION 90%", width * 0.07f, height * 0.082f, textPaint)
+            }
+        }
+    }
+
+    private fun drawModelSheetGuides(canvas: Canvas, width: Float, height: Float, preset: ModelSheetPreset) {
+        val heads = preset.headUnits
+        if (heads <= 0f) return
+        val topMargin = height * 0.08f
+        val bottomMargin = height * 0.92f
+        val figureH = bottomMargin - topMargin
+        val headH = figureH / heads
+
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(120, 0, 212, 255)
+            strokeWidth = 1.6f
+            pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
+        }
+        val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(135, 255, 31, 113)
+            strokeWidth = 2f
+            pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(200, 0, 212, 255)
+            textSize = (min(width, height) * 0.025f).coerceIn(14f, 24f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+
+        // Horizontal head unit lines
+        val totalLines = heads.toInt() + 1
+        for (i in 0..totalLines) {
+            val y = (topMargin + i * headH).coerceAtMost(bottomMargin)
+            canvas.drawLine(width * 0.06f, y, width * 0.94f, y, linePaint)
+            val label = when {
+                i == 0 -> "TOP"
+                i == 1 -> "CHIN"
+                y >= bottomMargin - 2f -> "GROUND"
+                else -> "${i}H"
+            }
+            canvas.drawText(label, width * 0.07f, y - 4f, textPaint)
+        }
+
+        // Front / Side / 3-4 turnaround vertical axes
+        listOf(0.25f, 0.5f, 0.75f).forEachIndexed { idx, fx ->
+            canvas.drawLine(width * fx, topMargin, width * fx, bottomMargin, if (idx == 1) axisPaint else linePaint)
+        }
+    }
+
+    private fun drawScreenOverlay(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        frameIndex: Int,
+        config: ScreenOverlayConfig,
+    ) {
+        val alpha = (config.intensity.coerceIn(0.1f, 1f) * 255f).toInt()
+        when (config.mode) {
+            ScreenOverlayMode.NONE -> return
+            ScreenOverlayMode.VIGNETTE -> {
+                val r = maxOf(width, height) * 0.72f
+                val shader = RadialGradient(
+                    width / 2f,
+                    height / 2f,
+                    r,
+                    intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb((alpha * 0.85f).toInt(), 8, 6, 16)),
+                    floatArrayOf(0f, 0.48f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.shader = shader }
+                canvas.drawRect(0f, 0f, width, height, p)
+            }
+            ScreenOverlayMode.FILM_GRAIN -> {
+                val rng = kotlin.random.Random(frameIndex * 7919 + 37)
+                val dots = (width * height / 650f).toInt().coerceIn(80, 420)
+                val darkPaint = Paint().apply { color = Color.argb((alpha * 0.28f).toInt(), 10, 10, 12) }
+                val lightPaint = Paint().apply { color = Color.argb((alpha * 0.20f).toInt(), 255, 250, 240) }
+                val sz = (min(width, height) * 0.004f).coerceIn(1.5f, 4f)
+                for (i in 0 until dots) {
+                    val x = rng.nextFloat() * width
+                    val y = rng.nextFloat() * height
+                    canvas.drawRect(x, y, x + sz, y + sz, if (i % 2 == 0) darkPaint else lightPaint)
+                }
+            }
+            ScreenOverlayMode.SCANLINES -> {
+                val p = Paint().apply {
+                    color = Color.argb((alpha * 0.34f).toInt(), 0, 0, 0)
+                    strokeWidth = (height / 240f).coerceIn(1.5f, 3.5f)
+                }
+                val step = (height / 72f).coerceIn(5f, 12f)
+                var y = 0f
+                while (y < height) {
+                    canvas.drawLine(0f, y, width, y, p)
+                    y += step
+                }
+            }
+            ScreenOverlayMode.HALFTONE -> {
+                val step = (min(width, height) / 26f).coerceIn(14f, 28f)
+                val r = (step * 0.19f * config.intensity.coerceIn(0.3f, 1f)).coerceAtLeast(1.8f)
+                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb((alpha * 0.26f).toInt(), 16, 12, 24)
+                    style = Paint.Style.FILL
+                }
+                var y = step / 2f
+                var row = 0
+                while (y < height) {
+                    var x = if (row % 2 == 0) step / 2f else step
+                    while (x < width) {
+                        canvas.drawCircle(x, y, r, p)
+                        x += step
+                    }
+                    y += step
+                    row++
+                }
+            }
+            ScreenOverlayMode.PAPER_TEXTURE -> {
+                val tint = Paint().apply {
+                    color = Color.argb((alpha * 0.16f).toInt(), 218, 198, 162)
+                }
+                canvas.drawRect(0f, 0f, width, height, tint)
+                val rng = kotlin.random.Random(9001)
+                val fiberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb((alpha * 0.22f).toInt(), 145, 126, 98)
+                    strokeWidth = 1.4f
+                }
+                val fibers = 70
+                for (i in 0 until fibers) {
+                    val x = rng.nextFloat() * width
+                    val y = rng.nextFloat() * height
+                    val dx = (rng.nextFloat() - 0.5f) * 26f
+                    val dy = (rng.nextFloat() - 0.5f) * 14f
+                    canvas.drawLine(x, y, x + dx, y + dy, fiberPaint)
+                }
+            }
+        }
+    }
+
+    private fun applyParallaxCameraTransform(
+        canvas: Canvas,
+        cam: CameraKeyframe,
+        parallaxDepth: Float,
+        width: Float,
+        height: Float,
+    ) {
+        val d = parallaxDepth.coerceIn(0.2f, 2.0f)
+        val effZoom = (1f + (cam.zoom - 1f) * d).coerceIn(0.5f, 4f)
+        val effCx = 0.5f + (cam.centerX - 0.5f) * d
+        val effCy = 0.5f + (cam.centerY - 0.5f) * d
+        val effRot = cam.rotationDeg * d
+        canvas.translate(width / 2f, height / 2f)
+        canvas.rotate(-effRot)
+        canvas.scale(effZoom, effZoom)
+        canvas.translate(-effCx * width, -effCy * height)
+    }
+
+    private fun drawMotionHeatmapOverlay(
+        canvas: Canvas,
+        project: ProjectData,
+        frameIndex: Int,
+        width: Float,
+        height: Float,
+    ) {
+        val prevIdx = frameIndex - 1
+        val hotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(60, 0, 212, 255)
+            style = Paint.Style.FILL
+        }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(180, 0, 212, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f
+            pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f)
+        }
+        val warnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(120, 255, 209, 102)
+            style = Paint.Style.STROKE
+            strokeWidth = 6f
+        }
+        var changedCount = 0
+        for (layer in project.layers) {
+            if (!layer.isVisible) continue
+            val curr = layer.frames.getOrNull(frameIndex) ?: continue
+            val prev = if (prevIdx >= 0) layer.frames.getOrNull(prevIdx) else null
+            val prevIds = prev?.elements?.map { it.id }?.toSet().orEmpty()
+            for (el in curr.elements) {
+                if (el.isEraser || el.fillColorArgb != null || el.fillBitmapPath != null) continue
+                if (prev == null || el.id !in prevIds) {
+                    val b = computeElementBounds(el) ?: continue
+                    val rect = RectF(b.left * width, b.top * height, b.right * width, b.bottom * height)
+                    canvas.drawRoundRect(rect, 8f, 8f, hotPaint)
+                    canvas.drawRoundRect(rect, 8f, 8f, borderPaint)
+                    changedCount++
+                }
+            }
+        }
+        if (changedCount == 0) {
+            canvas.drawRect(3f, 3f, width - 3f, height - 3f, warnPaint)
+        }
+    }
+
+    private fun drawRigOverlay(canvas: Canvas, rig: LayerRigConfig, width: Float, height: Float) {
+        val px = rig.pivotX * width
+        val py = rig.pivotY * height
+        val jx = rig.jointX * width
+        val jy = rig.jointY * height
+
+        val bonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FFD166")
+            strokeWidth = 5f
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        val pivotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FF1F71")
+            style = Paint.Style.FILL
+        }
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            strokeWidth = 3f
+            style = Paint.Style.STROKE
+        }
+        val jointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#00D4FF")
+            style = Paint.Style.FILL
+        }
+        canvas.drawLine(px, py, jx, jy, bonePaint)
+        canvas.drawCircle(px, py, 14f, pivotPaint)
+        canvas.drawCircle(px, py, 14f, ringPaint)
+        canvas.drawCircle(jx, jy, 10f, jointPaint)
+        canvas.drawCircle(jx, jy, 10f, ringPaint)
     }
 
     private fun drawGuides(canvas: Canvas, width: Float, height: Float, guide: GuideConfig) {
@@ -568,6 +922,7 @@ object CanvasRenderer {
         activeStrokes: List<StrokeElement> = emptyList(),
         selectedElementIds: Set<String> = emptySet(),
         maskSourceLayer: LayerData? = null,
+        overrideTransform: com.example.data.model.LayerTransform? = null,
     ) {
         val frame: FrameData = layer.frames.getOrNull(frameIndex) ?: FrameData()
         val hasGradient = layer.backgroundGradientTopArgb != null && layer.backgroundGradientBottomArgb != null
@@ -635,11 +990,11 @@ object CanvasRenderer {
             val shadowSave = canvas.saveLayer(0f, 0f, width, height, shadowPaint)
             try {
                 canvas.translate(offX, offY)
-                val t = frame.transform
-                if (t.offsetX != 0f || t.offsetY != 0f || t.scale != 1f || t.rotationDeg != 0f) {
+                val t = overrideTransform ?: frame.transform
+                if (t.offsetX != 0f || t.offsetY != 0f || t.scale != 1f || t.scaleX != 1f || t.scaleY != 1f || t.rotationDeg != 0f) {
                     canvas.translate(width / 2f + t.offsetX * width, height / 2f + t.offsetY * height)
                     canvas.rotate(t.rotationDeg)
-                    canvas.scale(t.scale, t.scale)
+                    canvas.scale(t.scale * t.scaleX, t.scale * t.scaleY)
                     canvas.translate(-width / 2f, -height / 2f)
                 }
                 for (el in frame.elements) {
@@ -663,11 +1018,11 @@ object CanvasRenderer {
             }
             val glowSave = canvas.saveLayer(0f, 0f, width, height, glowPaint)
             try {
-                val t = frame.transform
-                if (t.offsetX != 0f || t.offsetY != 0f || t.scale != 1f || t.rotationDeg != 0f) {
+                val t = overrideTransform ?: frame.transform
+                if (t.offsetX != 0f || t.offsetY != 0f || t.scale != 1f || t.scaleX != 1f || t.scaleY != 1f || t.rotationDeg != 0f) {
                     canvas.translate(width / 2f + t.offsetX * width, height / 2f + t.offsetY * height)
                     canvas.rotate(t.rotationDeg)
-                    canvas.scale(t.scale, t.scale)
+                    canvas.scale(t.scale * t.scaleX, t.scale * t.scaleY)
                     canvas.translate(-width / 2f, -height / 2f)
                 }
                 for (el in frame.elements) {
@@ -682,11 +1037,11 @@ object CanvasRenderer {
 
         val saveCount = canvas.saveLayer(0f, 0f, width, height, layerPaint)
         try {
-            val t = frame.transform
-            if (t.offsetX != 0f || t.offsetY != 0f || t.scale != 1f || t.rotationDeg != 0f) {
+            val t = overrideTransform ?: frame.transform
+            if (t.offsetX != 0f || t.offsetY != 0f || t.scale != 1f || t.scaleX != 1f || t.scaleY != 1f || t.rotationDeg != 0f) {
                 canvas.translate(width / 2f + t.offsetX * width, height / 2f + t.offsetY * height)
                 canvas.rotate(t.rotationDeg)
-                canvas.scale(t.scale, t.scale)
+                canvas.scale(t.scale * t.scaleX, t.scale * t.scaleY)
                 canvas.translate(-width / 2f, -height / 2f)
             }
 
@@ -801,15 +1156,7 @@ object CanvasRenderer {
         }
 
         if (el.textContent != null && el.points.isNotEmpty()) {
-            val pt = el.points.first()
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = el.colorArgb.toInt()
-                alpha = (el.opacity.coerceIn(0f, 1f) * 255f).toInt()
-                textSize = (el.textSizeNorm * baseScale).coerceAtLeast(10f)
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                textAlign = Paint.Align.CENTER
-            }
-            canvas.drawText(el.textContent, pt.x * width, pt.y * height, paint)
+            TextStudioEngine.drawStyledText(canvas, el, width, height, baseScale)
             return
         }
 

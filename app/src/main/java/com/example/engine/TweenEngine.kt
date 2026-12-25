@@ -33,6 +33,8 @@ object TweenEngine {
                 offsetY = lerp(startFrame.transform.offsetY, endFrame.transform.offsetY, t),
                 scale = lerp(startFrame.transform.scale, endFrame.transform.scale, t),
                 rotationDeg = lerp(startFrame.transform.rotationDeg, endFrame.transform.rotationDeg, t),
+                scaleX = lerp(startFrame.transform.scaleX, endFrame.transform.scaleX, t),
+                scaleY = lerp(startFrame.transform.scaleY, endFrame.transform.scaleY, t),
             )
 
             // Match strokes by index (or preserve startFrame strokes when counts differ)

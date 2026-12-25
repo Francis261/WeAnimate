@@ -13,12 +13,13 @@ class VoiceRecorderEngine {
     private var recorder: MediaRecorder? = null
     private var outputFile: File? = null
     private var startTimeMs: Long = 0L
+    private var isStarted: Boolean = false
 
     val isRecording: Boolean
-        get() = recorder != null
+        get() = recorder != null && isStarted
 
     val elapsedMs: Long
-        get() = if (recorder != null) (System.currentTimeMillis() - startTimeMs).coerceAtLeast(0L) else 0L
+        get() = if (recorder != null && isStarted) (System.currentTimeMillis() - startTimeMs).coerceAtLeast(0L) else 0L
 
     @Suppress("DEPRECATION")
     fun startRecording(context: Context, audioDir: File): Boolean {
@@ -42,11 +43,13 @@ class VoiceRecorderEngine {
             recorder = mr
             outputFile = dest
             startTimeMs = System.currentTimeMillis()
+            isStarted = true
             true
         }.getOrElse {
             runCatching { dest.delete() }
             recorder = null
             outputFile = null
+            isStarted = false
             false
         }
     }
@@ -54,12 +57,17 @@ class VoiceRecorderEngine {
     fun stopRecording(): File? {
         val mr = recorder ?: return null
         val file = outputFile
+        val started = isStarted
+        val duration = (System.currentTimeMillis() - startTimeMs).coerceAtLeast(0L)
         recorder = null
         outputFile = null
+        isStarted = false
         return runCatching {
-            mr.stop()
+            if (started && duration >= 250L) {
+                mr.stop()
+            }
             mr.release()
-            file?.takeIf { it.exists() && it.length() > 0L }
+            file?.takeIf { started && duration >= 250L && it.exists() && it.length() > 0L }
         }.getOrElse {
             runCatching { mr.release() }
             runCatching { file?.delete() }
@@ -70,9 +78,14 @@ class VoiceRecorderEngine {
     fun cancel() {
         val mr = recorder ?: return
         val file = outputFile
+        val started = isStarted
+        val duration = (System.currentTimeMillis() - startTimeMs).coerceAtLeast(0L)
         recorder = null
         outputFile = null
-        runCatching { mr.stop() }
+        isStarted = false
+        if (started && duration >= 250L) {
+            runCatching { mr.stop() }
+        }
         runCatching { mr.release() }
         runCatching { file?.delete() }
     }

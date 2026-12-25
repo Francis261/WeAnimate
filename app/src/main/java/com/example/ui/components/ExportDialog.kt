@@ -103,7 +103,7 @@ fun ExportAnimationDialog(
     initialWatermark: String = "",
     onWatermarkChange: (String) -> Unit = {},
     onDismiss: () -> Unit,
-    onStartExport: (ExportFormat, ExportResolution, Int, Int, SpriteSheetLayout, Boolean, String, Float?) -> Unit,
+    onStartExport: (ExportFormat, ExportResolution, Int, Int, SpriteSheetLayout, Boolean, String, Float?, Boolean) -> Unit,
     onGallerySaved: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -114,6 +114,7 @@ fun ExportAnimationDialog(
     var loopCount by remember { mutableIntStateOf(2) }
     var spriteLayout by remember { mutableStateOf(SpriteSheetLayout.GRID) }
     var transparentBg by remember { mutableStateOf(false) }
+    var exportAllScenes by remember { mutableStateOf(true) }
     var watermark by remember(initialWatermark) { mutableStateOf(initialWatermark) }
     var galleryMessage by remember { mutableStateOf<String?>(null) }
 
@@ -245,6 +246,39 @@ fun ExportAnimationDialog(
                                     .weight(1f)
                                     .testTag("export_format_timelapse"),
                             )
+                        }
+
+                        // Export scope toggle when project has multiple scenes
+                        if (project.totalSceneCount > 1 && (selectedFormat == ExportFormat.MP4 || selectedFormat == ExportFormat.GIF)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilterChip(
+                                    selected = exportAllScenes,
+                                    onClick = { exportAllScenes = true },
+                                    label = { Text("All ${project.totalSceneCount} Scenes") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = BrandPinkContainer,
+                                        selectedLabelColor = BrandPink,
+                                        containerColor = StudioSurfaceHigh,
+                                        labelColor = TextSecondary,
+                                    ),
+                                    modifier = Modifier.weight(1f).testTag("export_scope_all_scenes"),
+                                )
+                                FilterChip(
+                                    selected = !exportAllScenes,
+                                    onClick = { exportAllScenes = false },
+                                    label = { Text("This Scene Only") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = BrandPinkContainer,
+                                        selectedLabelColor = BrandPink,
+                                        containerColor = StudioSurfaceHigh,
+                                        labelColor = TextSecondary,
+                                    ),
+                                    modifier = Modifier.weight(1f).testTag("export_scope_single_scene"),
+                                )
+                            }
                         }
 
                         // Resolution chips
@@ -431,6 +465,7 @@ fun ExportAnimationDialog(
                                     transparentBg,
                                     watermark,
                                     socialPreset.aspectOverride,
+                                    exportAllScenes,
                                 )
                             },
                             modifier = Modifier

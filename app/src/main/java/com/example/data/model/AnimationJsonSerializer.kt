@@ -96,8 +96,108 @@ object AnimationJsonSerializer {
             put("vp2x", round4(g.vp2X))
         })
 
+        if (project.screenOverlay.mode != ScreenOverlayMode.NONE) {
+            root.put("screenOverlay", JSONObject().apply {
+                put("mode", project.screenOverlay.mode.name)
+                put("int", round4(project.screenOverlay.intensity))
+            })
+        }
+        if (project.modelSheetPreset != ModelSheetPreset.OFF) {
+            root.put("modelSheet", project.modelSheetPreset.name)
+        }
+        if (project.safeZoneMode != SafeZoneMode.OFF) {
+            root.put("safeZone", project.safeZoneMode.name)
+        }
+        if (project.letterboxPreset != LetterboxPreset.OFF) {
+            root.put("letterbox", project.letterboxPreset.name)
+        }
+
+        val layersArr = layersToJson(project.layers)
+        root.put("layers", layersArr)
+
+        val normalizedScenes = project.normalizedScenes()
+        root.put("activeSceneIndex", project.activeSceneIndex.coerceIn(0, (normalizedScenes.size - 1).coerceAtLeast(0)))
+        val scenesArr = JSONArray()
+        for (scene in normalizedScenes) {
+            scenesArr.put(sceneToJson(scene))
+        }
+        root.put("scenes", scenesArr)
+        return root.toString()
+    }
+
+    private fun sceneToJson(scene: SceneData): JSONObject {
+        return JSONObject().apply {
+            put("id", scene.id)
+            put("name", scene.name)
+            put("fps", scene.fps)
+            put("frameCount", scene.frameCount)
+            put("bg", scene.backgroundColorArgb)
+            if (scene.loopInFrame != null) put("loopIn", scene.loopInFrame)
+            if (scene.loopOutFrame != null) put("loopOut", scene.loopOutFrame)
+            if (scene.screenOverlay.mode != ScreenOverlayMode.NONE) {
+                put("screenOverlay", JSONObject().apply {
+                    put("mode", scene.screenOverlay.mode.name)
+                    put("int", round4(scene.screenOverlay.intensity))
+                })
+            }
+            if (scene.letterboxPreset != LetterboxPreset.OFF) put("letterbox", scene.letterboxPreset.name)
+            if (scene.safeZoneMode != SafeZoneMode.OFF) put("safeZone", scene.safeZoneMode.name)
+            if (scene.transitionOut != SceneTransition.CUT) put("trOut", scene.transitionOut.name)
+            if (scene.transitionFrames != 4) put("trFr", scene.transitionFrames)
+            if (scene.audioFadeInMs > 0L) put("afIn", scene.audioFadeInMs)
+            if (scene.audioFadeOutMs > 0L) put("afOut", scene.audioFadeOutMs)
+            if (scene.sfxMasterVolume != 1f) put("sfxVol", round4(scene.sfxMasterVolume))
+            val camArr = JSONArray()
+            for (kf in scene.cameraKeyframes) {
+                camArr.put(JSONObject().apply {
+                    put("f", kf.frameIndex)
+                    put("cx", round4(kf.centerX))
+                    put("cy", round4(kf.centerY))
+                    put("z", round4(kf.zoom))
+                    put("r", round4(kf.rotationDeg))
+                })
+            }
+            put("cam", camArr)
+            val mArr = JSONArray()
+            for (m in scene.sceneMarkers) {
+                mArr.put(JSONObject().apply {
+                    put("f", m.frameIndex)
+                    put("n", m.name)
+                    put("c", m.colorArgb)
+                })
+            }
+            put("markers", mArr)
+            scene.audioTrack?.let { audio ->
+                val peaksArr = JSONArray()
+                for (pk in audio.waveformPeaks) peaksArr.put(round4(pk))
+                put("audio", JSONObject().apply {
+                    put("filePath", audio.filePath)
+                    put("displayName", audio.displayName)
+                    put("durationMs", audio.durationMs)
+                    put("volume", audio.volume.toDouble())
+                    put("isMuted", audio.isMuted)
+                    put("peaks", peaksArr)
+                })
+            }
+            val sfxArr = JSONArray()
+            for (sfx in scene.sfxClips) {
+                sfxArr.put(JSONObject().apply {
+                    put("id", sfx.id)
+                    put("fp", sfx.filePath)
+                    put("dn", sfx.displayName)
+                    put("f", sfx.frameIndex)
+                    put("v", sfx.volume.toDouble())
+                    put("m", sfx.isMuted)
+                })
+            }
+            put("sfx", sfxArr)
+            put("layers", layersToJson(scene.layers))
+        }
+    }
+
+    private fun layersToJson(layers: List<LayerData>): JSONArray {
         val layersArr = JSONArray()
-        for (layer in project.layers) {
+        for (layer in layers) {
             val lObj = JSONObject()
             lObj.put("id", layer.id)
             lObj.put("name", layer.name)
@@ -126,6 +226,24 @@ object AnimationJsonSerializer {
                     put("sc", fx.shadowColorArgb)
                 })
             }
+            if (layer.parallaxDepth != 1.0f) {
+                lObj.put("pd", round4(layer.parallaxDepth))
+            }
+            if (layer.parentLayerId != null) {
+                lObj.put("parentId", layer.parentLayerId)
+            }
+            if (layer.rigConfig.enabled) {
+                val r = layer.rigConfig
+                lObj.put("rig", JSONObject().apply {
+                    put("en", true)
+                    put("px", round4(r.pivotX))
+                    put("py", round4(r.pivotY))
+                    put("jx", round4(r.jointX))
+                    put("jy", round4(r.jointY))
+                    put("sa", round4(r.swingStartDeg))
+                    put("ea", round4(r.swingEndDeg))
+                })
+            }
 
             val framesArr = JSONArray()
             for (frame in layer.frames) {
@@ -134,6 +252,7 @@ object AnimationJsonSerializer {
                 fObj.put("holdCount", frame.holdCount.coerceIn(1, 8))
                 if (frame.tag != FrameTag.NONE) fObj.put("tag", frame.tag.name)
                 if (frame.label.isNotEmpty()) fObj.put("label", frame.label)
+                if (frame.keyframeEasing != KeyframeEasing.SMOOTH) fObj.put("kfEase", frame.keyframeEasing.name)
                 if (frame.backgroundImagePath != null) fObj.put("backgroundImagePath", frame.backgroundImagePath)
 
                 val tObj = JSONObject()
@@ -141,6 +260,8 @@ object AnimationJsonSerializer {
                 tObj.put("oy", frame.transform.offsetY.toDouble())
                 tObj.put("sc", frame.transform.scale.toDouble())
                 tObj.put("rot", frame.transform.rotationDeg.toDouble())
+                if (frame.transform.scaleX != 1f) tObj.put("sx", frame.transform.scaleX.toDouble())
+                if (frame.transform.scaleY != 1f) tObj.put("sy", frame.transform.scaleY.toDouble())
                 fObj.put("transform", tObj)
 
                 val elArr = JSONArray()
@@ -153,8 +274,7 @@ object AnimationJsonSerializer {
             lObj.put("frames", framesArr)
             layersArr.put(lObj)
         }
-        root.put("layers", layersArr)
-        return root.toString()
+        return layersArr
     }
 
     fun fromJson(json: String): ProjectData {
@@ -240,76 +360,16 @@ object AnimationJsonSerializer {
         val symStr = root.optString("symmetryMode", SymmetryMode.OFF.name)
         val symmetry = runCatching { SymmetryMode.valueOf(symStr) }.getOrDefault(SymmetryMode.OFF)
 
-        val layers = mutableListOf<LayerData>()
-        val layersArr = root.optJSONArray("layers") ?: JSONArray()
-        for (i in 0 until layersArr.length()) {
-            val lObj = layersArr.getJSONObject(i)
-            val frames = mutableListOf<FrameData>()
-            val framesArr = lObj.optJSONArray("frames") ?: JSONArray()
-            for (j in 0 until framesArr.length()) {
-                val fObj = framesArr.getJSONObject(j)
-                val tObj = fObj.optJSONObject("transform")
-                val transform = if (tObj != null) {
-                    LayerTransform(
-                        offsetX = tObj.optDouble("ox", 0.0).toFloat(),
-                        offsetY = tObj.optDouble("oy", 0.0).toFloat(),
-                        scale = tObj.optDouble("sc", 1.0).toFloat(),
-                        rotationDeg = tObj.optDouble("rot", 0.0).toFloat(),
-                    )
-                } else LayerTransform()
-                val elements = mutableListOf<StrokeElement>()
-                val elArr = fObj.optJSONArray("elements") ?: JSONArray()
-                for (k in 0 until elArr.length()) {
-                    elements.add(strokeFromJson(elArr.getJSONObject(k)))
-                }
-                val tagStr = fObj.optString("tag", FrameTag.NONE.name)
-                frames.add(
-                    FrameData(
-                        id = fObj.optString("id"),
-                        elements = elements,
-                        transform = transform,
-                        backgroundImagePath = if (fObj.has("backgroundImagePath")) fObj.optString("backgroundImagePath") else null,
-                        holdCount = fObj.optInt("holdCount", 1).coerceIn(1, 8),
-                        tag = runCatching { FrameTag.valueOf(tagStr) }.getOrDefault(FrameTag.NONE),
-                        label = fObj.optString("label", ""),
-                    )
-                )
-            }
-            val fxObj = lObj.optJSONObject("effects")
-            val effects = if (fxObj != null) {
-                LayerEffectConfig(
-                    brightness = fxObj.optDouble("br", 0.0).toFloat(),
-                    contrast = fxObj.optDouble("ct", 1.0).toFloat(),
-                    saturation = fxObj.optDouble("sa", 1.0).toFloat(),
-                    hueShiftDeg = fxObj.optDouble("hu", 0.0).toFloat(),
-                    glowRadius = fxObj.optDouble("gr", 0.0).toFloat(),
-                    glowColorArgb = fxObj.optLong("gc", 0xFFFF1F71),
-                    shadowOffsetX = fxObj.optDouble("sx", 0.0).toFloat(),
-                    shadowOffsetY = fxObj.optDouble("sy", 0.0).toFloat(),
-                    shadowBlur = fxObj.optDouble("sb", 0.0).toFloat(),
-                    shadowColorArgb = fxObj.optLong("sc", 0x99000000),
-                )
-            } else LayerEffectConfig()
-            val bmStr = lObj.optString("blendMode", LayerBlendMode.NORMAL.name)
-            layers.add(
-                LayerData(
-                    id = lObj.optString("id"),
-                    name = lObj.optString("name", "Layer ${i + 1}"),
-                    isVisible = lObj.optBoolean("isVisible", true),
-                    isLocked = lObj.optBoolean("isLocked", false),
-                    opacity = lObj.optDouble("opacity", 1.0).toFloat(),
-                    blendMode = runCatching { LayerBlendMode.valueOf(bmStr) }.getOrDefault(LayerBlendMode.NORMAL),
-                    alphaLock = lObj.optBoolean("alphaLock", false),
-                    clipToLayerBelow = lObj.optBoolean("clipBelow", false),
-                    frames = frames,
-                    staticImagePath = if (lObj.has("staticImagePath")) lObj.optString("staticImagePath") else null,
-                    isBackgroundFill = lObj.optBoolean("isBackgroundFill", false),
-                    backgroundGradientTopArgb = if (lObj.has("bgGradTop")) lObj.optLong("bgGradTop") else null,
-                    backgroundGradientBottomArgb = if (lObj.has("bgGradBottom")) lObj.optLong("bgGradBottom") else null,
-                    effects = effects,
-                )
-            )
+        val layers = layersFromJson(root.optJSONArray("layers") ?: JSONArray())
+        val scenesArr = root.optJSONArray("scenes")
+        val parsedScenes = if (scenesArr != null && scenesArr.length() > 0) {
+            List(scenesArr.length()) { idx -> sceneFromJson(scenesArr.getJSONObject(idx), idx) }
+        } else {
+            emptyList()
         }
+        val activeSceneIdx = if (parsedScenes.isNotEmpty()) {
+            root.optInt("activeSceneIndex", 0).coerceIn(0, parsedScenes.lastIndex)
+        } else 0
 
         return ProjectData(
             id = root.optString("id"),
@@ -330,9 +390,197 @@ object AnimationJsonSerializer {
             sceneMarkers = sceneMarkers,
             referenceImagePath = if (root.has("referenceImagePath")) root.optString("referenceImagePath") else null,
             guideConfig = guideConfig,
+            screenOverlay = root.optJSONObject("screenOverlay")?.let { sObj ->
+                ScreenOverlayConfig(
+                    mode = runCatching { ScreenOverlayMode.valueOf(sObj.optString("mode", ScreenOverlayMode.NONE.name)) }.getOrDefault(ScreenOverlayMode.NONE),
+                    intensity = sObj.optDouble("int", 0.45).toFloat().coerceIn(0.1f, 1f),
+                )
+            } ?: ScreenOverlayConfig(),
+            modelSheetPreset = runCatching {
+                ModelSheetPreset.valueOf(root.optString("modelSheet", ModelSheetPreset.OFF.name))
+            }.getOrDefault(ModelSheetPreset.OFF),
+            safeZoneMode = runCatching {
+                SafeZoneMode.valueOf(root.optString("safeZone", SafeZoneMode.OFF.name))
+            }.getOrDefault(SafeZoneMode.OFF),
+            letterboxPreset = runCatching {
+                LetterboxPreset.valueOf(root.optString("letterbox", LetterboxPreset.OFF.name))
+            }.getOrDefault(LetterboxPreset.OFF),
+            scenes = parsedScenes,
+            activeSceneIndex = activeSceneIdx,
+            transitionOut = parsedScenes.getOrNull(activeSceneIdx)?.transitionOut ?: SceneTransition.CUT,
+            transitionFrames = parsedScenes.getOrNull(activeSceneIdx)?.transitionFrames ?: 4,
+            audioFadeInMs = parsedScenes.getOrNull(activeSceneIdx)?.audioFadeInMs ?: 0L,
+            audioFadeOutMs = parsedScenes.getOrNull(activeSceneIdx)?.audioFadeOutMs ?: 0L,
+            sfxMasterVolume = parsedScenes.getOrNull(activeSceneIdx)?.sfxMasterVolume ?: 1f,
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis()),
             createdAt = root.optLong("createdAt", System.currentTimeMillis()),
         )
+    }
+
+    private fun sceneFromJson(sObj: JSONObject, index: Int): SceneData {
+        val camArr = sObj.optJSONArray("cam") ?: JSONArray()
+        val camKfs = List(camArr.length()) { i ->
+            val k = camArr.getJSONObject(i)
+            CameraKeyframe(
+                frameIndex = k.optInt("f", 0),
+                centerX = k.optDouble("cx", 0.5).toFloat(),
+                centerY = k.optDouble("cy", 0.5).toFloat(),
+                zoom = k.optDouble("z", 1.0).toFloat(),
+                rotationDeg = k.optDouble("r", 0.0).toFloat(),
+            )
+        }
+        val mArr = sObj.optJSONArray("markers") ?: JSONArray()
+        val markers = List(mArr.length()) { i ->
+            val m = mArr.getJSONObject(i)
+            SceneMarker(
+                frameIndex = m.optInt("f", 0),
+                name = m.optString("n", "Marker"),
+                colorArgb = m.optLong("c", 0xFFFFD166),
+            )
+        }
+        val audio = sObj.optJSONObject("audio")?.let { a ->
+            val peaksArr = a.optJSONArray("peaks") ?: JSONArray()
+            AudioTrackData(
+                filePath = a.optString("filePath"),
+                displayName = a.optString("displayName", "Audio Track"),
+                durationMs = a.optLong("durationMs", 0L),
+                volume = a.optDouble("volume", 1.0).toFloat(),
+                isMuted = a.optBoolean("isMuted", false),
+                waveformPeaks = List(peaksArr.length()) { i -> peaksArr.optDouble(i, 0.0).toFloat() },
+            )
+        }
+        val sfxArr = sObj.optJSONArray("sfx") ?: JSONArray()
+        val sfx = List(sfxArr.length()) { i ->
+            val s = sfxArr.getJSONObject(i)
+            SfxClip(
+                id = s.optString("id"),
+                filePath = s.optString("fp"),
+                displayName = s.optString("dn", "SFX"),
+                frameIndex = s.optInt("f", 0),
+                volume = s.optDouble("v", 1.0).toFloat(),
+                isMuted = s.optBoolean("m", false),
+            )
+        }
+        return SceneData(
+            id = sObj.optString("id"),
+            name = sObj.optString("name", "Scene ${index + 1}"),
+            fps = sObj.optInt("fps", 12),
+            frameCount = sObj.optInt("frameCount", 8),
+            backgroundColorArgb = sObj.optLong("bg", 0xFFFFFFFF),
+            layers = layersFromJson(sObj.optJSONArray("layers") ?: JSONArray()),
+            cameraKeyframes = camKfs,
+            sceneMarkers = markers,
+            audioTrack = audio,
+            sfxClips = sfx,
+            loopInFrame = if (sObj.has("loopIn")) sObj.optInt("loopIn") else null,
+            loopOutFrame = if (sObj.has("loopOut")) sObj.optInt("loopOut") else null,
+            screenOverlay = sObj.optJSONObject("screenOverlay")?.let { ov ->
+                ScreenOverlayConfig(
+                    mode = runCatching { ScreenOverlayMode.valueOf(ov.optString("mode", ScreenOverlayMode.NONE.name)) }.getOrDefault(ScreenOverlayMode.NONE),
+                    intensity = ov.optDouble("int", 0.45).toFloat().coerceIn(0.1f, 1f),
+                )
+            } ?: ScreenOverlayConfig(),
+            letterboxPreset = runCatching { LetterboxPreset.valueOf(sObj.optString("letterbox", LetterboxPreset.OFF.name)) }.getOrDefault(LetterboxPreset.OFF),
+            safeZoneMode = runCatching { SafeZoneMode.valueOf(sObj.optString("safeZone", SafeZoneMode.OFF.name)) }.getOrDefault(SafeZoneMode.OFF),
+            transitionOut = runCatching { SceneTransition.valueOf(sObj.optString("trOut", SceneTransition.CUT.name)) }.getOrDefault(SceneTransition.CUT),
+            transitionFrames = sObj.optInt("trFr", 4).coerceIn(2, 12),
+            audioFadeInMs = sObj.optLong("afIn", 0L).coerceIn(0L, 4000L),
+            audioFadeOutMs = sObj.optLong("afOut", 0L).coerceIn(0L, 4000L),
+            sfxMasterVolume = sObj.optDouble("sfxVol", 1.0).toFloat().coerceIn(0f, 1.5f),
+        )
+    }
+
+    private fun layersFromJson(layersArr: JSONArray): List<LayerData> {
+        val layers = mutableListOf<LayerData>()
+        for (i in 0 until layersArr.length()) {
+            val lObj = layersArr.getJSONObject(i)
+            val frames = mutableListOf<FrameData>()
+            val framesArr = lObj.optJSONArray("frames") ?: JSONArray()
+            for (j in 0 until framesArr.length()) {
+                val fObj = framesArr.getJSONObject(j)
+                val tObj = fObj.optJSONObject("transform")
+                val transform = if (tObj != null) {
+                    LayerTransform(
+                        offsetX = tObj.optDouble("ox", 0.0).toFloat(),
+                        offsetY = tObj.optDouble("oy", 0.0).toFloat(),
+                        scale = tObj.optDouble("sc", 1.0).toFloat(),
+                        rotationDeg = tObj.optDouble("rot", 0.0).toFloat(),
+                        scaleX = tObj.optDouble("sx", 1.0).toFloat(),
+                        scaleY = tObj.optDouble("sy", 1.0).toFloat(),
+                    )
+                } else LayerTransform()
+                val elements = mutableListOf<StrokeElement>()
+                val elArr = fObj.optJSONArray("elements") ?: JSONArray()
+                for (k in 0 until elArr.length()) {
+                    elements.add(strokeFromJson(elArr.getJSONObject(k)))
+                }
+                val tagStr = fObj.optString("tag", FrameTag.NONE.name)
+                frames.add(
+                    FrameData(
+                        id = fObj.optString("id"),
+                        elements = elements,
+                        transform = transform,
+                        backgroundImagePath = if (fObj.has("backgroundImagePath")) fObj.optString("backgroundImagePath") else null,
+                        holdCount = fObj.optInt("holdCount", 1).coerceIn(1, 8),
+                        tag = runCatching { FrameTag.valueOf(tagStr) }.getOrDefault(FrameTag.NONE),
+                        label = fObj.optString("label", ""),
+                        keyframeEasing = runCatching {
+                            KeyframeEasing.valueOf(fObj.optString("kfEase", KeyframeEasing.SMOOTH.name))
+                        }.getOrDefault(KeyframeEasing.SMOOTH),
+                    )
+                )
+            }
+            val fxObj = lObj.optJSONObject("effects")
+            val effects = if (fxObj != null) {
+                LayerEffectConfig(
+                    brightness = fxObj.optDouble("br", 0.0).toFloat(),
+                    contrast = fxObj.optDouble("ct", 1.0).toFloat(),
+                    saturation = fxObj.optDouble("sa", 1.0).toFloat(),
+                    hueShiftDeg = fxObj.optDouble("hu", 0.0).toFloat(),
+                    glowRadius = fxObj.optDouble("gr", 0.0).toFloat(),
+                    glowColorArgb = fxObj.optLong("gc", 0xFFFF1F71),
+                    shadowOffsetX = fxObj.optDouble("sx", 0.0).toFloat(),
+                    shadowOffsetY = fxObj.optDouble("sy", 0.0).toFloat(),
+                    shadowBlur = fxObj.optDouble("sb", 0.0).toFloat(),
+                    shadowColorArgb = fxObj.optLong("sc", 0x99000000),
+                )
+            } else LayerEffectConfig()
+            val rigObj = lObj.optJSONObject("rig")
+            val rigConfig = if (rigObj != null) {
+                LayerRigConfig(
+                    enabled = rigObj.optBoolean("en", false),
+                    pivotX = rigObj.optDouble("px", 0.5).toFloat(),
+                    pivotY = rigObj.optDouble("py", 0.65).toFloat(),
+                    jointX = rigObj.optDouble("jx", 0.5).toFloat(),
+                    jointY = rigObj.optDouble("jy", 0.35).toFloat(),
+                    swingStartDeg = rigObj.optDouble("sa", -22.0).toFloat(),
+                    swingEndDeg = rigObj.optDouble("ea", 22.0).toFloat(),
+                )
+            } else LayerRigConfig()
+            val bmStr = lObj.optString("blendMode", LayerBlendMode.NORMAL.name)
+            layers.add(
+                LayerData(
+                    id = lObj.optString("id"),
+                    name = lObj.optString("name", "Layer ${i + 1}"),
+                    isVisible = lObj.optBoolean("isVisible", true),
+                    isLocked = lObj.optBoolean("isLocked", false),
+                    opacity = lObj.optDouble("opacity", 1.0).toFloat(),
+                    blendMode = runCatching { LayerBlendMode.valueOf(bmStr) }.getOrDefault(LayerBlendMode.NORMAL),
+                    alphaLock = lObj.optBoolean("alphaLock", false),
+                    clipToLayerBelow = lObj.optBoolean("clipBelow", false),
+                    frames = frames,
+                    staticImagePath = if (lObj.has("staticImagePath")) lObj.optString("staticImagePath") else null,
+                    isBackgroundFill = lObj.optBoolean("isBackgroundFill", false),
+                    backgroundGradientTopArgb = if (lObj.has("bgGradTop")) lObj.optLong("bgGradTop") else null,
+                    backgroundGradientBottomArgb = if (lObj.has("bgGradBottom")) lObj.optLong("bgGradBottom") else null,
+                    effects = effects,
+                    parallaxDepth = lObj.optDouble("pd", 1.0).toFloat().coerceIn(0.2f, 2.0f),
+                    rigConfig = rigConfig,
+                    parentLayerId = if (lObj.has("parentId")) lObj.optString("parentId").ifBlank { null } else null,
+                )
+            )
+        }
+        return layers
     }
 
     fun symbolsToJson(symbols: List<SymbolItem>): String {
@@ -369,6 +617,42 @@ object AnimationJsonSerializer {
         }
     }
 
+    fun paletteSetsToJson(sets: List<PaletteSet>): String {
+        val arr = JSONArray()
+        for (set in sets) {
+            if (set.isBuiltIn) continue
+            val cols = JSONArray()
+            for (c in set.colors) cols.put(c)
+            arr.put(JSONObject().apply {
+                put("id", set.id)
+                put("name", set.name)
+                put("colors", cols)
+            })
+        }
+        return arr.toString()
+    }
+
+    fun paletteSetsFromJson(json: String): List<PaletteSet> {
+        val arr = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val colsArr = obj.optJSONArray("colors") ?: JSONArray()
+                val cols = List(colsArr.length()) { idx -> colsArr.optLong(idx, 0xFFFFFFFF) }
+                if (cols.isNotEmpty()) {
+                    add(
+                        PaletteSet(
+                            id = obj.optString("id"),
+                            name = obj.optString("name", "Palette"),
+                            colors = cols,
+                            isBuiltIn = false,
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     private fun strokeToJson(el: StrokeElement): JSONObject {
         val eObj = JSONObject()
         eObj.put("id", el.id)
@@ -383,6 +667,13 @@ object AnimationJsonSerializer {
         eObj.put("sf", el.shapeFilled)
         if (el.textContent != null) eObj.put("tx", el.textContent)
         eObj.put("ts", el.textSizeNorm.toDouble())
+        if (el.textFont != TextFontFamily.SANS) eObj.put("tf", el.textFont.name)
+        if (el.textStyle != TextStylePreset.BOLD) eObj.put("tst", el.textStyle.name)
+        if (el.textEffect != TextEffectKind.NONE) eObj.put("te", el.textEffect.name)
+        if (el.textEffectColorArgb != null) eObj.put("tec", el.textEffectColorArgb)
+        if (el.textAnimation != TextAnimationKind.NONE) eObj.put("ta", el.textAnimation.name)
+        if (el.textLetterSpacing != 0f) eObj.put("tls", el.textLetterSpacing.toDouble())
+        if (el.textRotationDeg != 0f) eObj.put("tr", el.textRotationDeg.toDouble())
         if (el.fillColorArgb != null) eObj.put("fc", el.fillColorArgb)
         if (el.fillBitmapPath != null) eObj.put("fbp", el.fillBitmapPath)
         if (el.gradientStyle != GradientStyle.NONE) eObj.put("gs", el.gradientStyle.name)
@@ -432,6 +723,21 @@ object AnimationJsonSerializer {
             shapeFilled = eObj.optBoolean("sf", false),
             textContent = if (eObj.has("tx")) eObj.optString("tx") else null,
             textSizeNorm = eObj.optDouble("ts", 0.08).toFloat(),
+            textFont = runCatching {
+                TextFontFamily.valueOf(eObj.optString("tf", TextFontFamily.SANS.name))
+            }.getOrDefault(TextFontFamily.SANS),
+            textStyle = runCatching {
+                TextStylePreset.valueOf(eObj.optString("tst", TextStylePreset.BOLD.name))
+            }.getOrDefault(TextStylePreset.BOLD),
+            textEffect = runCatching {
+                TextEffectKind.valueOf(eObj.optString("te", TextEffectKind.NONE.name))
+            }.getOrDefault(TextEffectKind.NONE),
+            textEffectColorArgb = if (eObj.has("tec")) eObj.optLong("tec") else null,
+            textAnimation = runCatching {
+                TextAnimationKind.valueOf(eObj.optString("ta", TextAnimationKind.NONE.name))
+            }.getOrDefault(TextAnimationKind.NONE),
+            textLetterSpacing = eObj.optDouble("tls", 0.0).toFloat(),
+            textRotationDeg = eObj.optDouble("tr", 0.0).toFloat(),
             fillColorArgb = if (eObj.has("fc")) eObj.optLong("fc") else null,
             fillBitmapPath = if (eObj.has("fbp")) eObj.optString("fbp") else null,
             gradientStyle = runCatching {

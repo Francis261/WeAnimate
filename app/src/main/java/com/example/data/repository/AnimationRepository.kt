@@ -135,6 +135,16 @@ class AnimationRepository(private val context: Context) {
         prefs.edit().putString("project_folder_map", serialized).apply()
     }
 
+    // Wave 7: Named Palette Sets
+    fun loadPaletteSets(): List<com.example.data.model.PaletteSet> {
+        val raw = prefs.getString("saved_palette_sets", null) ?: return emptyList()
+        return AnimationJsonSerializer.paletteSetsFromJson(raw)
+    }
+
+    fun savePaletteSets(sets: List<com.example.data.model.PaletteSet>) {
+        prefs.edit().putString("saved_palette_sets", AnimationJsonSerializer.paletteSetsToJson(sets)).apply()
+    }
+
     suspend fun ensureStarterProjectsSeeded() = withContext(Dispatchers.IO) {
         if (projectDao.count() > 0) return@withContext
         val starters = StarterProjects.allStarters()

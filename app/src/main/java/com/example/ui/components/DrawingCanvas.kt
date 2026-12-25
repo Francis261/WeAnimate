@@ -17,12 +17,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -30,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -39,6 +43,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -56,8 +61,39 @@ import com.example.engine.CanvasRenderer
 import com.example.engine.GuideSnapEngine
 import com.example.ui.theme.BrandPink
 import com.example.ui.theme.StudioOutline
+import android.graphics.Bitmap
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Rect
+import com.example.data.model.FrameTag
+import com.example.data.model.SceneTransition
+import com.example.data.model.VirtualControllerStore
+import com.example.engine.DrawingControllerManager
+import com.example.engine.SceneSequenceEngine
+import com.example.ui.components.vdc.VirtualCanvasCursorLayer
 import kotlin.math.hypot
 import kotlin.math.pow
+
+/**
+ * Computes the largest width/height pair that fits strictly inside
+ * [availableWidth] x [availableHeight] while preserving [aspectRatio] (width / height)
+ * with zero stretching or cropping.
+ */
+fun computeFitCanvasBounds(
+    availableWidth: Float,
+    availableHeight: Float,
+    aspectRatio: Float,
+): Pair<Float, Float> {
+    val safeW = availableWidth.coerceAtLeast(1f)
+    val safeH = availableHeight.coerceAtLeast(1f)
+    val ratio = aspectRatio.coerceIn(0.25f, 4f)
+    val containerRatio = safeW / safeH
+    return if (containerRatio > ratio) {
+        (safeH * ratio) to safeH
+    } else {
+        safeW to (safeW / ratio)
+    }
+}
 
 @Composable
 fun InteractiveAnimationCanvas(
@@ -89,17 +125,28 @@ fun InteractiveAnimationCanvas(
     applyCamera: Boolean = false,
     showCameraViewfinder: Boolean = false,
     showGuides: Boolean = false,
+    showMotionHeatmap: Boolean = false,
+    showRigOverlay: Boolean = false,
+    showCrossSceneOnion: Boolean = true,
+    showMotionArc: Boolean = true,
+    liveTransitionFromBitmap: Bitmap? = null,
+    liveTransitionType: SceneTransition = SceneTransition.CUT,
+    liveTransitionProgress: Float = 0f,
     onZoomPanChange: (Float, Offset) -> Unit,
     onStrokeCommit: (StrokeElement) -> Unit,
     onFillTap: (normX: Float, normY: Float) -> Unit,
     onEyedropperTap: (normX: Float, normY: Float) -> Unit,
     onSelectTap: (normX: Float, normY: Float) -> Unit,
     onSelectDrag: (dxNorm: Float, dyNorm: Float) -> Unit,
+    onEditStrokeNode: (elementId: String, pointIndex: Int, newX: Float, newY: Float) -> Unit = { _, _, _, _ -> },
+    onRigPoseDrag: (dxNorm: Float, dyNorm: Float) -> Unit = { _, _ -> },
     onLassoCommit: (List<NormalizedPoint>) -> Unit = {},
     onSmudgeStart: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onTwoFingerUndo: () -> Unit = {},
     onThreeFingerRedo: () -> Unit = {},
     onToggleFullscreen: () -> Unit,
+    virtualControllerManager: DrawingControllerManager? = null,
+    virtualControllerStore: VirtualControllerStore? = null,
     modifier: Modifier = Modifier,
 ) {
     var activeStroke by remember { mutableStateOf<StrokeElement?>(null) }
@@ -126,34 +173,68 @@ fun InteractiveAnimationCanvas(
     val currentPan by rememberUpdatedState(panOffset)
     val currentStylusOnly by rememberUpdatedState(stylusOnlyMode)
     val currentPressureCurve by rememberUpdatedState(pressureCurve)
+    val currentShowRigOverlay by rememberUpdatedState(showRigOverlay)
+    val currentOnEditNode by rememberUpdatedState(onEditStrokeNode)
+    val currentOnRigDrag by rememberUpdatedState(onRigPoseDrag)
+
+    val outerPad = if (isFullscreen) 0.dp else 2.dp
+    val cornerRadius = if (isFullscreen) 0.dp else 6.dp
+    val canvasShape = RoundedCornerShape(cornerRadius)
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .padding(6.dp),
+            .clipToBounds()
+            .padding(outerPad),
         contentAlignment = Alignment.Center,
     ) {
-        val ratio = project.aspectRatio.coerceIn(0.4f, 2.5f)
-        val fitModifier = if (maxWidth / maxHeight > ratio) {
-            Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = true)
-        } else {
-            Modifier.aspectRatio(ratio, matchHeightConstraintsFirst = false)
+        val (targetW, targetH) = computeFitCanvasBounds(
+            availableWidth = maxWidth.value,
+            availableHeight = maxHeight.value,
+            aspectRatio = project.aspectRatio,
+        )
+
+        var measuredCanvasW by remember { mutableFloatStateOf(600f) }
+        var measuredCanvasH by remember { mutableFloatStateOf(600f) }
+        LaunchedEffect(measuredCanvasW, measuredCanvasH, zoom, panOffset, flipHorizontal, flipVertical, virtualControllerManager) {
+            virtualControllerManager?.syncViewportTransform(
+                canvasWidthPx = measuredCanvasW,
+                canvasHeightPx = measuredCanvasH,
+                zoom = zoom,
+                panX = panOffset.x,
+                panY = panOffset.y,
+                flipHorizontal = flipHorizontal,
+                flipVertical = flipVertical,
+            )
         }
 
         Box(
-            modifier = fitModifier
+            modifier = Modifier
+                .size(width = targetW.dp, height = targetH.dp)
+                .onSizeChanged {
+                    measuredCanvasW = it.width.toFloat().coerceAtLeast(1f)
+                    measuredCanvasH = it.height.toFloat().coerceAtLeast(1f)
+                }
                 .graphicsLayer {
                     scaleX = zoom * if (flipHorizontal) -1f else 1f
                     scaleY = zoom * if (flipVertical) -1f else 1f
                     translationX = panOffset.x
                     translationY = panOffset.y
                 }
-                .shadow(14.dp, RoundedCornerShape(10.dp))
-                .clip(RoundedCornerShape(10.dp))
+                .then(if (isFullscreen) Modifier else Modifier.shadow(8.dp, canvasShape))
+                .clip(canvasShape)
                 .border(
-                    width = if (project.onionSkin.enabled && !isPlaying) 1.5.dp else 1.dp,
-                    color = if (project.onionSkin.enabled && !isPlaying) BrandPink.copy(alpha = 0.55f) else StudioOutline,
-                    shape = RoundedCornerShape(10.dp),
+                    width = when {
+                        project.onionSkin.enabled && !isPlaying -> 1.5.dp
+                        isFullscreen -> 0.5.dp
+                        else -> 1.dp
+                    },
+                    color = when {
+                        project.onionSkin.enabled && !isPlaying -> BrandPink.copy(alpha = 0.55f)
+                        isFullscreen -> StudioOutline.copy(alpha = 0.45f)
+                        else -> StudioOutline
+                    },
+                    shape = canvasShape,
                 )
                 .background(Color(project.backgroundColorArgb))
                 .testTag("animation_drawing_canvas"),
@@ -198,10 +279,38 @@ fun InteractiveAnimationCanvas(
                             var lastTimeMs = System.currentTimeMillis()
                             var dragged = false
                             var draggingLassoSelection = false
+                            var draggingNodeElementId: String? = null
+                            var draggingNodePointIdx = -1
+                            var draggingRigPivot = false
 
-                            if (!isPalmPanOnly && tool == DrawingTool.SELECT) {
+                            if (!isPalmPanOnly && currentShowRigOverlay) {
+                                val resolvedT = SceneSequenceEngine.resolveHierarchyTransform(currentProject.layers, currentLayerIdx, currentFrameIdx)
+                                val pivotX = 0.5f + resolvedT.offsetX
+                                val pivotY = 0.5f + resolvedT.offsetY
+                                if (hypot(startNorm.x - pivotX, startNorm.y - pivotY) < 0.065f) {
+                                    draggingRigPivot = true
+                                }
+                            }
+
+                            if (!draggingRigPivot && !isPalmPanOnly && tool == DrawingTool.SELECT) {
                                 if (currentSelectMode == SelectMode.STROKE) {
-                                    onSelectTap(startNorm.x, startNorm.y)
+                                    val frame = currentProject.layers.getOrNull(currentLayerIdx)?.frames?.getOrNull(currentFrameIdx)
+                                    val selEl = if (frame != null && currentSelectedId != null) {
+                                        frame.elements.firstOrNull { it.id == currentSelectedId }
+                                    } else null
+                                    if (selEl != null && selEl.points.isNotEmpty() && selEl.textContent == null) {
+                                        val hitIdx = selEl.points.indices.minByOrNull { idx ->
+                                            val pt = selEl.points[idx]
+                                            hypot(startNorm.x - pt.x, startNorm.y - pt.y)
+                                        }
+                                        if (hitIdx != null && hypot(startNorm.x - selEl.points[hitIdx].x, startNorm.y - selEl.points[hitIdx].y) < 0.055f) {
+                                            draggingNodeElementId = selEl.id
+                                            draggingNodePointIdx = hitIdx
+                                        }
+                                    }
+                                    if (draggingNodeElementId == null) {
+                                        onSelectTap(startNorm.x, startNorm.y)
+                                    }
                                 } else if (currentSelectMode == SelectMode.LASSO) {
                                     val frame = currentProject.layers.getOrNull(currentLayerIdx)?.frames?.getOrNull(currentFrameIdx)
                                     val hitSel = if (frame != null && currentSelectedIds.isNotEmpty()) {
@@ -217,7 +326,7 @@ fun InteractiveAnimationCanvas(
                                 }
                             }
 
-                            if (!isPalmPanOnly && (tool == DrawingTool.DRAW || tool == DrawingTool.ERASER)) {
+                            if (!draggingRigPivot && !isPalmPanOnly && (tool == DrawingTool.DRAW || tool == DrawingTool.ERASER)) {
                                 if (tool == DrawingTool.DRAW && currentStyle == BrushStyle.SMUDGE) {
                                     onSmudgeStart(rawStart.x.coerceIn(0f, 1f), rawStart.y.coerceIn(0f, 1f))
                                 }
@@ -301,6 +410,17 @@ fun InteractiveAnimationCanvas(
                                     val rawX = (pos.x / canvasW).coerceIn(-0.08f, 1.08f)
                                     val rawY = (pos.y / canvasH).coerceIn(-0.08f, 1.08f)
                                     val norm = NormalizedPoint(x = rawX, y = rawY, pressure = pressure)
+                                    if (draggingRigPivot) {
+                                        val dx = (pos.x - lastPos.x) / canvasW
+                                        val dy = (pos.y - lastPos.y) / canvasH
+                                        if (kotlin.math.abs(dx) > 0.001f || kotlin.math.abs(dy) > 0.001f) {
+                                            currentOnRigDrag(dx, dy)
+                                            lastPos = pos
+                                            dragged = true
+                                        }
+                                        change.consume()
+                                        continue
+                                    }
                                     when (tool) {
                                         DrawingTool.DRAW, DrawingTool.ERASER -> {
                                             if (dist >= 2.5f) {
@@ -337,7 +457,16 @@ fun InteractiveAnimationCanvas(
                                             change.consume()
                                         }
                                         DrawingTool.SELECT -> {
-                                            if (currentSelectMode == SelectMode.LASSO && !draggingLassoSelection) {
+                                            if (draggingNodeElementId != null && draggingNodePointIdx >= 0) {
+                                                currentOnEditNode(
+                                                    draggingNodeElementId!!,
+                                                    draggingNodePointIdx,
+                                                    rawX.coerceIn(0.01f, 0.99f),
+                                                    rawY.coerceIn(0.01f, 0.99f),
+                                                )
+                                                lastPos = pos
+                                                dragged = true
+                                            } else if (currentSelectMode == SelectMode.LASSO && !draggingLassoSelection) {
                                                 if (dist >= 5f) {
                                                     lassoPts.add(norm)
                                                     lassoPolygon = lassoPts.toList()
@@ -400,8 +529,33 @@ fun InteractiveAnimationCanvas(
                 val rev = revision
                 if (rev >= 0) {
                     drawIntoCanvas { canvas ->
+                        val nc = canvas.nativeCanvas
+
+                        // Cross-scene onion skin: faint ghost of previous scene's final frame on Scene 2+ F1
+                        if (showCrossSceneOnion && !isPlaying && currentFrameIndex == 0 && project.activeSceneIndex > 0) {
+                            val scenes = project.normalizedScenes()
+                            val prevIdx = project.activeSceneIndex - 1
+                            val prevScene = scenes.getOrNull(prevIdx)
+                            if (prevScene != null) {
+                                val prevProj = project.projectWithActiveScene(scenes, prevIdx)
+                                val ghostSave = nc.saveLayerAlpha(0f, 0f, size.width, size.height, 64)
+                                CanvasRenderer.drawProjectFrame(
+                                    canvas = nc,
+                                    project = prevProj,
+                                    frameIndex = (prevScene.frameCount - 1).coerceAtLeast(0),
+                                    width = size.width,
+                                    height = size.height,
+                                    includeOnionSkin = false,
+                                    includeGrid = false,
+                                    activeLayerIndex = (prevProj.layers.size - 1).coerceAtLeast(0),
+                                    applyCamera = false,
+                                )
+                                nc.restoreToCount(ghostSave)
+                            }
+                        }
+
                         CanvasRenderer.drawProjectFrame(
-                            canvas = canvas.nativeCanvas,
+                            canvas = nc,
                             project = project,
                             frameIndex = currentFrameIndex,
                             width = size.width,
@@ -409,7 +563,7 @@ fun InteractiveAnimationCanvas(
                             includeOnionSkin = !isPlaying && project.onionSkin.enabled,
                             includeGrid = project.showGrid && !isPlaying,
                             activeLayerIndex = activeLayerIndex,
-                            activeStroke = activeStroke,
+                            activeStroke = activeStroke ?: virtualControllerManager?.activeVirtualStroke,
                             showSymmetryGuides = !isPlaying && project.symmetryMode != com.example.data.model.SymmetryMode.OFF,
                             selectedElementId = if (!isPlaying) currentSelectedId else null,
                             selectedElementIds = if (!isPlaying) currentSelectedIds else emptySet(),
@@ -417,29 +571,158 @@ fun InteractiveAnimationCanvas(
                             applyCamera = applyCamera,
                             showCameraViewfinder = showCameraViewfinder,
                             showGuides = showGuides && !isPlaying,
+                            showMotionHeatmap = showMotionHeatmap && !isPlaying,
+                            showRigOverlay = showRigOverlay && !isPlaying,
                         )
+
+                        // Motion-path arc preview connecting explicit FrameTag.KEY poses on the active layer
+                        if (showMotionArc && !isPlaying) {
+                            val activeLayer = project.layers.getOrNull(activeLayerIndex)
+                            val keyPts = activeLayer?.frames?.mapIndexedNotNull { idx, f ->
+                                if (f.tag == FrameTag.KEY) {
+                                    Triple(idx, (0.5f + f.transform.offsetX) * size.width, (0.5f + f.transform.offsetY) * size.height)
+                                } else null
+                            }.orEmpty()
+                            if (keyPts.size >= 2) {
+                                val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = android.graphics.Color.argb(190, 255, 209, 102)
+                                    style = Paint.Style.STROKE
+                                    strokeWidth = 3f
+                                    pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
+                                }
+                                val nodePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = android.graphics.Color.rgb(255, 209, 102)
+                                    style = Paint.Style.FILL
+                                }
+                                val path = android.graphics.Path()
+                                path.moveTo(keyPts[0].second, keyPts[0].third)
+                                for (i in 1 until keyPts.size) {
+                                    path.lineTo(keyPts[i].second, keyPts[i].third)
+                                }
+                                nc.drawPath(path, arcPaint)
+                                keyPts.forEach { (fIdx, x, y) ->
+                                    nc.drawCircle(x, y, if (fIdx == currentFrameIndex) 9f else 6f, nodePaint)
+                                }
+                            }
+                        }
+
+                        // Interactive parent-child puppet rig bone lines & draggable pivot handle
+                        if (showRigOverlay && !isPlaying) {
+                            val bonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = android.graphics.Color.argb(220, 0, 212, 255)
+                                style = Paint.Style.STROKE
+                                strokeWidth = 4f
+                            }
+                            val jointFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = android.graphics.Color.rgb(0, 212, 255)
+                                style = Paint.Style.FILL
+                            }
+                            val byId = project.layers.mapIndexed { idx, l -> l.id to idx }.toMap()
+                            project.layers.forEachIndexed { idx, layer ->
+                                val t = SceneSequenceEngine.resolveHierarchyTransform(project.layers, idx, currentFrameIndex)
+                                val cx = (0.5f + t.offsetX) * size.width
+                                val cy = (0.5f + t.offsetY) * size.height
+                                val pIdx = layer.parentLayerId?.let { byId[it] }
+                                if (pIdx != null) {
+                                    val pt = SceneSequenceEngine.resolveHierarchyTransform(project.layers, pIdx, currentFrameIndex)
+                                    nc.drawLine((0.5f + pt.offsetX) * size.width, (0.5f + pt.offsetY) * size.height, cx, cy, bonePaint)
+                                }
+                                if (idx == activeLayerIndex) {
+                                    val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                        color = android.graphics.Color.argb(120, 255, 31, 113)
+                                        style = Paint.Style.FILL
+                                    }
+                                    nc.drawCircle(cx, cy, 20f, ringPaint)
+                                    nc.drawCircle(cx, cy, 9f, jointFill)
+                                } else if (pIdx != null || project.layers.any { it.parentLayerId == layer.id }) {
+                                    nc.drawCircle(cx, cy, 6f, jointFill)
+                                }
+                            }
+                        }
+
+                        // Draggable vector control-point node handles when editing a selected stroke/shape
+                        if (!isPlaying && activeTool == DrawingTool.SELECT && selectMode == SelectMode.STROKE && currentSelectedId != null) {
+                            val frame = project.layers.getOrNull(activeLayerIndex)?.frames?.getOrNull(currentFrameIndex)
+                            val selEl = frame?.elements?.firstOrNull { it.id == currentSelectedId }
+                            if (selEl != null && selEl.points.isNotEmpty() && selEl.textContent == null) {
+                                val step = if (selEl.points.size > 16) (selEl.points.size / 12).coerceAtLeast(1) else 1
+                                val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = android.graphics.Color.WHITE
+                                    style = Paint.Style.FILL
+                                }
+                                val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = android.graphics.Color.rgb(255, 31, 113)
+                                    style = Paint.Style.STROKE
+                                    strokeWidth = 3.5f
+                                }
+                                var idx = 0
+                                while (idx < selEl.points.size) {
+                                    val pt = selEl.points[idx]
+                                    val px = pt.x * size.width
+                                    val py = pt.y * size.height
+                                    nc.drawCircle(px, py, 9f, fillP)
+                                    nc.drawCircle(px, py, 9f, strokeP)
+                                    idx += step
+                                }
+                            }
+                        }
+
+                        // Real-time live scene transition overlay during Play All playback
+                        if (isPlaying && liveTransitionFromBitmap != null && liveTransitionType != SceneTransition.CUT) {
+                            val t = liveTransitionProgress.coerceIn(0f, 1f)
+                            val dst = Rect(0, 0, size.width.toInt(), size.height.toInt())
+                            val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                            when (liveTransitionType) {
+                                SceneTransition.CROSSFADE -> {
+                                    p.alpha = ((1f - t) * 255f).toInt().coerceIn(0, 255)
+                                    nc.drawBitmap(liveTransitionFromBitmap, null, dst, p)
+                                }
+                                SceneTransition.DIP_BLACK -> {
+                                    if (t < 0.5f) {
+                                        p.alpha = 255
+                                        nc.drawBitmap(liveTransitionFromBitmap, null, dst, p)
+                                        nc.drawColor(android.graphics.Color.argb((t * 2f * 255f).toInt().coerceIn(0, 255), 0, 0, 0))
+                                    } else {
+                                        nc.drawColor(android.graphics.Color.argb(((1f - (t - 0.5f) * 2f) * 255f).toInt().coerceIn(0, 255), 0, 0, 0))
+                                    }
+                                }
+                                SceneTransition.WIPE_LEFT -> {
+                                    val keepW = (size.width * (1f - t)).toInt().coerceIn(0, size.width.toInt())
+                                    if (keepW > 0) {
+                                        val src = Rect(0, 0, (liveTransitionFromBitmap.width * (1f - t)).toInt().coerceAtLeast(1), liveTransitionFromBitmap.height)
+                                        val wipeDst = Rect(0, 0, keepW, size.height.toInt())
+                                        nc.drawBitmap(liveTransitionFromBitmap, src, wipeDst, p)
+                                    }
+                                }
+                                SceneTransition.SLIDE_LEFT -> {
+                                    val shift = -(size.width * t)
+                                    val slideDst = Rect(shift.toInt(), 0, (shift + size.width).toInt(), size.height.toInt())
+                                    nc.drawBitmap(liveTransitionFromBitmap, null, slideDst, p)
+                                }
+                                SceneTransition.FLASH_WHITE -> {
+                                    val flashAlpha = if (t < 0.5f) (t * 2f * 255f) else ((1f - t) * 2f * 255f)
+                                    if (t < 0.5f) {
+                                        nc.drawBitmap(liveTransitionFromBitmap, null, dst, p)
+                                    }
+                                    nc.drawColor(android.graphics.Color.argb(flashAlpha.toInt().coerceIn(0, 255), 255, 255, 255))
+                                }
+                                SceneTransition.CUT -> Unit
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        Surface(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(4.dp),
-            shape = RoundedCornerShape(10.dp),
-            color = Color(0xAA16161D),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-        ) {
-            IconButton(
-                onClick = onToggleFullscreen,
-                modifier = Modifier.testTag("toggle_fullscreen_preview"),
-            ) {
-                Icon(
-                    imageVector = if (isFullscreen) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
-                    contentDescription = stringResource(R.string.action_fullscreen),
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp),
+            if (virtualControllerManager != null && virtualControllerStore != null) {
+                VirtualCanvasCursorLayer(
+                    manager = virtualControllerManager,
+                    store = virtualControllerStore,
+                    project = project,
+                    currentFrameIndex = currentFrameIndex,
+                    activeLayerIndex = activeLayerIndex,
+                    brushSizeNorm = brushSizeNorm,
+                    isPlaying = isPlaying,
+                    revision = revision,
                 )
             }
         }

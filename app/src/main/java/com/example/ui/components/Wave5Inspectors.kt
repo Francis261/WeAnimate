@@ -82,6 +82,8 @@ fun LayerEffectsInspectorContent(
     clipToLayerBelow: Boolean = false,
     canClipBelow: Boolean = false,
     onToggleClipMask: (() -> Unit)? = null,
+    parallaxDepth: Float = 1f,
+    onUpdateParallax: ((Float) -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -259,6 +261,15 @@ fun LayerEffectsInspectorContent(
                     )
                 }
             }
+        }
+        if (onUpdateParallax != null) {
+            CompactFxSlider(
+                label = "Parallax Depth ${"%.2f".format(parallaxDepth)}x",
+                value = parallaxDepth,
+                range = 0.2f..1.8f,
+                onChange = onUpdateParallax,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

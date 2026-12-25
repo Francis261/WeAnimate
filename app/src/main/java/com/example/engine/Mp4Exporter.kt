@@ -57,8 +57,10 @@ object Mp4Exporter {
         }
         if (videoOnlyFile.exists()) videoOnlyFile.delete()
 
-        val surfaceResult = runCatching {
-            encodeWithSurface(
+        // Prefer exact-PTS ByteBuffer encoding so frame timing & emulator codecs stay rock-solid;
+        // fall back to Surface encoding only if a device lacks a compatible YUV420 encoder.
+        val byteBufferResult = runCatching {
+            encodeWithByteBuffer(
                 outputFile = videoOnlyFile,
                 width = safeW,
                 height = safeH,
@@ -69,9 +71,9 @@ object Mp4Exporter {
                 onProgress = { p -> onProgress(p * 0.9f) },
             )
         }
-        if (surfaceResult.isFailure || !videoOnlyFile.exists() || videoOnlyFile.length() <= 100) {
+        if (byteBufferResult.isFailure || !videoOnlyFile.exists() || videoOnlyFile.length() <= 100) {
             if (videoOnlyFile.exists()) videoOnlyFile.delete()
-            encodeWithByteBuffer(
+            encodeWithSurface(
                 outputFile = videoOnlyFile,
                 width = safeW,
                 height = safeH,
@@ -109,6 +111,8 @@ object Mp4Exporter {
         val aExtractor = MediaExtractor()
         var muxer: MediaMuxer? = null
         var muxerStarted = false
+        var wroteVideoSample = false
+        var wroteAudioSample = false
         return try {
             vExtractor.setDataSource(videoFile.absolutePath)
             var vTrack = -1
@@ -145,40 +149,51 @@ object Mp4Exporter {
             val buf = ByteBuffer.allocate(256 * 1024)
             val info = MediaCodec.BufferInfo()
 
-            // Copy video samples
+            // Copy video samples with monotonic PTS
+            var lastVideoPts = -1L
             while (true) {
                 val size = vExtractor.readSampleData(buf, 0)
                 if (size < 0) break
+                val rawPts = vExtractor.sampleTime.coerceAtLeast(0L)
+                val pts = if (rawPts <= lastVideoPts) lastVideoPts + 1L else rawPts
+                lastVideoPts = pts
                 info.offset = 0
                 info.size = size
-                info.presentationTimeUs = vExtractor.sampleTime
+                info.presentationTimeUs = pts
                 info.flags = if ((vExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
                     MediaCodec.BUFFER_FLAG_KEY_FRAME
                 } else 0
                 muxer.writeSampleData(outV, buf, info)
+                wroteVideoSample = true
                 vExtractor.advance()
             }
 
-            // Copy audio samples up to video duration
+            // Copy audio samples up to video duration with monotonic PTS
+            var lastAudioPts = -1L
             while (true) {
-                val pts = aExtractor.sampleTime
-                if (pts < 0 || pts > maxDurationUs) break
+                val rawPts = aExtractor.sampleTime
+                if (rawPts < 0 || rawPts > maxDurationUs) break
                 val size = aExtractor.readSampleData(buf, 0)
                 if (size < 0) break
+                val pts = if (rawPts <= lastAudioPts) lastAudioPts + 1L else rawPts
+                lastAudioPts = pts
                 info.offset = 0
                 info.size = size
                 info.presentationTimeUs = pts
                 info.flags = 0
                 muxer.writeSampleData(outA, buf, info)
+                wroteAudioSample = true
                 aExtractor.advance()
             }
-            true
+            wroteVideoSample
         } catch (_: Exception) {
             false
         } finally {
             runCatching { vExtractor.release() }
             runCatching { aExtractor.release() }
-            if (muxerStarted) runCatching { muxer?.stop() }
+            if (muxerStarted && (wroteVideoSample || wroteAudioSample)) {
+                runCatching { muxer?.stop() }
+            }
             runCatching { muxer?.release() }
         }
     }
@@ -205,6 +220,9 @@ object Mp4Exporter {
         val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         var trackIndex = -1
         var muxerStarted = false
+        var wroteAnySample = false
+        var lastPtsUs = -1L
+        val frameDurationUs = 1_000_000L / fps.coerceAtLeast(1)
         var inputSurface: Surface? = null
         val bufferInfo = MediaCodec.BufferInfo()
 
@@ -215,29 +233,46 @@ object Mp4Exporter {
 
             fun drain(endOfStream: Boolean) {
                 if (endOfStream) codec.signalEndOfInputStream()
+                var eosRetries = 0
                 while (true) {
                     val outIdx = codec.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 0L)
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (!endOfStream) break
+                            if (++eosRetries >= 150) break
                         }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            if (muxerStarted) throw IllegalStateException("Format changed twice")
-                            trackIndex = muxer.addTrack(codec.outputFormat)
-                            muxer.start()
-                            muxerStarted = true
+                            if (!muxerStarted) {
+                                trackIndex = muxer.addTrack(codec.outputFormat)
+                                muxer.start()
+                                muxerStarted = true
+                            }
                         }
                         outIdx >= 0 -> {
-                            val encodedData = codec.getOutputBuffer(outIdx) ?: continue
-                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                                bufferInfo.size = 0
+                            eosRetries = 0
+                            try {
+                                val encodedData = codec.getOutputBuffer(outIdx)
+                                if (encodedData != null) {
+                                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                                        bufferInfo.size = 0
+                                    }
+                                    if (bufferInfo.size > 0 && muxerStarted) {
+                                        val pts = if (bufferInfo.presentationTimeUs <= lastPtsUs) {
+                                            lastPtsUs + frameDurationUs
+                                        } else {
+                                            bufferInfo.presentationTimeUs
+                                        }
+                                        bufferInfo.presentationTimeUs = pts
+                                        lastPtsUs = pts
+                                        encodedData.position(bufferInfo.offset)
+                                        encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                                        muxer.writeSampleData(trackIndex, encodedData, bufferInfo)
+                                        wroteAnySample = true
+                                    }
+                                }
+                            } finally {
+                                codec.releaseOutputBuffer(outIdx, false)
                             }
-                            if (bufferInfo.size > 0 && muxerStarted) {
-                                encodedData.position(bufferInfo.offset)
-                                encodedData.limit(bufferInfo.offset + bufferInfo.size)
-                                muxer.writeSampleData(trackIndex, encodedData, bufferInfo)
-                            }
-                            codec.releaseOutputBuffer(outIdx, false)
                             if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                         }
                     }
@@ -265,11 +300,16 @@ object Mp4Exporter {
             } finally {
                 cachedFrames.forEach { it?.recycle() }
             }
+            if (!wroteAnySample) {
+                throw IllegalStateException("Surface encoder produced no video frames.")
+            }
         } finally {
             runCatching { inputSurface?.release() }
             runCatching { codec.stop() }
             runCatching { codec.release() }
-            if (muxerStarted) runCatching { muxer.stop() }
+            if (muxerStarted && wroteAnySample) {
+                runCatching { muxer.stop() }
+            }
             runCatching { muxer.release() }
         }
     }
@@ -312,40 +352,69 @@ object Mp4Exporter {
         val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         var trackIndex = -1
         var muxerStarted = false
+        var wroteAnySample = false
+        var lastPtsUs = -1L
         val bufferInfo = MediaCodec.BufferInfo()
-        val frameDurationUs = 1_000_000L / fps
+        val frameDurationUs = 1_000_000L / fps.coerceAtLeast(1)
 
         try {
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
 
             fun drain(endOfStream: Boolean) {
+                var eosRetries = 0
                 while (true) {
                     val outIdx = codec.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000L else 0L)
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (!endOfStream) break
+                            if (++eosRetries >= 150) break
                         }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            trackIndex = muxer.addTrack(codec.outputFormat)
-                            muxer.start()
-                            muxerStarted = true
+                            if (!muxerStarted) {
+                                trackIndex = muxer.addTrack(codec.outputFormat)
+                                muxer.start()
+                                muxerStarted = true
+                            }
                         }
                         outIdx >= 0 -> {
-                            val data = codec.getOutputBuffer(outIdx) ?: continue
-                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                                bufferInfo.size = 0
+                            eosRetries = 0
+                            try {
+                                val data = codec.getOutputBuffer(outIdx)
+                                if (data != null) {
+                                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                                        bufferInfo.size = 0
+                                    }
+                                    if (bufferInfo.size > 0 && muxerStarted) {
+                                        val pts = if (bufferInfo.presentationTimeUs <= lastPtsUs) {
+                                            lastPtsUs + frameDurationUs
+                                        } else {
+                                            bufferInfo.presentationTimeUs
+                                        }
+                                        bufferInfo.presentationTimeUs = pts
+                                        lastPtsUs = pts
+                                        data.position(bufferInfo.offset)
+                                        data.limit(bufferInfo.offset + bufferInfo.size)
+                                        muxer.writeSampleData(trackIndex, data, bufferInfo)
+                                        wroteAnySample = true
+                                    }
+                                }
+                            } finally {
+                                codec.releaseOutputBuffer(outIdx, false)
                             }
-                            if (bufferInfo.size > 0 && muxerStarted) {
-                                data.position(bufferInfo.offset)
-                                data.limit(bufferInfo.offset + bufferInfo.size)
-                                muxer.writeSampleData(trackIndex, data, bufferInfo)
-                            }
-                            codec.releaseOutputBuffer(outIdx, false)
                             if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                         }
                     }
                 }
+            }
+
+            fun dequeueInputWithRetry(): Int {
+                repeat(100) {
+                    val idx = codec.dequeueInputBuffer(10_000L)
+                    if (idx >= 0) return idx
+                    drain(endOfStream = false)
+                }
+                return -1
             }
 
             val yuvSize = width * height * 3 / 2
@@ -369,7 +438,7 @@ object Mp4Exporter {
                     buf
                 }
 
-                val inIdx = codec.dequeueInputBuffer(10_000L)
+                val inIdx = dequeueInputWithRetry()
                 if (inIdx >= 0) {
                     val inBuf = codec.getInputBuffer(inIdx)
                     inBuf?.clear()
@@ -380,15 +449,20 @@ object Mp4Exporter {
                 onProgress((i + 1).toFloat() / total.toFloat())
             }
 
-            val eosIdx = codec.dequeueInputBuffer(10_000L)
+            val eosIdx = dequeueInputWithRetry()
             if (eosIdx >= 0) {
                 codec.queueInputBuffer(eosIdx, 0, 0, total * frameDurationUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
             }
             drain(endOfStream = true)
+            if (!wroteAnySample) {
+                throw IllegalStateException("ByteBuffer encoder produced no video frames.")
+            }
         } finally {
             runCatching { codec.stop() }
             runCatching { codec.release() }
-            if (muxerStarted) runCatching { muxer.stop() }
+            if (muxerStarted && wroteAnySample) {
+                runCatching { muxer.stop() }
+            }
             runCatching { muxer.release() }
         }
     }

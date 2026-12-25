@@ -1,12 +1,18 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.os.Build
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -15,9 +21,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -39,10 +50,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Square
@@ -60,6 +75,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -68,12 +84,15 @@ import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.FormatColorFill
+import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.Pause
@@ -99,6 +118,8 @@ import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -115,6 +136,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -122,6 +144,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -133,13 +156,28 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AudioTrackData
@@ -150,7 +188,10 @@ import com.example.data.model.FrameTag
 import com.example.data.model.GradientStyle
 import com.example.data.model.GuideMode
 import com.example.data.model.LayerBlendMode
+import com.example.data.model.LayerTransform
+import com.example.data.model.ModelSheetPreset
 import com.example.data.model.ProjectData
+import com.example.data.model.SafeZoneMode
 import com.example.data.model.SelectMode
 import com.example.data.model.ShapeKind
 import com.example.data.model.SymmetryMode
@@ -179,7 +220,43 @@ import com.example.ui.components.SfxInspectorContent
 import com.example.ui.components.StoryboardDialog
 import com.example.ui.components.StudioBottomBar
 import com.example.ui.components.SymbolLibraryDialog
+import com.example.ui.components.ActionBurstDialog
+import com.example.ui.components.AiStudioChatDialog
+import com.example.ui.components.BeatSyncDialog
+import com.example.ui.components.CelShadeDialog
+import com.example.ui.components.CycleGuideDialog
+import com.example.ui.components.KeyframeEditorDialog
+import com.example.ui.components.MoveSelectedCellsDialog
+import com.example.ui.components.SceneManagerDialog
+import com.example.engine.TimelineCellRef
+import com.example.ui.components.FinishingAndModelSheetDialog
+import com.example.ui.components.LayerCleanupDialog
+import com.example.ui.components.LoopCheckerDialog
+import com.example.ui.components.PaletteSetsDialog
+import com.example.ui.components.ParticleFxDialog
+import com.example.ui.components.ProjectStatsDialog
+import com.example.ui.components.RigAndParallaxDialog
+import com.example.ui.components.SquashStretchDialog
+import com.example.ui.components.StrokeCleanupDialog
+import com.example.ui.components.TransitionsDialog
 import com.example.ui.components.UndoHistoryDialog
+import com.example.ui.components.AiTextFxDialog
+import com.example.ui.components.DockSnapPreviewOverlay
+import com.example.ui.components.DraggableQuickToolRail
+import com.example.ui.components.FullscreenCanvasHudAndSheet
+import com.example.ui.components.QuickToolDockEdge
+import com.example.ui.components.TextAnimationDialog
+import com.example.ui.components.TextInspectorContent
+import com.example.ui.components.TextSubTab
+import com.example.ui.components.TextToAudioDialog
+import com.example.ui.components.WideInspectorTab
+import com.example.ui.components.WideLeftToolSidebar
+import com.example.ui.components.WideRightInspectorSidebar
+import com.example.ui.components.classifyFormFactor
+import com.example.ui.components.findActivity
+import com.example.ui.components.loadQuickToolDockEdge
+import com.example.ui.components.saveQuickToolDockEdge
+import com.example.data.model.KeyframeEasing
 import com.example.ui.theme.BrandPink
 import com.example.ui.theme.BrandPinkContainer
 import com.example.ui.theme.BrandPinkSoft
@@ -195,6 +272,17 @@ import com.example.ui.theme.StudioSurfaceHighest
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
+import com.example.data.model.ControllerType
+import com.example.engine.DrawingControllerManager
+import com.example.engine.DrawingInputDispatcher
+import com.example.ui.components.vdc.DirectionalSettingsSheet
+import com.example.ui.components.vdc.HybridSettingsSheet
+import com.example.ui.components.vdc.JoystickSettingsSheet
+import com.example.ui.components.vdc.MouseSettingsSheet
+import com.example.ui.components.vdc.PrecisionSettingsSheet
+import com.example.ui.components.vdc.TouchpadSettingsSheet
+import com.example.ui.components.vdc.VirtualControllerOverlayHost
+import com.example.ui.components.vdc.VirtualControllerSelectorSheet
 import com.example.viewmodel.EditorUiState
 import com.example.viewmodel.EditorViewModel
 import kotlin.math.roundToInt
@@ -207,10 +295,70 @@ fun EditorScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val view = LocalView.current
     val haptic = LocalHapticFeedback.current
 
     var canvasZoom by remember { mutableFloatStateOf(1f) }
     var canvasPan by remember { mutableStateOf(Offset.Zero) }
+    var quickToolDockEdge by remember(context) { mutableStateOf(loadQuickToolDockEdge(context)) }
+    var quickToolHoverEdge by remember { mutableStateOf<QuickToolDockEdge?>(null) }
+    var compactStageWpx by remember { mutableFloatStateOf(1f) }
+    var compactStageHpx by remember { mutableFloatStateOf(1f) }
+    var showFullscreenToolsSheet by remember { mutableStateOf(false) }
+    var fullscreenLandscapeRequested by remember { mutableStateOf(false) }
+    var wideLeftRailOnRight by remember { mutableStateOf(false) }
+
+    val vdcManager = remember(context) { DrawingControllerManager(context) }
+    val vdcStore by vdcManager.store.collectAsStateWithLifecycle()
+
+    LaunchedEffect(state.currentFrameIndex, state.activeLayerIndex, state.project?.id) {
+        vdcManager.cancelActiveStroke()
+    }
+    LaunchedEffect(state.isFullscreenPreview, fullscreenLandscapeRequested) {
+        val activity = findActivity(context)
+        if (!state.isFullscreenPreview) {
+            showFullscreenToolsSheet = false
+            fullscreenLandscapeRequested = false
+        }
+        if (activity != null) {
+            val controller = WindowCompat.getInsetsController(activity.window, view)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (state.isFullscreenPreview) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+            activity.requestedOrientation = if (state.isFullscreenPreview && fullscreenLandscapeRequested) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val lp = activity.window.attributes
+                lp.layoutInDisplayCutoutMode = if (state.isFullscreenPreview) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
+                activity.window.attributes = lp
+            }
+        }
+    }
+    DisposableEffect(vdcManager, context, view) {
+        onDispose {
+            vdcManager.cancelActiveStroke()
+            findActivity(context)?.let { activity ->
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val lp = activity.window.attributes
+                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                    activity.window.attributes = lp
+                }
+                WindowCompat.getInsetsController(activity.window, view)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -254,10 +402,13 @@ fun EditorScreen(
     }
 
     BackHandler {
-        if (state.isFullscreenPreview) {
-            viewModel.toggleFullscreenPreview()
-        } else {
-            viewModel.closeProjectAndSave(onBack)
+        when {
+            state.isFullscreenPreview && showFullscreenToolsSheet -> showFullscreenToolsSheet = false
+            state.isFullscreenPreview -> {
+                fullscreenLandscapeRequested = false
+                viewModel.toggleFullscreenPreview()
+            }
+            else -> viewModel.closeProjectAndSave(onBack)
         }
     }
 
@@ -270,143 +421,535 @@ fun EditorScreen(
 
     val project = state.project
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(StudioBlack)
-            .statusBarsPadding(),
+            .then(if (state.isFullscreenPreview) Modifier else Modifier.statusBarsPadding())
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown || project == null) return@onPreviewKeyEvent false
+                when {
+                    ev.isCtrlPressed && ev.isShiftPressed && ev.key == Key.Z -> {
+                        viewModel.redo(); true
+                    }
+                    ev.isCtrlPressed && ev.key == Key.Z -> {
+                        viewModel.undo(); true
+                    }
+                    ev.isCtrlPressed && ev.key == Key.Y -> {
+                        viewModel.redo(); true
+                    }
+                    ev.key == Key.Spacebar -> {
+                        viewModel.togglePlayback(); true
+                    }
+                    ev.key == Key.DirectionLeft -> {
+                        viewModel.stepFrame(-1); true
+                    }
+                    ev.key == Key.DirectionRight -> {
+                        viewModel.stepFrame(1); true
+                    }
+                    ev.key == Key.O -> {
+                        viewModel.toggleOnionSkinQuick(); true
+                    }
+                    ev.key == Key.G -> {
+                        viewModel.toggleGrid(); true
+                    }
+                    ev.key == Key.K -> {
+                        viewModel.setShowKeyframeDialog(true); true
+                    }
+                    ev.key == Key.F -> {
+                        viewModel.toggleFullscreenPreview(); true
+                    }
+                    else -> false
+                }
+            },
     ) {
+        val formFactor = classifyFormFactor(maxWidth)
+        val isWide = formFactor.isWideScreen
+
         if (state.isLoading || project == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = BrandPink)
             }
-            return@Box
+            return@BoxWithConstraints
+        }
+
+        val onToggleRecordVoiceAction: () -> Unit = {
+            if (state.isRecordingVoice) {
+                viewModel.stopVoiceRecording()
+            } else {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (granted) {
+                    viewModel.startVoiceRecording()
+                } else {
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+        }
+
+        val canvasContent: @Composable (Modifier) -> Unit = { canvasMod ->
+            InteractiveAnimationCanvas(
+                project = project,
+                currentFrameIndex = state.currentFrameIndex,
+                activeLayerIndex = state.activeLayerIndex,
+                activeTool = state.activeTool,
+                brushColorArgb = state.brushColorArgb,
+                brushSizeNorm = state.brushSizeNorm,
+                brushOpacity = state.brushOpacity,
+                brushStyle = state.brushStyle,
+                brushStabilizer = state.brushStabilizer,
+                shapeKind = state.shapeKind,
+                shapeFilled = state.shapeFilled,
+                gradientStyle = state.gradientStyle,
+                gradientEndColorArgb = state.gradientEndColorArgb,
+                selectMode = state.selectMode,
+                selectedElementId = state.selectedElementId,
+                selectedElementIds = state.selectedElementIds,
+                isPlaying = state.isPlaying,
+                isFullscreen = state.isFullscreenPreview,
+                revision = state.revision,
+                zoom = canvasZoom,
+                panOffset = canvasPan,
+                flipHorizontal = state.flipHorizontal,
+                flipVertical = state.flipVertical,
+                stylusOnlyMode = state.stylusOnlyMode,
+                pressureCurve = state.pressureCurve,
+                applyCamera = state.isPlaying || (state.applyCameraPreview && state.activeTool != DrawingTool.CAMERA),
+                showCameraViewfinder = !state.isPlaying && state.activeTool == DrawingTool.CAMERA,
+                showGuides = !state.isPlaying && (project.guideConfig.mode != GuideMode.OFF || project.modelSheetPreset != ModelSheetPreset.OFF || project.safeZoneMode != SafeZoneMode.OFF),
+                showMotionHeatmap = state.showMotionHeatmap,
+                showRigOverlay = state.showRigOverlay,
+                showCrossSceneOnion = state.showCrossSceneOnion,
+                showMotionArc = state.showMotionArc,
+                liveTransitionFromBitmap = state.liveTransitionFromBitmap,
+                liveTransitionType = state.liveTransitionType,
+                liveTransitionProgress = state.liveTransitionProgress,
+                onZoomPanChange = { z, p -> canvasZoom = z; canvasPan = p },
+                onStrokeCommit = viewModel::addStroke,
+                onFillTap = viewModel::handleFillTap,
+                onEyedropperTap = viewModel::pickColorFromCanvas,
+                onSelectTap = viewModel::selectStrokeAt,
+                onSmudgeStart = viewModel::sampleColorForSmudge,
+                onLassoCommit = { poly ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.selectElementsInLasso(poly)
+                },
+                onEditStrokeNode = viewModel::updateSelectedStrokePoint,
+                onRigPoseDrag = viewModel::nudgeActiveLayerTransform,
+                onTwoFingerUndo = {
+                    if (state.canUndo) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.undo()
+                    }
+                },
+                onThreeFingerRedo = {
+                    if (state.canRedo) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.redo()
+                    }
+                },
+                onSelectDrag = { dx, dy ->
+                    val hasElementSel = state.selectedElementId != null || state.selectedElementIds.isNotEmpty()
+                    if (state.selectMode != SelectMode.LAYER && hasElementSel) {
+                        viewModel.moveSelectedStroke(dx, dy)
+                    } else if (state.selectMode == SelectMode.LAYER) {
+                        viewModel.updateCurrentFrameTransform { t ->
+                            t.copy(
+                                offsetX = (t.offsetX + dx).coerceIn(-0.9f, 0.9f),
+                                offsetY = (t.offsetY + dy).coerceIn(-0.9f, 0.9f),
+                            )
+                        }
+                    }
+                },
+                onToggleFullscreen = viewModel::toggleFullscreenPreview,
+                virtualControllerManager = vdcManager,
+                virtualControllerStore = vdcStore,
+                modifier = canvasMod,
+            )
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. Studio Top Bar
-            EditorTopBar(
-                canUndo = state.canUndo,
-                canRedo = state.canRedo,
-                onionEnabled = project.onionSkin.enabled,
-                gridEnabled = project.showGrid,
-                flipHorizontal = state.flipHorizontal,
-                onBack = { viewModel.closeProjectAndSave(onBack) },
-                onUndo = viewModel::undo,
-                onRedo = viewModel::redo,
-                onOpenHistory = { viewModel.setShowHistoryDialog(true) },
-                onResetZoom = { canvasZoom = 1f; canvasPan = Offset.Zero },
-                onToggleFlipH = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    viewModel.toggleFlipHorizontal()
-                },
-                onToggleOnion = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    viewModel.toggleOnionSkinQuick()
-                },
-                onToggleGrid = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    viewModel.toggleGrid()
-                },
-                onExportClick = { viewModel.setShowExportDialog(true) },
-            )
+            // 1. Studio Top Bar (hidden in Full Screen for unobstructed canvas)
+            if (!state.isFullscreenPreview) {
+                EditorTopBar(
+                    canUndo = state.canUndo,
+                    canRedo = state.canRedo,
+                    onionEnabled = project.onionSkin.enabled,
+                    gridEnabled = project.showGrid,
+                    flipHorizontal = state.flipHorizontal,
+                    onBack = { viewModel.closeProjectAndSave(onBack) },
+                    onUndo = viewModel::undo,
+                    onRedo = viewModel::redo,
+                    onOpenHistory = { viewModel.setShowHistoryDialog(true) },
+                    onResetZoom = { canvasZoom = 1f; canvasPan = Offset.Zero },
+                    onToggleFlipH = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.toggleFlipHorizontal()
+                    },
+                    onToggleOnion = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.toggleOnionSkinQuick()
+                    },
+                    onToggleGrid = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.toggleGrid()
+                    },
+                    onExportClick = { viewModel.setShowExportDialog(true) },
+                    sceneTitle = if (isWide) "${project.title}  ·  ${project.activeSceneName}" else null,
+                    onToggleWideSidebar = if (isWide) viewModel::toggleWideSidebar else null,
+                    wideSidebarOpen = state.wideSidebarOpen,
+                    drawingControllerActive = vdcStore.enabled,
+                    onOpenDrawingController = { vdcManager.showSelectorSheet = true },
+                )
+            }
 
-            // 2. Main Workspace: Floating Vertical Tool Rail + Paper Canvas Stage
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (!state.isFullscreenPreview) {
-                    VerticalToolRail(
+            if (isWide) {
+                // Wide-screen Tablet / Desktop / TV dual-sidebar studio workspace
+                val wideToolSidebar: @Composable () -> Unit = {
+                    WideLeftToolSidebar(
+                        formFactor = formFactor,
                         activeTool = state.activeTool,
                         activeShape = state.shapeKind,
+                        showRigOverlay = state.showRigOverlay,
+                        showCrossSceneOnion = state.showCrossSceneOnion,
+                        drawingControllerActive = vdcStore.enabled,
+                        isFullscreen = state.isFullscreenPreview,
+                        dockedOnRight = wideLeftRailOnRight,
                         onSelectTool = { tool ->
                             when (tool) {
                                 DrawingTool.MEDIA -> photoPickerLauncher.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
-                                else -> viewModel.selectTool(tool)
+                                else -> {
+                                    viewModel.selectTool(tool)
+                                    if (tool == DrawingTool.LAYERS) {
+                                        viewModel.setWideInspectorTab(WideInspectorTab.LAYERS)
+                                    } else {
+                                        viewModel.setWideInspectorTab(WideInspectorTab.TOOLS)
+                                    }
+                                }
                             }
                         },
                         onQuickShape = { shape ->
                             viewModel.setShapeKind(shape)
                             viewModel.selectTool(DrawingTool.SHAPES)
+                            viewModel.setWideInspectorTab(WideInspectorTab.TOOLS)
                         },
+                        onToggleRig = viewModel::toggleRigOverlay,
+                        onToggleCrossSceneOnion = viewModel::toggleCrossSceneOnion,
+                        onOpenDrawingController = { vdcManager.showSelectorSheet = true },
+                        onToggleFullscreen = viewModel::toggleFullscreenPreview,
+                        onToggleDockSide = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            wideLeftRailOnRight = !wideLeftRailOnRight
+                        },
+                        onOpenAiStudio = { viewModel.setWideInspectorTab(WideInspectorTab.AI) },
+                        onOpenExport = { viewModel.setShowExportDialog(true) },
                         onClearFrame = viewModel::clearActiveLayerOnCurrentFrame,
                     )
-                    Spacer(Modifier.width(4.dp))
                 }
 
-                InteractiveAnimationCanvas(
-                    project = project,
-                    currentFrameIndex = state.currentFrameIndex,
-                    activeLayerIndex = state.activeLayerIndex,
-                    activeTool = state.activeTool,
-                    brushColorArgb = state.brushColorArgb,
-                    brushSizeNorm = state.brushSizeNorm,
-                    brushOpacity = state.brushOpacity,
-                    brushStyle = state.brushStyle,
-                    brushStabilizer = state.brushStabilizer,
-                    shapeKind = state.shapeKind,
-                    shapeFilled = state.shapeFilled,
-                    gradientStyle = state.gradientStyle,
-                    gradientEndColorArgb = state.gradientEndColorArgb,
-                    selectMode = state.selectMode,
-                    selectedElementId = state.selectedElementId,
-                    selectedElementIds = state.selectedElementIds,
-                    isPlaying = state.isPlaying,
-                    isFullscreen = state.isFullscreenPreview,
-                    revision = state.revision,
-                    zoom = canvasZoom,
-                    panOffset = canvasPan,
-                    flipHorizontal = state.flipHorizontal,
-                    flipVertical = state.flipVertical,
-                    stylusOnlyMode = state.stylusOnlyMode,
-                    pressureCurve = state.pressureCurve,
-                    applyCamera = state.isPlaying || (state.applyCameraPreview && state.activeTool != DrawingTool.CAMERA),
-                    showCameraViewfinder = !state.isPlaying && state.activeTool == DrawingTool.CAMERA,
-                    showGuides = !state.isPlaying && project.guideConfig.mode != GuideMode.OFF,
-                    onZoomPanChange = { z, p -> canvasZoom = z; canvasPan = p },
-                    onStrokeCommit = viewModel::addStroke,
-                    onFillTap = viewModel::handleFillTap,
-                    onEyedropperTap = viewModel::pickColorFromCanvas,
-                    onSelectTap = viewModel::selectStrokeAt,
-                    onSmudgeStart = viewModel::sampleColorForSmudge,
-                    onLassoCommit = { poly ->
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.selectElementsInLasso(poly)
-                    },
-                    onTwoFingerUndo = {
-                        if (state.canUndo) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            viewModel.undo()
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = if (state.isFullscreenPreview) 0.dp else 4.dp,
+                            vertical = if (state.isFullscreenPreview) 0.dp else 4.dp,
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(if (state.isFullscreenPreview) 0.dp else 6.dp),
+                ) {
+                    if (!state.isFullscreenPreview && !wideLeftRailOnRight) {
+                        wideToolSidebar()
+                    }
+
+                    // Center stage: Canvas + Transport + Multi-Layer Timeline
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(if (state.isFullscreenPreview) 0.dp else 4.dp),
+                    ) {
+                        canvasContent(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+
+                        if (!state.isFullscreenPreview) {
+                            PlaybackTransportBar(
+                            project = project,
+                            currentFrameIndex = state.currentFrameIndex,
+                            isPlaying = state.isPlaying,
+                            isLooping = state.isLooping,
+                            playAllScenes = state.playAllScenes,
+                            onScrubFrame = { idx ->
+                                if (idx != state.currentFrameIndex) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.selectFrame(idx)
+                                }
+                            },
+                            onPrev = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.stepFrame(-1)
+                            },
+                            onNext = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.stepFrame(1)
+                            },
+                            onTogglePlay = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.togglePlayback()
+                            },
+                            onToggleLoop = viewModel::toggleLooping,
+                            onTogglePlayAllScenes = viewModel::togglePlayAllScenes,
+                        )
                         }
-                    },
-                    onThreeFingerRedo = {
-                        if (state.canRedo) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            viewModel.redo()
+
+                        if (!state.isFullscreenPreview) {
+                            MultiLayerTimeline(
+                                project = project,
+                                currentFrameIndex = state.currentFrameIndex,
+                                activeLayerIndex = state.activeLayerIndex,
+                                hasCopiedFrame = state.hasCopiedFrame,
+                                revision = state.revision,
+                                onSelectFrame = { idx ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.selectFrame(idx)
+                                },
+                                onSelectLayer = viewModel::selectLayer,
+                                onToggleLayerVisibility = viewModel::toggleLayerVisibility,
+                                onCopyFrame = viewModel::copyCurrentFrame,
+                                onPasteFrame = viewModel::pasteFrame,
+                                onAdjustHold = viewModel::adjustCurrentFrameHold,
+                                onOpenTween = { viewModel.setShowTweenDialog(true) },
+                                onAddBlankFrame = viewModel::addBlankFrameAfterCurrent,
+                                onDuplicateFrame = viewModel::duplicateCurrentFrame,
+                                onDeleteFrame = viewModel::deleteCurrentFrame,
+                                onCycleTag = { viewModel.cycleFrameTag() },
+                                onSetLoopIn = { viewModel.setLoopInFrame() },
+                                onSetLoopOut = { viewModel.setLoopOutFrame() },
+                                onClearLoopRange = viewModel::clearLoopRange,
+                                onOpenMarker = { viewModel.setShowMarkerDialog(true) },
+                                onOpenXSheet = { viewModel.setShowXSheetDialog(true) },
+                                onToggleReference = {
+                                    if (project.referenceImagePath == null) {
+                                        referencePickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    } else {
+                                        viewModel.toggleReferenceOverlay()
+                                    }
+                                },
+                                referenceVisible = state.showReferenceOverlay && project.referenceImagePath != null,
+                                onTapAudioTrack = {
+                                    viewModel.selectTool(DrawingTool.AUDIO)
+                                    viewModel.setWideInspectorTab(WideInspectorTab.TOOLS)
+                                },
+                                onSwitchScene = viewModel::switchScene,
+                                onOpenSceneManager = { viewModel.setShowSceneManagerDialog(true) },
+                                onOpenKeyframeEditor = { viewModel.setShowKeyframeDialog(true) },
+                                onMoveFrame = viewModel::moveCurrentFrame,
+                                onBatchHold = viewModel::setHoldForLoopRange,
+                                onDeleteRange = viewModel::deleteFramesInLoopRange,
+                                selectedCells = state.selectedTimelineCells,
+                                onToggleCellSelected = { l, f ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.toggleTimelineCellSelection(l, f)
+                                },
+                                onClearSelectedCells = viewModel::clearTimelineCellSelection,
+                                onOpenMoveSelectedCells = { viewModel.setShowMoveCellsDialog(true) },
+                                onMoveSingleCell = { fl, ff, tl, tf ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    viewModel.moveSingleTimelineCell(fl, ff, tl, tf)
+                                },
+                            )
                         }
-                    },
-                    onSelectDrag = { dx, dy ->
-                        val hasElementSel = state.selectedElementId != null || state.selectedElementIds.isNotEmpty()
-                        if (state.selectMode != SelectMode.LAYER && hasElementSel) {
-                            viewModel.moveSelectedStroke(dx, dy)
-                        } else if (state.selectMode == SelectMode.LAYER) {
-                            viewModel.updateCurrentFrameTransform { t ->
-                                t.copy(
-                                    offsetX = (t.offsetX + dx).coerceIn(-0.9f, 0.9f),
-                                    offsetY = (t.offsetY + dy).coerceIn(-0.9f, 0.9f),
+                    }
+
+                    // Right docked tabbed Inspector (Tools / Layers / Scenes + Curves / Live AI Director)
+                    if (!state.isFullscreenPreview && state.wideSidebarOpen) {
+                        WideRightInspectorSidebar(
+                            width = formFactor.rightInspectorWidth,
+                            activeTab = state.wideInspectorTab,
+                            onSelectTab = viewModel::setWideInspectorTab,
+                            onCollapse = viewModel::toggleWideSidebar,
+                            project = project,
+                            currentFrameIndex = state.currentFrameIndex,
+                            activeLayerIndex = state.activeLayerIndex,
+                            showRigOverlay = state.showRigOverlay,
+                            showMotionArc = state.showMotionArc,
+                            showCrossSceneOnion = state.showCrossSceneOnion,
+                            onToggleRigOverlay = viewModel::toggleRigOverlay,
+                            onToggleMotionArc = viewModel::toggleMotionArc,
+                            onToggleCrossSceneOnion = viewModel::toggleCrossSceneOnion,
+                            onSwitchScene = viewModel::switchScene,
+                            onUpdateSceneTransition = viewModel::updateSceneTransition,
+                            onOpenSceneManager = { viewModel.setShowSceneManagerDialog(true) },
+                            onOpenKeyframeEditor = { viewModel.setShowKeyframeDialog(true) },
+                            onSelectKeyframeEasing = viewModel::setCurrentFrameEasing,
+                            onAutoInterpolateKeyframes = { viewModel.bakeKeyframeInterpolation() },
+                            aiMessages = state.aiChatMessages,
+                            aiIsThinking = state.aiIsThinking,
+                            aiThinkingLabel = state.aiThinkingLabel,
+                            onSendAiMessage = viewModel::sendAiChatMessage,
+                            onGenerateAnimatic = viewModel::generateAiAnimatic,
+                            onSetAiImageAsBg = viewModel::setAiImageAsBgLayer,
+                            onExportVideoNow = viewModel::exportVideoFromAiChat,
+                            onPreviewLoopNow = viewModel::previewLoopFromAiChat,
+                            onClearAiChat = viewModel::clearAiChat,
+                            toolsContent = {
+                                InspectorPanel(
+                                    state = state,
+                                    project = project,
+                                    viewModel = viewModel,
+                                    onPickMedia = {
+                                        photoPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    onPickVideo = {
+                                        videoPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                        )
+                                    },
+                                    onPickAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                                    onPickSfx = { sfxPickerLauncher.launch(arrayOf("audio/*")) },
+                                    onToggleRecordVoice = onToggleRecordVoiceAction,
+                                )
+                            },
+                            layersContent = {
+                                LayersInspectorContent(
+                                    project = project,
+                                    activeLayerIndex = state.activeLayerIndex,
+                                    viewModel = viewModel,
+                                    onPickMedia = {
+                                        photoPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    onPickVideo = {
+                                        videoPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                        )
+                                    },
+                                )
+                            },
+                        )
+                    }
+                    if (!state.isFullscreenPreview && wideLeftRailOnRight) {
+                        wideToolSidebar()
+                    }
+                }
+            } else {
+            // 2. Compact Phone Layout: 4-Edge Draggable Quick Tools Rail + Full Canvas Stage
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .onSizeChanged { sz ->
+                        compactStageWpx = sz.width.coerceAtLeast(1).toFloat()
+                        compactStageHpx = sz.height.coerceAtLeast(1).toFloat()
+                    }
+                    .padding(
+                        horizontal = if (state.isFullscreenPreview) 0.dp else 2.dp,
+                        vertical = if (state.isFullscreenPreview) 0.dp else 2.dp,
+                    ),
+            ) {
+                if (state.isFullscreenPreview) {
+                    canvasContent(Modifier.fillMaxSize())
+                } else {
+                    val quickRailComposable: @Composable () -> Unit = {
+                        DraggableQuickToolRail(
+                            dockEdge = quickToolDockEdge,
+                            stageWidthPx = compactStageWpx,
+                            stageHeightPx = compactStageHpx,
+                            activeTool = state.activeTool,
+                            drawingControllerActive = vdcStore.enabled,
+                            isFullscreen = state.isFullscreenPreview,
+                            onSelectTool = { tool ->
+                                when (tool) {
+                                    DrawingTool.MEDIA -> photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                    else -> viewModel.selectTool(tool)
+                                }
+                            },
+                            onOpenDrawingController = { vdcManager.showSelectorSheet = true },
+                            onToggleFullscreen = viewModel::toggleFullscreenPreview,
+                            onClearFrame = viewModel::clearActiveLayerOnCurrentFrame,
+                            onDragHoverEdgeChanged = { quickToolHoverEdge = it },
+                            onDockEdgeChange = { newEdge ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                quickToolDockEdge = newEdge
+                                saveQuickToolDockEdge(context, newEdge)
+                            },
+                        )
+                    }
+
+                    when (quickToolDockEdge) {
+                        QuickToolDockEdge.TOP -> {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                quickRailComposable()
+                                canvasContent(
+                                    Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
                                 )
                             }
                         }
-                    },
-                    onToggleFullscreen = viewModel::toggleFullscreenPreview,
-                    modifier = Modifier.weight(1f),
-                )
+                        QuickToolDockEdge.BOTTOM -> {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                canvasContent(
+                                    Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                )
+                                quickRailComposable()
+                            }
+                        }
+                        QuickToolDockEdge.LEFT -> {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                quickRailComposable()
+                                canvasContent(
+                                    Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+                            }
+                        }
+                        QuickToolDockEdge.RIGHT -> {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                canvasContent(
+                                    Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+                                quickRailComposable()
+                            }
+                        }
+                    }
+
+                    DockSnapPreviewOverlay(hoveredEdge = quickToolHoverEdge)
+                }
             }
 
             if (!state.isFullscreenPreview) {
@@ -431,21 +974,7 @@ fun EditorScreen(
                     onPickSfx = {
                         sfxPickerLauncher.launch(arrayOf("audio/*"))
                     },
-                    onToggleRecordVoice = {
-                        if (state.isRecordingVoice) {
-                            viewModel.stopVoiceRecording()
-                        } else {
-                            val granted = ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.RECORD_AUDIO,
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (granted) {
-                                viewModel.startVoiceRecording()
-                            } else {
-                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        }
-                    },
+                    onToggleRecordVoice = onToggleRecordVoiceAction,
                 )
 
                 // 4. Playback Transport Bar + Quick-Scrub Slider
@@ -454,6 +983,7 @@ fun EditorScreen(
                     currentFrameIndex = state.currentFrameIndex,
                     isPlaying = state.isPlaying,
                     isLooping = state.isLooping,
+                    playAllScenes = state.playAllScenes,
                     onScrubFrame = { idx ->
                         if (idx != state.currentFrameIndex) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -473,6 +1003,7 @@ fun EditorScreen(
                         viewModel.togglePlayback()
                     },
                     onToggleLoop = viewModel::toggleLooping,
+                    onTogglePlayAllScenes = viewModel::togglePlayAllScenes,
                 )
 
                 // 5. Multi-Layer Frame Timeline + Audio Waveform Strip + Hold/Copy/Paste/Tween Controls
@@ -512,6 +1043,23 @@ fun EditorScreen(
                     },
                     referenceVisible = state.showReferenceOverlay && project.referenceImagePath != null,
                     onTapAudioTrack = { viewModel.selectTool(DrawingTool.AUDIO) },
+                    onSwitchScene = viewModel::switchScene,
+                    onOpenSceneManager = { viewModel.setShowSceneManagerDialog(true) },
+                    onOpenKeyframeEditor = { viewModel.setShowKeyframeDialog(true) },
+                    onMoveFrame = viewModel::moveCurrentFrame,
+                    onBatchHold = viewModel::setHoldForLoopRange,
+                    onDeleteRange = viewModel::deleteFramesInLoopRange,
+                    selectedCells = state.selectedTimelineCells,
+                    onToggleCellSelected = { l, f ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.toggleTimelineCellSelection(l, f)
+                    },
+                    onClearSelectedCells = viewModel::clearTimelineCellSelection,
+                    onOpenMoveSelectedCells = { viewModel.setShowMoveCellsDialog(true) },
+                    onMoveSingleCell = { fl, ff, tl, tf ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.moveSingleTimelineCell(fl, ff, tl, tf)
+                    },
                 )
 
                 // 6. Hierarchical Slidable Bottom Tool Bar (with back-arrow sub-menus)
@@ -589,6 +1137,32 @@ fun EditorScreen(
                     miniPreviewVisible = state.showMiniPreview,
                     onOpenHistory = { viewModel.setShowHistoryDialog(true) },
                     onToggleRadialMenu = viewModel::toggleRadialMenu,
+                    onOpenParticles = { viewModel.setShowParticleDialog(true) },
+                    onOpenRig = { viewModel.setShowRigDialog(true) },
+                    onOpenBeats = { viewModel.setShowBeatSyncDialog(true) },
+                    onOpenPalettes = { viewModel.setShowPaletteSetsDialog(true) },
+                    onOpenStats = { viewModel.setShowStatsDialog(true) },
+                    onToggleHeatmap = viewModel::toggleMotionHeatmap,
+                    heatmapVisible = state.showMotionHeatmap,
+                    onOpenFinishing = { viewModel.setShowFinishingDialog(true) },
+                    onOpenActionBurst = { viewModel.setShowActionBurstDialog(true) },
+                    onOpenLoopChecker = { viewModel.setShowLoopCheckerDialog(true) },
+                    onOpenLayerCleanup = { viewModel.setShowLayerCleanupDialog(true) },
+                    onOpenStrokeCleanup = { viewModel.setShowStrokeCleanupDialog(true) },
+                    onOpenCelShade = { viewModel.setShowCelShadeDialog(true) },
+                    onOpenCycleGuide = { viewModel.setShowCycleGuideDialog(true) },
+                    onOpenSquash = { viewModel.setShowSquashDialog(true) },
+                    onOpenTransitions = { viewModel.setShowTransitionsDialog(true) },
+                    onOpenAiStudio = { viewModel.setShowAiStudioDialog(true) },
+                    onOpenScenes = { viewModel.setShowSceneManagerDialog(true) },
+                    onOpenTextFonts = { viewModel.setTextSubTab(TextSubTab.FONTS) },
+                    onOpenTextStyles = { viewModel.setTextSubTab(TextSubTab.STYLES) },
+                    onOpenTextEffects = { viewModel.setTextSubTab(TextSubTab.EFFECTS) },
+                    onOpenTextAnimation = { viewModel.setShowTextAnimDialog(true) },
+                    onOpenTextToAudio = { viewModel.setShowTextToAudioDialog(true) },
+                    onOpenAiTextFx = { viewModel.setShowAiTextFxDialog(true) },
+                    onRotateSelectedText = { viewModel.rotateSelectedTextBy(15f) },
+                    onDuplicateSelectedText = viewModel::duplicateSelectedText,
                 )
             } else {
                 PlaybackTransportBar(
@@ -617,6 +1191,7 @@ fun EditorScreen(
                     onToggleLoop = viewModel::toggleLooping,
                     modifier = Modifier.navigationBarsPadding(),
                 )
+            }
             }
         }
 
@@ -668,6 +1243,136 @@ fun EditorScreen(
             )
         }
 
+        if (state.isFullscreenPreview) {
+            FullscreenCanvasHudAndSheet(
+                showToolsSheet = showFullscreenToolsSheet,
+                isLandscapeRequested = fullscreenLandscapeRequested,
+                activeTool = state.activeTool,
+                activeLayerName = project.layers.getOrNull(state.activeLayerIndex)?.name ?: "Layer",
+                fps = project.fps,
+                canUndo = state.canUndo,
+                canRedo = state.canRedo,
+                onionEnabled = project.onionSkin.enabled,
+                gridEnabled = project.showGrid,
+                flipHorizontal = state.flipHorizontal,
+                drawingControllerActive = vdcStore.enabled,
+                onToggleToolsSheet = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    showFullscreenToolsSheet = !showFullscreenToolsSheet
+                },
+                onCloseToolsSheet = { showFullscreenToolsSheet = false },
+                onToggleOrientation = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    fullscreenLandscapeRequested = !fullscreenLandscapeRequested
+                },
+                onExitFullscreen = {
+                    fullscreenLandscapeRequested = false
+                    showFullscreenToolsSheet = false
+                    viewModel.toggleFullscreenPreview()
+                },
+                onSelectTool = { tool ->
+                    if (tool == DrawingTool.LAYERS) viewModel.setShowLayerFxMode(false)
+                    if (tool == DrawingTool.AUDIO) viewModel.setShowSfxMode(false)
+                    viewModel.selectTool(tool)
+                },
+                onUndo = viewModel::undo,
+                onRedo = viewModel::redo,
+                onToggleOnion = viewModel::toggleOnionSkinQuick,
+                onToggleGrid = viewModel::toggleGrid,
+                onToggleFlipH = viewModel::toggleFlipHorizontal,
+                onResetZoom = { canvasZoom = 1f; canvasPan = Offset.Zero },
+                onOpenDrawingController = { vdcManager.showSelectorSheet = true },
+                onClearFrame = viewModel::clearActiveLayerOnCurrentFrame,
+                subToolsContent = {
+                    InspectorBodyContent(
+                        state = state,
+                        project = project,
+                        viewModel = viewModel,
+                        onPickMedia = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        onPickVideo = {
+                            videoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            )
+                        },
+                        onPickAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                        onPickSfx = { sfxPickerLauncher.launch(arrayOf("audio/*")) },
+                        onToggleRecordVoice = onToggleRecordVoiceAction,
+                    )
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (project != null && vdcStore.enabled) {
+            val brushSnapshotProvider: () -> DrawingInputDispatcher.BrushSnapshot = {
+                DrawingInputDispatcher.BrushSnapshot(
+                    tool = state.activeTool,
+                    colorArgb = state.brushColorArgb,
+                    sizeNorm = state.brushSizeNorm,
+                    opacity = state.brushOpacity,
+                    style = state.brushStyle,
+                    shapeKind = state.shapeKind,
+                    shapeFilled = state.shapeFilled,
+                    gradientStyle = state.gradientStyle,
+                    gradientEndColorArgb = state.gradientEndColorArgb,
+                    guideConfig = project.guideConfig,
+                )
+            }
+            VirtualControllerOverlayHost(
+                manager = vdcManager,
+                store = vdcStore,
+                isPlaying = state.isPlaying,
+                brushSnapshot = brushSnapshotProvider,
+                onStrokeCommit = { stroke ->
+                    if (vdcStore.universal.hapticFeedback) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    viewModel.addStroke(stroke)
+                },
+                onFillTap = viewModel::handleFillTap,
+                onEyedropperTap = viewModel::pickColorFromCanvas,
+                onSelectTap = viewModel::selectStrokeAt,
+                onUndo = viewModel::undo,
+                onZoomPanDelta = { zFactor, panDelta ->
+                    val nextZoom = (canvasZoom * zFactor).coerceIn(0.85f, 4f)
+                    val maxPan = (nextZoom - 0.5f) * 600f
+                    canvasZoom = nextZoom
+                    canvasPan = Offset(
+                        (canvasPan.x + panDelta.x).coerceIn(-maxPan, maxPan),
+                        (canvasPan.y + panDelta.y).coerceIn(-maxPan, maxPan),
+                    )
+                },
+                onSmudgeStart = viewModel::sampleColorForSmudge,
+                onUniversalAction = { action ->
+                    if (vdcStore.universal.hapticFeedback) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    vdcManager.executeAction(
+                        action = action,
+                        onUndo = viewModel::undo,
+                        onRedo = viewModel::redo,
+                        onAdjustBrushSize = { delta ->
+                            viewModel.setBrushSize((state.brushSizeNorm + delta).coerceIn(0.004f, 0.065f))
+                        },
+                        onAdjustBrushOpacity = { delta ->
+                            viewModel.setBrushOpacity((state.brushOpacity + delta).coerceIn(0.1f, 1f))
+                        },
+                        onOpenColorPicker = { viewModel.setShowColorPicker(true) },
+                        onZoomDelta = { factor -> canvasZoom = (canvasZoom * factor).coerceIn(0.85f, 4f) },
+                        onResetZoomPan = { canvasZoom = 1f; canvasPan = Offset.Zero },
+                        onFlipH = viewModel::toggleFlipHorizontal,
+                        onSelectDrawTool = { viewModel.selectTool(DrawingTool.DRAW) },
+                        onSelectEraserTool = { viewModel.selectTool(DrawingTool.ERASER) },
+                    )
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
         if (state.showRadialMenu) {
             QuickRadialMenuOverlay(
                 activeTool = state.activeTool,
@@ -699,13 +1404,38 @@ fun EditorScreen(
             onAdd = viewModel::addTextElement,
         )
     }
+    if (state.showTextAnimDialog && project != null) {
+        TextAnimationDialog(
+            selectedTextPreview = viewModel.getSelectedTextElement()?.textContent,
+            onDismiss = { viewModel.setShowTextAnimDialog(false) },
+            onApply = viewModel::applyTextAnimation,
+        )
+    }
+    if (state.showTextToAudioDialog && project != null) {
+        TextToAudioDialog(
+            initialText = viewModel.getSelectedTextElement()?.textContent,
+            isBusy = state.isSynthesizingTts,
+            onDismiss = { viewModel.setShowTextToAudioDialog(false) },
+            onGenerate = viewModel::generateTextToAudio,
+        )
+    }
+    if (state.showAiTextFxDialog && project != null) {
+        AiTextFxDialog(
+            initialText = viewModel.getSelectedTextElement()?.textContent,
+            isBusy = state.isGeneratingAiTextFx,
+            onDismiss = { viewModel.setShowAiTextFxDialog(false) },
+            onGenerate = viewModel::generateAiTextFx,
+        )
+    }
     if (state.showColorPicker && project != null) {
         ColorPickerDialog(
             initialColorArgb = state.brushColorArgb,
             savedPalette = state.savedPalette,
             onDismiss = { viewModel.setShowColorPicker(false) },
             onColorSelected = { color ->
-                if (state.activeTool == DrawingTool.SELECT && state.selectedElementId != null) {
+                if (state.activeTool == DrawingTool.TEXT) {
+                    viewModel.setTextPrimaryColor(color)
+                } else if (state.activeTool == DrawingTool.SELECT && state.selectedElementId != null) {
                     viewModel.recolorSelectedStroke(color)
                 }
                 viewModel.setBrushColor(color)
@@ -833,6 +1563,256 @@ fun EditorScreen(
             onDismiss = { viewModel.setShowHistoryDialog(false) },
         )
     }
+    if (state.showParticleDialog && project != null) {
+        ParticleFxDialog(
+            frameCount = project.frameCount,
+            fps = project.fps,
+            onBake = viewModel::bakeParticleFxLayer,
+            onDismiss = { viewModel.setShowParticleDialog(false) },
+        )
+    }
+    if (state.showRigDialog && project != null) {
+        val activeLayer = project.layers.getOrNull(state.activeLayerIndex)
+        if (activeLayer != null) {
+            RigAndParallaxDialog(
+                layer = activeLayer,
+                frameCount = project.frameCount,
+                currentFrameIndex = state.currentFrameIndex,
+                onUpdateParallax = { d -> viewModel.updateLayerParallaxDepth(state.activeLayerIndex, d) },
+                onUpdateRigOverlay = { rig -> viewModel.updateLayerRig(state.activeLayerIndex, rig) },
+                onBakeSwing = viewModel::bakeRigSwing,
+                onDismiss = { viewModel.setShowRigDialog(false) },
+            )
+        }
+    }
+    if (state.showBeatSyncDialog && project != null) {
+        BeatSyncDialog(
+            frameCount = project.frameCount,
+            fps = project.fps,
+            onStampBeats = viewModel::stampBeatMarkers,
+            onDismiss = { viewModel.setShowBeatSyncDialog(false) },
+        )
+    }
+    if (state.showPaletteSetsDialog && project != null) {
+        PaletteSetsDialog(
+            project = project,
+            activeColorArgb = state.brushColorArgb,
+            savedPalette = state.savedPalette,
+            paletteSets = state.paletteSets,
+            onApplyPalette = viewModel::applyPaletteSet,
+            onSavePaletteSet = viewModel::savePaletteSet,
+            onDeletePaletteSet = viewModel::deletePaletteSet,
+            onGlobalRecolor = viewModel::applyGlobalRecolor,
+            onDismiss = { viewModel.setShowPaletteSetsDialog(false) },
+        )
+    }
+    if (state.showStatsDialog && project != null) {
+        ProjectStatsDialog(
+            project = project,
+            heatmapEnabled = state.showMotionHeatmap,
+            onToggleHeatmap = viewModel::toggleMotionHeatmap,
+            onJumpToFrame = viewModel::selectFrame,
+            onDismiss = { viewModel.setShowStatsDialog(false) },
+        )
+    }
+    if (state.showFinishingDialog && project != null) {
+        FinishingAndModelSheetDialog(
+            project = project,
+            currentFrameIndex = state.currentFrameIndex,
+            onUpdateOverlay = viewModel::updateScreenOverlay,
+            onUpdateModelSheet = viewModel::updateModelSheetPreset,
+            onUpdateSafeZone = viewModel::updateSafeZoneMode,
+            onUpdateLetterbox = viewModel::updateLetterboxPreset,
+            onDismiss = { viewModel.setShowFinishingDialog(false) },
+        )
+    }
+    if (state.showActionBurstDialog && project != null) {
+        ActionBurstDialog(
+            currentFrameIndex = state.currentFrameIndex,
+            onBakeBurst = viewModel::bakeActionBurstLayer,
+            onDismiss = { viewModel.setShowActionBurstDialog(false) },
+        )
+    }
+    if (state.showLoopCheckerDialog && project != null) {
+        LoopCheckerDialog(
+            project = project,
+            onBridgeLoop = viewModel::bridgeLoopFrames,
+            onDismiss = { viewModel.setShowLoopCheckerDialog(false) },
+        )
+    }
+    if (state.showLayerCleanupDialog && project != null) {
+        val activeLayerName = project.layers.getOrNull(state.activeLayerIndex)?.name ?: "Layer"
+        val canMergeDown = state.activeLayerIndex > 0 && project.layers.size > 1
+        val visibleLayerCount = project.layers.count { it.isVisible }
+        LayerCleanupDialog(
+            activeLayerName = activeLayerName,
+            canMergeDown = canMergeDown,
+            visibleLayerCount = visibleLayerCount,
+            currentFrameIndex = state.currentFrameIndex,
+            onMergeDown = viewModel::mergeActiveLayerDown,
+            onFlattenVisible = viewModel::flattenVisibleLayers,
+            onSpreadFrameToAll = viewModel::spreadCurrentFrameToAll,
+            onTrimBlankTail = viewModel::trimBlankTailFrames,
+            onExportContactSheet = viewModel::exportContactSheetPng,
+            onBatchExport = viewModel::runQuickBatchExport,
+            onDismiss = { viewModel.setShowLayerCleanupDialog(false) },
+        )
+    }
+    if (state.showSquashDialog && project != null) {
+        val activeLayerName = project.layers.getOrNull(state.activeLayerIndex)?.name ?: "Layer"
+        SquashStretchDialog(
+            frameCount = project.frameCount,
+            currentFrameIndex = state.currentFrameIndex,
+            activeLayerName = activeLayerName,
+            onApply = viewModel::applySquashStretch,
+            onResetRange = viewModel::resetLayerTransformsInRange,
+            onDismiss = { viewModel.setShowSquashDialog(false) },
+        )
+    }
+    if (state.showCycleGuideDialog && project != null) {
+        CycleGuideDialog(
+            frameCount = project.frameCount,
+            onBakeGuide = viewModel::bakeCycleGuideLayer,
+            onDismiss = { viewModel.setShowCycleGuideDialog(false) },
+        )
+    }
+    if (state.showCelShadeDialog && project != null) {
+        val activeLayerName = project.layers.getOrNull(state.activeLayerIndex)?.name ?: "Layer"
+        CelShadeDialog(
+            activeLayerName = activeLayerName,
+            onBakeCelPass = viewModel::bakeCelShadeLayer,
+            onDismiss = { viewModel.setShowCelShadeDialog(false) },
+        )
+    }
+    if (state.showStrokeCleanupDialog && project != null) {
+        val activeLayerName = project.layers.getOrNull(state.activeLayerIndex)?.name ?: "Layer"
+        StrokeCleanupDialog(
+            activeLayerName = activeLayerName,
+            currentFrameIndex = state.currentFrameIndex,
+            onApply = viewModel::applyStrokeCleanup,
+            onDismiss = { viewModel.setShowStrokeCleanupDialog(false) },
+        )
+    }
+    if (state.showTransitionsDialog && project != null) {
+        TransitionsDialog(
+            frameCount = project.frameCount,
+            currentFrameIndex = state.currentFrameIndex,
+            onApply = viewModel::applyTransitionOrShake,
+            onDismiss = { viewModel.setShowTransitionsDialog(false) },
+        )
+    }
+    if (state.showAiStudioDialog && project != null) {
+        AiStudioChatDialog(
+            projectTitle = project.title,
+            frameCount = project.frameCount,
+            currentFrameIndex = state.currentFrameIndex,
+            layerCount = project.layers.size,
+            fps = project.fps,
+            messages = state.aiChatMessages,
+            isThinking = state.aiIsThinking,
+            thinkingLabel = state.aiThinkingLabel,
+            onSendMessage = viewModel::sendAiChatMessage,
+            onGenerateAnimatic = viewModel::generateAiAnimatic,
+            onSetImageAsBgLayer = viewModel::setAiImageAsBgLayer,
+            onExportVideoNow = viewModel::exportVideoFromAiChat,
+            onPreviewLoopNow = viewModel::previewLoopFromAiChat,
+            onClearChat = viewModel::clearAiChat,
+            onDismiss = { viewModel.setShowAiStudioDialog(false) },
+        )
+    }
+    if (state.showSceneManagerDialog && project != null) {
+        SceneManagerDialog(
+            project = project,
+            onSelectScene = viewModel::switchScene,
+            onAddScene = viewModel::addScene,
+            onDuplicateScene = viewModel::duplicateScene,
+            onRenameScene = viewModel::renameScene,
+            onUpdateSceneBg = viewModel::updateSceneBackground,
+            onMoveScene = viewModel::moveScene,
+            onDeleteScene = viewModel::deleteScene,
+            onUpdateSceneTransition = viewModel::updateSceneTransition,
+            onUpdateSceneAudioMix = viewModel::updateSceneAudioMix,
+            onDismiss = { viewModel.setShowSceneManagerDialog(false) },
+        )
+    }
+    if (state.showKeyframeDialog && project != null) {
+        val activeLayer = project.layers.getOrNull(state.activeLayerIndex)
+        val safeF = state.currentFrameIndex.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
+        val curFrame = activeLayer?.frames?.getOrNull(safeF)
+        val curCam = project.cameraKeyframes.firstOrNull { it.frameIndex == safeF }
+        KeyframeEditorDialog(
+            sceneName = project.activeSceneName,
+            frameIndex = safeF,
+            layerName = activeLayer?.name ?: "Layer 1",
+            currentTag = curFrame?.tag ?: FrameTag.NONE,
+            currentLabel = curFrame?.label ?: "",
+            currentEasing = curFrame?.keyframeEasing ?: com.example.data.model.KeyframeEasing.SMOOTH,
+            currentTransform = curFrame?.transform ?: LayerTransform(),
+            currentCamera = curCam,
+            onSaveKeyframe = viewModel::saveKeyframeOnCurrentFrame,
+            onAutoInterpolate = viewModel::bakeKeyframeInterpolation,
+            onRemoveKeyframe = viewModel::removeKeyframeOnCurrentFrame,
+            onDismiss = { viewModel.setShowKeyframeDialog(false) },
+        )
+    }
+    if (state.showMoveCellsDialog && project != null && state.selectedTimelineCells.isNotEmpty()) {
+        MoveSelectedCellsDialog(
+            project = project,
+            selectedCells = state.selectedTimelineCells,
+            initialTargetLayer = state.activeLayerIndex,
+            onConfirm = viewModel::moveOrCopySelectedTimelineCells,
+            onClearCells = viewModel::deleteSelectedTimelineCells,
+            onDismiss = { viewModel.setShowMoveCellsDialog(false) },
+        )
+    }
+
+    if (vdcManager.showSelectorSheet) {
+        VirtualControllerSelectorSheet(
+            manager = vdcManager,
+            store = vdcStore,
+            onDismiss = { vdcManager.showSelectorSheet = false },
+        )
+    }
+
+    when (vdcManager.activeSettingsSheetType) {
+        ControllerType.JOYSTICK -> JoystickSettingsSheet(
+            config = vdcStore.joystick,
+            onChange = vdcManager::updateJoystick,
+            onReset = { vdcManager.resetController(ControllerType.JOYSTICK) },
+            onDismiss = { vdcManager.activeSettingsSheetType = null },
+        )
+        ControllerType.MOUSE -> MouseSettingsSheet(
+            config = vdcStore.mouse,
+            onChange = vdcManager::updateMouse,
+            onReset = { vdcManager.resetController(ControllerType.MOUSE) },
+            onDismiss = { vdcManager.activeSettingsSheetType = null },
+        )
+        ControllerType.TOUCHPAD -> TouchpadSettingsSheet(
+            config = vdcStore.touchpad,
+            onChange = vdcManager::updateTouchpad,
+            onReset = { vdcManager.resetController(ControllerType.TOUCHPAD) },
+            onDismiss = { vdcManager.activeSettingsSheetType = null },
+        )
+        ControllerType.DIRECTIONAL -> DirectionalSettingsSheet(
+            config = vdcStore.directional,
+            onChange = vdcManager::updateDirectional,
+            onReset = { vdcManager.resetController(ControllerType.DIRECTIONAL) },
+            onDismiss = { vdcManager.activeSettingsSheetType = null },
+        )
+        ControllerType.PRECISION -> PrecisionSettingsSheet(
+            config = vdcStore.precision,
+            onChange = vdcManager::updatePrecision,
+            onReset = { vdcManager.resetController(ControllerType.PRECISION) },
+            onDismiss = { vdcManager.activeSettingsSheetType = null },
+        )
+        ControllerType.HYBRID -> HybridSettingsSheet(
+            config = vdcStore.hybrid,
+            onChange = vdcManager::updateHybrid,
+            onReset = { vdcManager.resetController(ControllerType.HYBRID) },
+            onDismiss = { vdcManager.activeSettingsSheetType = null },
+        )
+        null -> Unit
+    }
 }
 
 @Composable
@@ -851,7 +1831,15 @@ private fun EditorTopBar(
     onToggleOnion: () -> Unit,
     onToggleGrid: () -> Unit,
     onExportClick: () -> Unit,
+    sceneTitle: String? = null,
+    onToggleWideSidebar: (() -> Unit)? = null,
+    wideSidebarOpen: Boolean = true,
+    drawingControllerActive: Boolean = false,
+    onOpenDrawingController: () -> Unit = {},
 ) {
+    val isWide = sceneTitle != null
+    var moreExpanded by remember { mutableStateOf(false) }
+
     Surface(
         color = StudioSurface,
         border = BorderStroke(0.5.dp, StudioOutlineSubtle),
@@ -883,24 +1871,37 @@ private fun EditorTopBar(
                     modifier = Modifier.size(21.dp),
                 )
             }
-            IconButton(onClick = onOpenHistory, modifier = Modifier.testTag("editor_history_button")) {
-                Icon(
-                    Icons.Rounded.History,
-                    contentDescription = "Action History",
-                    tint = if (canUndo || canRedo) TextSecondary else TextTertiary,
-                    modifier = Modifier.size(19.dp),
+            if (isWide) {
+                IconButton(onClick = onOpenHistory, modifier = Modifier.testTag("editor_history_button")) {
+                    Icon(
+                        Icons.Rounded.History,
+                        contentDescription = "Action History",
+                        tint = if (canUndo || canRedo) TextSecondary else TextTertiary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = sceneTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
             Spacer(Modifier.weight(1f))
 
-            IconButton(onClick = onToggleFlipH, modifier = Modifier.testTag("editor_flip_h_toggle")) {
-                Icon(
-                    Icons.Rounded.Flip,
-                    contentDescription = "Flip Canvas Horizontally",
-                    tint = if (flipHorizontal) BrandPink else TextSecondary,
-                    modifier = Modifier.size(19.dp),
-                )
+            if (onToggleWideSidebar != null) {
+                IconButton(onClick = onToggleWideSidebar, modifier = Modifier.testTag("editor_toggle_inspector_sidebar")) {
+                    Icon(
+                        if (wideSidebarOpen) Icons.Rounded.ChevronRight else Icons.Rounded.ChevronLeft,
+                        contentDescription = if (wideSidebarOpen) "Collapse Inspector" else "Expand Inspector",
+                        tint = if (wideSidebarOpen) BrandPinkSoft else TextSecondary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
 
             IconButton(onClick = onToggleOnion, modifier = Modifier.testTag("editor_onion_quick_toggle")) {
@@ -921,71 +1922,85 @@ private fun EditorTopBar(
                 }
             }
 
-            IconButton(onClick = onToggleGrid, modifier = Modifier.testTag("editor_grid_toggle")) {
-                Icon(Icons.Rounded.GridOn, contentDescription = "Toggle Grid", tint = if (gridEnabled) BrandPinkSoft else TextSecondary, modifier = Modifier.size(19.dp))
+            if (isWide) {
+                IconButton(onClick = onToggleFlipH, modifier = Modifier.testTag("editor_flip_h_toggle")) {
+                    Icon(
+                        Icons.Rounded.Flip,
+                        contentDescription = "Flip Canvas Horizontally",
+                        tint = if (flipHorizontal) BrandPink else TextSecondary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                IconButton(onClick = onToggleGrid, modifier = Modifier.testTag("editor_grid_toggle")) {
+                    Icon(Icons.Rounded.GridOn, contentDescription = "Toggle Grid", tint = if (gridEnabled) BrandPinkSoft else TextSecondary, modifier = Modifier.size(19.dp))
+                }
+                IconButton(onClick = onResetZoom) {
+                    Icon(Icons.Rounded.FitScreen, contentDescription = "Fit Canvas", tint = TextSecondary, modifier = Modifier.size(20.dp))
+                }
+                IconButton(
+                    onClick = onOpenDrawingController,
+                    modifier = Modifier.testTag("editor_drawing_controller_button"),
+                ) {
+                    Icon(
+                        Icons.Rounded.Gamepad,
+                        contentDescription = "Drawing Controller",
+                        tint = if (drawingControllerActive) BrandPink else TextSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            } else {
+                Box {
+                    IconButton(onClick = { moreExpanded = true }, modifier = Modifier.testTag("editor_top_more_button")) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "More Tools", tint = TextSecondary)
+                    }
+                    DropdownMenu(
+                        expanded = moreExpanded,
+                        onDismissRequest = { moreExpanded = false },
+                        containerColor = StudioSurfaceHigh,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (gridEnabled) "Hide Grid" else "Show Grid", color = if (gridEnabled) BrandPink else TextPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.GridOn, contentDescription = null, tint = if (gridEnabled) BrandPink else TextSecondary) },
+                            onClick = { onToggleGrid(); moreExpanded = false },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (flipHorizontal) "Unflip Canvas" else "Flip Horizontally", color = if (flipHorizontal) BrandPink else TextPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.Flip, contentDescription = null, tint = if (flipHorizontal) BrandPink else TextSecondary) },
+                            onClick = { onToggleFlipH(); moreExpanded = false },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Fit Canvas", color = TextPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.FitScreen, contentDescription = null, tint = TextSecondary) },
+                            onClick = { onResetZoom(); moreExpanded = false },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Action History", color = TextPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.History, contentDescription = null, tint = TextSecondary) },
+                            onClick = { onOpenHistory(); moreExpanded = false },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (drawingControllerActive) "Drawing Controller (On)" else "Drawing Controller", color = if (drawingControllerActive) BrandPink else TextPrimary) },
+                            leadingIcon = { Icon(Icons.Rounded.Gamepad, contentDescription = null, tint = if (drawingControllerActive) BrandPink else TextSecondary) },
+                            onClick = { onOpenDrawingController(); moreExpanded = false },
+                        )
+                    }
+                }
             }
-            IconButton(onClick = onResetZoom) {
-                Icon(Icons.Rounded.FitScreen, contentDescription = "Fit Canvas", tint = TextSecondary, modifier = Modifier.size(20.dp))
-            }
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(2.dp))
             Button(
                 onClick = onExportClick,
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                 modifier = Modifier
                     .height(36.dp)
-                    .padding(end = 6.dp)
+                    .padding(end = 4.dp)
                     .testTag("editor_export_button"),
             ) {
                 Icon(Icons.Rounded.Upload, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(5.dp))
-                Text("Export", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                Spacer(Modifier.width(4.dp))
+                Text("Export", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
             }
-        }
-    }
-}
-
-@Composable
-private fun VerticalToolRail(
-    activeTool: DrawingTool,
-    activeShape: ShapeKind,
-    onSelectTool: (DrawingTool) -> Unit,
-    onQuickShape: (ShapeKind) -> Unit,
-    onClearFrame: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = StudioSurface,
-        border = BorderStroke(1.dp, StudioOutlineSubtle),
-        modifier = Modifier.width(48.dp),
-    ) {
-        Column(
-            modifier = Modifier.padding(vertical = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            RailIconButton(Icons.Rounded.Edit, "Draw", activeTool == DrawingTool.DRAW, { onSelectTool(DrawingTool.DRAW) }, "rail_draw")
-            RailIconButton(Icons.Rounded.NearMe, "Select", activeTool == DrawingTool.SELECT, { onSelectTool(DrawingTool.SELECT) }, "rail_select")
-            RailIconButton(Icons.Outlined.Circle, "Circle", activeTool == DrawingTool.SHAPES && activeShape == ShapeKind.OVAL, { onQuickShape(ShapeKind.OVAL) }, "rail_circle")
-            RailIconButton(Icons.Outlined.Square, "Square", activeTool == DrawingTool.SHAPES && activeShape == ShapeKind.RECT, { onQuickShape(ShapeKind.RECT) }, "rail_rect")
-            RailIconButton(Icons.Rounded.Colorize, "Eyedropper", activeTool == DrawingTool.EYEDROPPER, { onSelectTool(DrawingTool.EYEDROPPER) }, "rail_eyedropper")
-            RailIconButton(Icons.Outlined.Delete, "Clear Frame", false, onClearFrame, "rail_clear_frame")
-        }
-    }
-}
-
-@Composable
-private fun RailIconButton(icon: ImageVector, contentDesc: String, active: Boolean, onClick: () -> Unit, testTag: String) {
-    IconButton(onClick = onClick, modifier = Modifier.testTag(testTag)) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (active) BrandPink else Color.Transparent),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = contentDesc, tint = if (active) Color.White else TextSecondary, modifier = Modifier.size(19.dp))
         }
     }
 }
@@ -1033,6 +2048,7 @@ private fun InspectorPanel(
                         DrawingTool.FILL -> "Paint Bucket"
                         DrawingTool.EYEDROPPER -> "Eyedropper"
                         DrawingTool.SELECT -> "Select & Transform"
+                        DrawingTool.TEXT -> "Text Studio"
                         DrawingTool.ONION -> "Onion Skin"
                         DrawingTool.LAYERS -> if (state.showLayerFxMode) "Layer FX & Grading" else "Layers (${project.layers.size})"
                         DrawingTool.CAMERA -> "CineCam Camera"
@@ -1066,63 +2082,125 @@ private fun InspectorPanel(
                         .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    when (state.activeTool) {
-                        DrawingTool.DRAW, DrawingTool.ERASER -> BrushInspectorContent(state, project, viewModel)
-                        DrawingTool.SHAPES -> ShapesInspectorContent(state, viewModel)
-                        DrawingTool.FILL -> FillInspectorContent(state, viewModel)
-                        DrawingTool.EYEDROPPER -> EyedropperInspectorContent(state)
-                        DrawingTool.SELECT -> TransformInspectorContent(state, project, viewModel)
-                        DrawingTool.ONION -> OnionSkinProInspectorContent(project.onionSkin, viewModel::updateOnionSkin)
-                        DrawingTool.LAYERS -> if (state.showLayerFxMode) {
-                            val activeLayer = project.layers.getOrNull(state.activeLayerIndex)
-                            if (activeLayer != null) {
-                                LayerEffectsInspectorContent(
-                                    layerName = activeLayer.name,
-                                    effects = activeLayer.effects,
-                                    onUpdateEffects = { transform ->
-                                        viewModel.updateLayerEffects(state.activeLayerIndex, transform)
-                                    },
-                                    onReset = { viewModel.resetLayerEffects(state.activeLayerIndex) },
-                                    clipToLayerBelow = activeLayer.clipToLayerBelow,
-                                    canClipBelow = state.activeLayerIndex > 0,
-                                    onToggleClipMask = { viewModel.toggleLayerClipMask(state.activeLayerIndex) },
-                                )
-                            }
-                        } else {
-                            LayersInspectorContent(project, state.activeLayerIndex, viewModel, onPickMedia, onPickVideo)
-                        }
-                        DrawingTool.CAMERA -> CameraInspectorContent(project, state.currentFrameIndex, state.applyCameraPreview, viewModel)
-                        DrawingTool.GUIDES -> GuidesInspectorContent(
-                            guide = project.guideConfig,
-                            onUpdateGuide = viewModel::updateGuideConfig,
-                            onResetGuide = viewModel::resetGuideConfig,
-                        )
-                        DrawingTool.AUDIO -> if (state.showSfxMode) {
-                            SfxInspectorContent(
-                                currentFrameIndex = state.currentFrameIndex,
-                                sfxClips = project.sfxClips,
-                                audioScrubEnabled = state.audioScrubEnabled,
-                                onAddSfx = onPickSfx,
-                                onToggleScrub = viewModel::setAudioScrubEnabled,
-                                onToggleMute = viewModel::toggleSfxMute,
-                                onJumpToFrame = viewModel::selectFrame,
-                                onRemoveSfx = viewModel::removeSfxClip,
-                            )
-                        } else {
-                            AudioInspectorContent(
-                                audio = project.audioTrack,
-                                isRecording = state.isRecordingVoice,
-                                recordingElapsedMs = state.recordingElapsedMs,
-                                viewModel = viewModel,
-                                onPickAudio = onPickAudio,
-                                onToggleRecord = onToggleRecordVoice,
-                            )
-                        }
-                        else -> BrushInspectorContent(state, project, viewModel)
-                    }
+                    InspectorBodyContent(
+                        state = state,
+                        project = project,
+                        viewModel = viewModel,
+                        onPickMedia = onPickMedia,
+                        onPickVideo = onPickVideo,
+                        onPickAudio = onPickAudio,
+                        onPickSfx = onPickSfx,
+                        onToggleRecordVoice = onToggleRecordVoice,
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun InspectorBodyContent(
+    state: EditorUiState,
+    project: ProjectData,
+    viewModel: EditorViewModel,
+    onPickMedia: () -> Unit,
+    onPickVideo: () -> Unit,
+    onPickAudio: () -> Unit,
+    onPickSfx: () -> Unit,
+    onToggleRecordVoice: () -> Unit,
+) {
+    when (state.activeTool) {
+        DrawingTool.DRAW, DrawingTool.ERASER -> BrushInspectorContent(state, project, viewModel)
+        DrawingTool.SHAPES -> ShapesInspectorContent(state, viewModel)
+        DrawingTool.FILL -> FillInspectorContent(state, viewModel)
+        DrawingTool.EYEDROPPER -> EyedropperInspectorContent(state)
+        DrawingTool.SELECT -> TransformInspectorContent(state, project, viewModel)
+        DrawingTool.TEXT -> {
+            val activeTxt = project.layers.getOrNull(state.activeLayerIndex)
+                ?.frames?.getOrNull(state.currentFrameIndex)
+                ?.elements
+                ?.let { els ->
+                    state.selectedElementId?.let { id -> els.firstOrNull { it.id == id && it.textContent != null } }
+                        ?: els.lastOrNull { it.textContent != null }
+                }
+            TextInspectorContent(
+                selectedText = activeTxt?.textContent,
+                activeSubTab = state.activeTextSubTab,
+                font = activeTxt?.textFont ?: state.textFont,
+                style = activeTxt?.textStyle ?: state.textStyle,
+                effect = activeTxt?.textEffect ?: state.textEffect,
+                colorArgb = activeTxt?.colorArgb ?: state.brushColorArgb,
+                effectColorArgb = activeTxt?.textEffectColorArgb ?: state.textEffectColorArgb,
+                sizeNorm = activeTxt?.textSizeNorm ?: state.textSizeNorm,
+                opacity = activeTxt?.opacity ?: state.brushOpacity,
+                letterSpacing = activeTxt?.textLetterSpacing ?: state.textLetterSpacing,
+                rotationDeg = activeTxt?.textRotationDeg ?: state.textRotationDeg,
+                onSelectSubTab = viewModel::setTextSubTab,
+                onSelectFont = viewModel::setTextFont,
+                onSelectStyle = viewModel::setTextStyle,
+                onSelectEffect = viewModel::setTextEffect,
+                onSelectColor = viewModel::setTextPrimaryColor,
+                onSelectEffectColor = viewModel::setTextEffectColor,
+                onSizeChange = viewModel::setTextSizeNorm,
+                onOpacityChange = viewModel::setTextOpacity,
+                onSpacingChange = viewModel::setTextLetterSpacing,
+                onRotationChange = viewModel::setTextRotationDeg,
+                onOpenAddText = { viewModel.setShowTextDialog(true) },
+                onOpenColorPicker = { viewModel.setShowColorPicker(true) },
+                onOpenAnimation = { viewModel.setShowTextAnimDialog(true) },
+                onOpenTextToAudio = { viewModel.setShowTextToAudioDialog(true) },
+                onOpenAiTextFx = { viewModel.setShowAiTextFxDialog(true) },
+            )
+        }
+        DrawingTool.ONION -> OnionSkinProInspectorContent(project.onionSkin, viewModel::updateOnionSkin)
+        DrawingTool.LAYERS -> if (state.showLayerFxMode) {
+            val activeLayer = project.layers.getOrNull(state.activeLayerIndex)
+            if (activeLayer != null) {
+                LayerEffectsInspectorContent(
+                    layerName = activeLayer.name,
+                    effects = activeLayer.effects,
+                    onUpdateEffects = { transform ->
+                        viewModel.updateLayerEffects(state.activeLayerIndex, transform)
+                    },
+                    onReset = { viewModel.resetLayerEffects(state.activeLayerIndex) },
+                    clipToLayerBelow = activeLayer.clipToLayerBelow,
+                    canClipBelow = state.activeLayerIndex > 0,
+                    onToggleClipMask = { viewModel.toggleLayerClipMask(state.activeLayerIndex) },
+                    parallaxDepth = activeLayer.parallaxDepth,
+                    onUpdateParallax = { d -> viewModel.updateLayerParallaxDepth(state.activeLayerIndex, d) },
+                )
+            }
+        } else {
+            LayersInspectorContent(project, state.activeLayerIndex, viewModel, onPickMedia, onPickVideo)
+        }
+        DrawingTool.CAMERA -> CameraInspectorContent(project, state.currentFrameIndex, state.applyCameraPreview, viewModel)
+        DrawingTool.GUIDES -> GuidesInspectorContent(
+            guide = project.guideConfig,
+            onUpdateGuide = viewModel::updateGuideConfig,
+            onResetGuide = viewModel::resetGuideConfig,
+        )
+        DrawingTool.AUDIO -> if (state.showSfxMode) {
+            SfxInspectorContent(
+                currentFrameIndex = state.currentFrameIndex,
+                sfxClips = project.sfxClips,
+                audioScrubEnabled = state.audioScrubEnabled,
+                onAddSfx = onPickSfx,
+                onToggleScrub = viewModel::setAudioScrubEnabled,
+                onToggleMute = viewModel::toggleSfxMute,
+                onJumpToFrame = viewModel::selectFrame,
+                onRemoveSfx = viewModel::removeSfxClip,
+            )
+        } else {
+            AudioInspectorContent(
+                audio = project.audioTrack,
+                isRecording = state.isRecordingVoice,
+                recordingElapsedMs = state.recordingElapsedMs,
+                viewModel = viewModel,
+                onPickAudio = onPickAudio,
+                onToggleRecord = onToggleRecordVoice,
+            )
+        }
+        else -> BrushInspectorContent(state, project, viewModel)
     }
 }
 
@@ -1158,44 +2236,41 @@ private fun BrushInspectorContent(state: EditorUiState, project: ProjectData, vi
         }
     }
 
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Column(Modifier.weight(1f)) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Size", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                 Text("${(state.brushSizeNorm * 1000).roundToInt()}px", style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily, color = TextPrimary)
             }
-            Slider(
+            StudioSlimSlider(
                 value = state.brushSizeNorm,
-                onValueChange = viewModel::setBrushSize,
                 valueRange = 0.005f..0.065f,
-                modifier = Modifier.height(22.dp),
-                colors = SliderDefaults.colors(thumbColor = BrandPink, activeTrackColor = BrandPink, inactiveTrackColor = StudioSurfaceHighest),
+                accentColor = BrandPink,
+                onValueChange = viewModel::setBrushSize,
             )
         }
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Opacity", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                 Text("${(state.brushOpacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily, color = TextPrimary)
             }
-            Slider(
+            StudioSlimSlider(
                 value = state.brushOpacity,
-                onValueChange = viewModel::setBrushOpacity,
                 valueRange = 0.1f..1f,
-                modifier = Modifier.height(22.dp),
-                colors = SliderDefaults.colors(thumbColor = BrandPink, activeTrackColor = BrandPink, inactiveTrackColor = StudioSurfaceHighest),
+                accentColor = BrandPink,
+                onValueChange = viewModel::setBrushOpacity,
             )
         }
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Smooth", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                 Text("${(state.brushStabilizer * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily, color = OnionPrevBlue)
             }
-            Slider(
+            StudioSlimSlider(
                 value = state.brushStabilizer,
-                onValueChange = viewModel::setBrushStabilizer,
                 valueRange = 0f..0.85f,
-                modifier = Modifier.height(22.dp),
-                colors = SliderDefaults.colors(thumbColor = OnionPrevBlue, activeTrackColor = OnionPrevBlue, inactiveTrackColor = StudioSurfaceHighest),
+                accentColor = OnionPrevBlue,
+                onValueChange = viewModel::setBrushStabilizer,
             )
         }
     }
@@ -1383,6 +2458,44 @@ private fun TransformInspectorContent(state: EditorUiState, project: ProjectData
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete Stroke", tint = StudioError)
                 }
             }
+            // Wave 11: Post-draw restyle sliders for selected stroke/shape
+            val selectedEl = project.layers.getOrNull(state.activeLayerIndex)
+                ?.frames?.getOrNull(state.currentFrameIndex)
+                ?.elements?.firstOrNull { it.id == state.selectedElementId || it.id in state.selectedElementIds }
+            if (selectedEl != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Width", style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.width(46.dp))
+                        Slider(
+                            value = selectedEl.strokeWidthNorm,
+                            onValueChange = viewModel::setSelectedStrokeWidth,
+                            valueRange = 0.004f..0.08f,
+                            modifier = Modifier.weight(1f).height(20.dp),
+                            colors = SliderDefaults.colors(thumbColor = OnionPrevBlue, activeTrackColor = OnionPrevBlue),
+                        )
+                        if (selectedEl.shapeKind != null) {
+                            Spacer(Modifier.width(6.dp))
+                            CompactPill(
+                                label = if (selectedEl.shapeFilled) "Filled" else "Outline",
+                                active = selectedEl.shapeFilled,
+                                accent = BrandPink,
+                                onClick = viewModel::toggleSelectedShapeFilled,
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Alpha", style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.width(46.dp))
+                        Slider(
+                            value = selectedEl.opacity,
+                            onValueChange = viewModel::setSelectedStrokeOpacity,
+                            valueRange = 0.1f..1f,
+                            modifier = Modifier.weight(1f).height(20.dp),
+                            colors = SliderDefaults.colors(thumbColor = BrandPink, activeTrackColor = BrandPink),
+                        )
+                        Text("${(selectedEl.opacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily, color = TextPrimary, modifier = Modifier.width(36.dp))
+                    }
+                }
+            }
         }
     } else {
         val activeLayer = project.layers.getOrNull(state.activeLayerIndex)
@@ -1561,17 +2674,41 @@ private fun LayersInspectorContent(
                     }
                     Column(Modifier.weight(1f)) {
                         Text(layer.name, style = MaterialTheme.typography.labelMedium, color = if (selected) Color.White else TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (layer.blendMode != LayerBlendMode.NORMAL || layer.opacity < 0.99f || layer.alphaLock) {
+                        val parentName = project.layers.firstOrNull { it.id == layer.parentLayerId }?.name
+                        if (layer.blendMode != LayerBlendMode.NORMAL || layer.opacity < 0.99f || layer.alphaLock || parentName != null) {
                             Text(
                                 buildString {
-                                    append(layer.blendMode.label)
-                                    append(" · ${(layer.opacity * 100).roundToInt()}%")
+                                    if (parentName != null) append("↳ $parentName")
+                                    if (layer.blendMode != LayerBlendMode.NORMAL || layer.opacity < 0.99f) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append(layer.blendMode.label)
+                                        append(" · ${(layer.opacity * 100).roundToInt()}%")
+                                    }
                                     if (layer.alphaLock) append(" · α-Lock")
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = MonoFontFamily,
                                 color = OnionPrevBlue,
                                 fontSize = 9.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (project.layers.size > 1) {
+                        IconButton(
+                            onClick = {
+                                val candidates = listOf<String?>(null) + project.layers.filter { it.id != layer.id }.map { it.id }
+                                val curIdx = candidates.indexOf(layer.parentLayerId).coerceAtLeast(0)
+                                val nextParent = candidates[(curIdx + 1) % candidates.size]
+                                viewModel.setLayerParent(layerIdx, nextParent)
+                            },
+                        ) {
+                            Icon(
+                                Icons.Rounded.Link,
+                                contentDescription = "Link Parent Layer",
+                                tint = if (!layer.parentLayerId.isNullOrBlank()) OnionPrevBlue else TextTertiary,
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
@@ -1845,6 +2982,73 @@ private fun CompactPill(
 }
 
 @Composable
+private fun StudioSlimSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    accentColor: Color,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestRange by rememberUpdatedState(valueRange)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(28.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val t = (offset.x / w).coerceIn(0f, 1f)
+                    latestOnChange(latestRange.start + t * (latestRange.endInclusive - latestRange.start))
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val t = (change.position.x / w).coerceIn(0f, 1f)
+                    latestOnChange(latestRange.start + t * (latestRange.endInclusive - latestRange.start))
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val trackH = 4.dp.toPx()
+            val cy = size.height / 2f
+            val pad = 7.dp.toPx()
+            val usableW = (size.width - pad * 2f).coerceAtLeast(1f)
+            val thumbX = pad + fraction * usableW
+
+            drawRoundRect(
+                color = StudioSurfaceHigh,
+                topLeft = Offset(pad, cy - trackH / 2f),
+                size = Size(usableW, trackH),
+                cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+            )
+            drawRoundRect(
+                color = accentColor,
+                topLeft = Offset(pad, cy - trackH / 2f),
+                size = Size((thumbX - pad).coerceAtLeast(0f), trackH),
+                cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+            )
+            drawCircle(
+                color = Color(0xFF0D0D12),
+                radius = 7.5.dp.toPx(),
+                center = Offset(thumbX, cy),
+            )
+            drawCircle(
+                color = accentColor,
+                radius = 6.dp.toPx(),
+                center = Offset(thumbX, cy),
+            )
+        }
+    }
+}
+
+@Composable
 private fun PaletteSwatchRow(
     palette: List<Long>,
     selectedColorArgb: Long,
@@ -1897,11 +3101,13 @@ private fun PlaybackTransportBar(
     currentFrameIndex: Int,
     isPlaying: Boolean,
     isLooping: Boolean,
+    playAllScenes: Boolean = true,
     onScrubFrame: (Int) -> Unit = {},
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onTogglePlay: () -> Unit,
     onToggleLoop: () -> Unit,
+    onTogglePlayAllScenes: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val expandedPos = project.startExpandedIndexOf(currentFrameIndex)
@@ -1935,8 +3141,28 @@ private fun PlaybackTransportBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                IconButton(onClick = onToggleLoop) {
-                    Icon(Icons.Rounded.Repeat, contentDescription = "Loop", tint = if (isLooping) BrandPink else TextTertiary, modifier = Modifier.size(19.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onToggleLoop) {
+                        Icon(Icons.Rounded.Repeat, contentDescription = "Loop", tint = if (isLooping) BrandPink else TextTertiary, modifier = Modifier.size(19.dp))
+                    }
+                    if (project.totalSceneCount > 1) {
+                        Surface(
+                            onClick = onTogglePlayAllScenes,
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (playAllScenes) OnionPrevBlue.copy(alpha = 0.2f) else StudioSurfaceHigh,
+                            border = BorderStroke(1.dp, if (playAllScenes) OnionPrevBlue else StudioOutline),
+                            modifier = Modifier.testTag("transport_play_all_scenes"),
+                        ) {
+                            Text(
+                                text = if (playAllScenes) "All" else "1S",
+                                color = if (playAllScenes) OnionPrevBlue else TextSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = MonoFontFamily,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     IconButton(onClick = onPrev, modifier = Modifier.testTag("transport_prev_frame")) {
@@ -1992,9 +3218,24 @@ private fun MultiLayerTimeline(
     onToggleReference: () -> Unit,
     referenceVisible: Boolean,
     onTapAudioTrack: () -> Unit,
+    onSwitchScene: (Int) -> Unit,
+    onOpenSceneManager: () -> Unit,
+    onOpenKeyframeEditor: () -> Unit,
+    onMoveFrame: (Int) -> Unit = {},
+    onBatchHold: (Int) -> Unit = {},
+    onDeleteRange: () -> Unit = {},
+    selectedCells: Set<TimelineCellRef> = emptySet(),
+    onToggleCellSelected: (Int, Int) -> Unit = { _, _ -> },
+    onClearSelectedCells: () -> Unit = {},
+    onOpenMoveSelectedCells: () -> Unit = {},
+    onMoveSingleCell: (Int, Int, Int, Int) -> Unit = { _, _, _, _ -> },
 ) {
     val curHold = project.effectiveHoldForFrame(currentFrameIndex)
-    val timelineHeight = if (project.audioTrack != null) 168.dp else 142.dp
+    val scenes = remember(project, project.scenes, project.activeSceneIndex, project.frameCount, project.backgroundColorArgb, project.layers) {
+        project.normalizedScenes()
+    }
+    val activeSceneIdx = project.activeSceneIndex.coerceIn(0, scenes.lastIndex)
+    val timelineHeight = if (project.audioTrack != null) 210.dp else 184.dp
 
     Surface(
         color = StudioSurface,
@@ -2002,7 +3243,70 @@ private fun MultiLayerTimeline(
         modifier = Modifier.fillMaxWidth().height(timelineHeight),
     ) {
         Column(Modifier.fillMaxSize()) {
-            // Action header bar: Hold ±, Copy, Paste, Tween, Dup, Del, + Frame
+            // Scene switcher bar: clearly separates Scenes from Frames & Keyframes
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(30.dp)
+                    .background(Color(0xFF13141D))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(Icons.Rounded.Movie, contentDescription = "Scenes", tint = OnionPrevBlue, modifier = Modifier.size(13.dp))
+                scenes.forEachIndexed { sIdx, scene ->
+                    val isActiveScene = sIdx == activeSceneIdx
+                    Surface(
+                        onClick = { onSwitchScene(sIdx) },
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (isActiveScene) OnionPrevBlue.copy(alpha = 0.22f) else StudioSurfaceHigh,
+                        border = BorderStroke(
+                            width = if (isActiveScene) 1.dp else 0.5.dp,
+                            color = if (isActiveScene) OnionPrevBlue else StudioOutlineSubtle,
+                        ),
+                        modifier = Modifier.height(22.dp).testTag("scene_tab_$sIdx"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(scene.backgroundColorArgb))
+                                    .border(0.5.dp, Color.White.copy(alpha = 0.5f), CircleShape),
+                            )
+                            Text(
+                                text = "${scene.name} · ${scene.frameCount}f",
+                                color = if (isActiveScene) Color.White else TextSecondary,
+                                fontSize = 9.5.sp,
+                                fontWeight = if (isActiveScene) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    onClick = onOpenSceneManager,
+                    shape = RoundedCornerShape(6.dp),
+                    color = OnionPrevBlue,
+                    modifier = Modifier.height(22.dp).testTag("timeline_add_scene"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(horizontal = 7.dp),
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Add Scene", tint = Color(0xFF06131C), modifier = Modifier.size(12.dp))
+                        Text("Scene", color = Color(0xFF06131C), fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            // Action header bar: Move Selected (when multi-selected), Hold ±, Copy, Paste, Tween, Dup, Del, + Frame, + Key
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2013,6 +3317,49 @@ private fun MultiLayerTimeline(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
+                if (selectedCells.isNotEmpty()) {
+                    Surface(
+                        onClick = onOpenMoveSelectedCells,
+                        shape = RoundedCornerShape(7.dp),
+                        color = Color(0xFFFFD166),
+                        modifier = Modifier.height(26.dp).testTag("timeline_move_selected_btn"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 7.dp),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.DriveFileMove,
+                                contentDescription = "Move Selected Frames",
+                                tint = Color(0xFF1A1405),
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = "Move (${selectedCells.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF1A1405),
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = onClearSelectedCells,
+                        shape = RoundedCornerShape(7.dp),
+                        color = StudioSurface,
+                        border = BorderStroke(1.dp, StudioOutline),
+                        modifier = Modifier.height(26.dp).testTag("timeline_clear_selected_btn"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Clear Selection",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
+                }
                 // Hold duration stepper pill
                 Surface(
                     shape = RoundedCornerShape(7.dp),
@@ -2066,6 +3413,42 @@ private fun MultiLayerTimeline(
                 IconButton(onClick = onDuplicateFrame) {
                     Icon(Icons.Rounded.FilterNone, contentDescription = "Duplicate Frame", tint = TextSecondary, modifier = Modifier.size(15.dp))
                 }
+                IconButton(
+                    onClick = { onMoveFrame(-1) },
+                    enabled = currentFrameIndex > 0,
+                ) {
+                    Icon(Icons.Rounded.ChevronLeft, contentDescription = "Move Frame Left", tint = if (currentFrameIndex > 0) TextSecondary else TextTertiary.copy(alpha = 0.35f), modifier = Modifier.size(16.dp))
+                }
+                IconButton(
+                    onClick = { onMoveFrame(1) },
+                    enabled = currentFrameIndex < project.frameCount - 1,
+                ) {
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = "Move Frame Right", tint = if (currentFrameIndex < project.frameCount - 1) TextSecondary else TextTertiary.copy(alpha = 0.35f), modifier = Modifier.size(16.dp))
+                }
+                if (project.hasLoopRange) {
+                    Surface(
+                        onClick = { onBatchHold(2) },
+                        shape = RoundedCornerShape(7.dp),
+                        color = StudioSurface,
+                        border = BorderStroke(1.dp, OnionPrevBlue.copy(alpha = 0.7f)),
+                        modifier = Modifier.height(26.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                            Text("Range 2×", color = OnionPrevBlue, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Surface(
+                        onClick = onDeleteRange,
+                        shape = RoundedCornerShape(7.dp),
+                        color = StudioSurface,
+                        border = BorderStroke(1.dp, StudioError.copy(alpha = 0.7f)),
+                        modifier = Modifier.height(26.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                            Text("Del Rng", color = StudioError, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
                 IconButton(onClick = onDeleteFrame) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete Frame", tint = TextSecondary, modifier = Modifier.size(16.dp))
                 }
@@ -2080,7 +3463,32 @@ private fun MultiLayerTimeline(
                         Text("Frame", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
-                Spacer(Modifier.width(4.dp))
+                val isKeyframeHere = (project.layers.getOrNull(activeLayerIndex)?.frames?.getOrNull(currentFrameIndex)?.tag == FrameTag.KEY) ||
+                    project.cameraKeyframes.any { it.frameIndex == currentFrameIndex }
+                Surface(
+                    onClick = onOpenKeyframeEditor,
+                    shape = RoundedCornerShape(7.dp),
+                    color = if (isKeyframeHere) Color(0xFFFFD166) else Color(0xFF332910),
+                    border = BorderStroke(1.dp, Color(0xFFFFD166)),
+                    modifier = Modifier.height(26.dp).testTag("timeline_add_keyframe"),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 6.dp)) {
+                        Icon(
+                            Icons.Rounded.Diamond,
+                            contentDescription = "Add Keyframe",
+                            tint = if (isKeyframeHere) Color(0xFF1A1405) else Color(0xFFFFD166),
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Text(
+                            text = if (isKeyframeHere) "Key" else "+Key",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isKeyframeHere) Color(0xFF1A1405) else Color(0xFFFFD166),
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(2.dp))
                 val curTag = project.layers.getOrNull(activeLayerIndex)?.frames?.getOrNull(currentFrameIndex)?.tag ?: FrameTag.NONE
                 CompactPill(
                     label = if (curTag == FrameTag.NONE) "Tag" else curTag.shortLabel,
@@ -2106,128 +3514,334 @@ private fun MultiLayerTimeline(
             }
 
             val hScroll = rememberScrollState()
+            val vScroll = rememberScrollState()
+            val density = LocalDensity.current
+            var viewportWidthPx by remember { mutableIntStateOf(0) }
             val layersTopDown = project.layers.indices.reversed().toList()
+            val rowHeight = if (layersTopDown.size <= 2) 46.dp else 36.dp
 
+            // Keep newly added or selected frames smoothly visible when off-screen
+            LaunchedEffect(currentFrameIndex, project.frameCount, viewportWidthPx) {
+                if (viewportWidthPx <= 0 || project.frameCount <= 0) return@LaunchedEffect
+                val safeIdx = currentFrameIndex.coerceIn(0, project.frameCount - 1)
+                var startDp = 0f
+                for (i in 0 until safeIdx) {
+                    val holdI = project.effectiveHoldForFrame(i)
+                    startDp += (46 + (holdI - 1) * 18).coerceAtMost(118) + 4
+                }
+                val activeHold = project.effectiveHoldForFrame(safeIdx)
+                val activeWidthDp = (46 + (activeHold - 1) * 18).coerceAtMost(118).toFloat()
+                val startPx = with(density) { startDp.dp.toPx() }
+                val endPx = with(density) { (startDp + activeWidthDp).dp.toPx() }
+                val padPx = with(density) { 12.dp.toPx() }
+                when {
+                    startPx - padPx < hScroll.value -> {
+                        hScroll.animateScrollTo((startPx - padPx).toInt().coerceAtLeast(0))
+                    }
+                    endPx + padPx > hScroll.value + viewportWidthPx -> {
+                        val target = (endPx + padPx - viewportWidthPx).toInt().coerceAtLeast(0)
+                        hScroll.animateScrollTo(target)
+                    }
+                }
+            }
+
+            // Drag-and-drop state for holding & dragging any frame cell to any row/column
+            var gridOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+            var draggingRef by remember { mutableStateOf<TimelineCellRef?>(null) }
+            var dragPointerInRoot by remember { mutableStateOf(Offset.Zero) }
+            var hoverDropRef by remember { mutableStateOf<TimelineCellRef?>(null) }
+
+            val latestProject by rememberUpdatedState(project)
+            val latestResolveDropTarget: (Offset) -> TimelineCellRef? = { pointerInRoot ->
+                val curProj = latestProject
+                val curLayers = curProj.layers.indices.reversed().toList()
+                val relX = pointerInRoot.x - gridOriginInRoot.x
+                val relY = pointerInRoot.y - gridOriginInRoot.y
+                if (curLayers.isEmpty() || curProj.frameCount <= 0) null
+                else {
+                    val rowPitchPx = with(density) { (rowHeight + 3.dp).toPx() }
+                    val rowIdx = (relY / rowPitchPx).toInt().coerceIn(0, curLayers.lastIndex)
+                    val targetLayer = curLayers[rowIdx]
+                    var cumPx = 0f
+                    var targetFrame = curProj.frameCount - 1
+                    for (fIdx in 0 until curProj.frameCount) {
+                        val h = curProj.effectiveHoldForFrame(fIdx)
+                        val wPx = with(density) { ((46 + (h - 1) * 18).coerceAtMost(118) + 4).dp.toPx() }
+                        cumPx += wPx
+                        if (relX <= cumPx) {
+                            targetFrame = fIdx
+                            break
+                        }
+                    }
+                    TimelineCellRef(targetLayer, targetFrame.coerceIn(0, (curProj.frameCount - 1).coerceAtLeast(0)))
+                }
+            }
+            val resolveDropTarget by rememberUpdatedState(latestResolveDropTarget)
+
+            // Vertically scrollable grid for ALL layers with a single shared horizontal scroll
+            // wrapping every layer's frame row so columns stay aligned and swipe smoothly.
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             Column(
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 3.dp),
+                modifier = Modifier.fillMaxSize().padding(vertical = 3.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                layersTopDown.take(3).forEach { layerIdx ->
-                    val layer = project.layers[layerIdx]
-                    val isActiveLayer = layerIdx == activeLayerIndex
-                    Row(
-                        modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(vScroll)
+                        .padding(horizontal = 6.dp)
+                        .testTag("timeline_layer_vscroll"),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    // Fixed left layer header column
+                    Column(
+                        modifier = Modifier.width(92.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isActiveLayer) BrandPinkContainer else StudioSurfaceHigh,
-                            border = BorderStroke(if (isActiveLayer) 1.dp else 0.5.dp, if (isActiveLayer) BrandPink else StudioOutlineSubtle),
-                            modifier = Modifier.width(92.dp).fillMaxHeight().clickable { onSelectLayer(layerIdx) },
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 4.dp)) {
-                                IconButton(onClick = { onToggleLayerVisibility(layerIdx) }) {
-                                    Icon(
-                                        if (layer.isVisible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                                        contentDescription = "Layer Visibility",
-                                        tint = if (layer.isVisible) TextPrimary else TextTertiary,
-                                        modifier = Modifier.size(14.dp),
+                        layersTopDown.forEach { layerIdx ->
+                            val layer = project.layers[layerIdx]
+                            val isActiveLayer = layerIdx == activeLayerIndex
+                            val isHoverRow = hoverDropRef?.layerIndex == layerIdx && draggingRef != null
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = when {
+                                    isHoverRow -> OnionPrevBlue.copy(alpha = 0.25f)
+                                    isActiveLayer -> BrandPinkContainer
+                                    else -> StudioSurfaceHigh
+                                },
+                                border = BorderStroke(
+                                    width = if (isActiveLayer || isHoverRow) 1.dp else 0.5.dp,
+                                    color = when {
+                                        isHoverRow -> OnionPrevBlue
+                                        isActiveLayer -> BrandPink
+                                        else -> StudioOutlineSubtle
+                                    },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(rowHeight)
+                                    .clickable { onSelectLayer(layerIdx) }
+                                    .testTag("timeline_layer_header_$layerIdx"),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 4.dp)) {
+                                    IconButton(onClick = { onToggleLayerVisibility(layerIdx) }) {
+                                        Icon(
+                                            if (layer.isVisible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                            contentDescription = "Layer Visibility",
+                                            tint = if (layer.isVisible) TextPrimary else TextTertiary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                    Text(
+                                        layer.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isActiveLayer) Color.White else TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Text(layer.name, style = MaterialTheme.typography.labelSmall, color = if (isActiveLayer) Color.White else TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        Spacer(Modifier.width(5.dp))
-                        Row(
-                            modifier = Modifier.weight(1f).fillMaxHeight().horizontalScroll(hScroll),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    }
+
+                    Spacer(Modifier.width(5.dp))
+
+                    // Single horizontally scrollable frame grid across all layers
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .onSizeChanged { viewportWidthPx = it.width }
+                            .horizontalScroll(hScroll)
+                            .testTag("timeline_frame_scroll"),
+                    ) {
+                        Column(
+                            modifier = Modifier.onGloballyPositioned { gridOriginInRoot = it.positionInRoot() },
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
-                            for (fIdx in 0 until project.frameCount) {
-                                val isCurrent = fIdx == currentFrameIndex
-                                val hold = project.effectiveHoldForFrame(fIdx)
-                                val cellFrame = layer.frames.getOrNull(fIdx)
-                                val tag = cellFrame?.tag ?: FrameTag.NONE
-                                val marker = project.sceneMarkers.firstOrNull { it.frameIndex == fIdx }
-                                val inRange = fIdx in project.effectiveLoopStart..project.effectiveLoopEnd
-                                val cellWidth = (46 + (hold - 1) * 18).coerceAtMost(118).dp
-                                Box(
-                                    modifier = Modifier
-                                        .width(cellWidth)
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .border(
-                                            width = if (isCurrent) 2.dp else 1.dp,
-                                            color = when {
-                                                isCurrent -> BrandPink
-                                                tag != FrameTag.NONE -> Color(tag.colorArgb).copy(alpha = 0.8f)
-                                                else -> StudioOutline
-                                            },
-                                            shape = RoundedCornerShape(7.dp),
-                                        )
-                                        .clickable { onSelectLayer(layerIdx); onSelectFrame(fIdx) },
+                            layersTopDown.forEach { layerIdx ->
+                                val layer = project.layers[layerIdx]
+                                Row(
+                                    modifier = Modifier.height(rowHeight),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    FrameThumbnailCanvas(project, layerIdx, fIdx, revision, Modifier.fillMaxSize())
-                                    if (project.hasLoopRange && !inRange) {
-                                        Box(Modifier.fillMaxSize().background(Color(0x990D0D12)))
-                                    }
-                                    if (hold > 1) {
+                                    for (fIdx in 0 until project.frameCount) {
+                                        val cellRef = TimelineCellRef(layerIdx, fIdx)
+                                        val isActiveCell = layerIdx == activeLayerIndex && fIdx == currentFrameIndex
+                                        val isPlayheadCol = fIdx == currentFrameIndex && layerIdx != activeLayerIndex
+                                        val isMultiSelected = cellRef in selectedCells
+                                        val isDraggingThis = draggingRef == cellRef
+                                        val isDropTarget = hoverDropRef == cellRef && draggingRef != null && !isDraggingThis
+                                        val hold = project.effectiveHoldForFrame(fIdx)
+                                        val cellFrame = layer.frames.getOrNull(fIdx)
+                                        val tag = cellFrame?.tag ?: FrameTag.NONE
+                                        val marker = project.sceneMarkers.firstOrNull { it.frameIndex == fIdx }
+                                        val inRange = fIdx in project.effectiveLoopStart..project.effectiveLoopEnd
+                                        val cellWidth = (46 + (hold - 1) * 18).coerceAtMost(118).dp
+                                        var cellOriginInRoot by remember { mutableStateOf(Offset.Zero) }
                                         Box(
                                             modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(2.dp)
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(OnionPrevBlue)
-                                                .padding(horizontal = 3.dp, vertical = 1.dp),
+                                                .width(cellWidth)
+                                                .fillMaxHeight()
+                                                .onGloballyPositioned { cellOriginInRoot = it.positionInRoot() }
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .border(
+                                                    width = when {
+                                                        isDropTarget || isMultiSelected || isActiveCell -> 2.dp
+                                                        isPlayheadCol -> 1.dp
+                                                        else -> 1.dp
+                                                    },
+                                                    color = when {
+                                                        isDropTarget -> OnionPrevBlue
+                                                        isMultiSelected -> Color(0xFFFFD166)
+                                                        isActiveCell -> BrandPink
+                                                        isPlayheadCol -> Color.White.copy(alpha = 0.28f)
+                                                        tag != FrameTag.NONE -> Color(tag.colorArgb).copy(alpha = 0.8f)
+                                                        else -> StudioOutline
+                                                    },
+                                                    shape = RoundedCornerShape(7.dp),
+                                                )
+                                                .pointerInput(layerIdx, fIdx) {
+                                                    detectTapGestures(
+                                                        onTap = {
+                                                            onSelectLayer(layerIdx)
+                                                            onSelectFrame(fIdx)
+                                                        },
+                                                        onDoubleTap = {
+                                                            onToggleCellSelected(layerIdx, fIdx)
+                                                        },
+                                                    )
+                                                }
+                                                .pointerInput(layerIdx, fIdx, layersTopDown.size, project.frameCount) {
+                                                    detectDragGesturesAfterLongPress(
+                                                        onDragStart = { startOffset ->
+                                                            draggingRef = cellRef
+                                                            dragPointerInRoot = cellOriginInRoot + startOffset
+                                                            hoverDropRef = resolveDropTarget(dragPointerInRoot)
+                                                        },
+                                                        onDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            dragPointerInRoot += dragAmount
+                                                            hoverDropRef = resolveDropTarget(dragPointerInRoot)
+                                                        },
+                                                        onDragEnd = {
+                                                            val src = draggingRef
+                                                            val dst = hoverDropRef
+                                                            if (src != null && dst != null && src != dst) {
+                                                                onMoveSingleCell(src.layerIndex, src.frameIndex, dst.layerIndex, dst.frameIndex)
+                                                            }
+                                                            draggingRef = null
+                                                            hoverDropRef = null
+                                                        },
+                                                        onDragCancel = {
+                                                            draggingRef = null
+                                                            hoverDropRef = null
+                                                        },
+                                                    )
+                                                }
+                                                .testTag("timeline_cell_${layerIdx}_$fIdx"),
                                         ) {
-                                            Text("×$hold", color = Color.White, fontSize = 8.sp, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
+                                            FrameThumbnailCanvas(project, layerIdx, fIdx, revision, Modifier.fillMaxSize())
+                                            if (isMultiSelected) {
+                                                Box(Modifier.fillMaxSize().background(Color(0x33FFD166)))
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(2.dp)
+                                                        .size(14.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0xFFFFD166)),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Check,
+                                                        contentDescription = "Selected",
+                                                        tint = Color(0xFF1A1405),
+                                                        modifier = Modifier.size(10.dp),
+                                                    )
+                                                }
+                                            }
+                                            if (isDraggingThis) {
+                                                Box(Modifier.fillMaxSize().background(Color(0x880D0D12)))
+                                            }
+                                            if (isDropTarget) {
+                                                Box(Modifier.fillMaxSize().background(OnionPrevBlue.copy(alpha = 0.25f)))
+                                            }
+                                            if (project.hasLoopRange && !inRange) {
+                                                Box(Modifier.fillMaxSize().background(Color(0x990D0D12)))
+                                            }
+                                            if (hold > 1 && !isMultiSelected) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(2.dp)
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .background(OnionPrevBlue)
+                                                        .padding(horizontal = 3.dp, vertical = 1.dp),
+                                                ) {
+                                                    Text("×$hold", color = Color.White, fontSize = 8.sp, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                            if (tag != FrameTag.NONE) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomStart)
+                                                        .padding(2.dp)
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .background(Color(tag.colorArgb))
+                                                        .padding(horizontal = 3.dp, vertical = 1.dp),
+                                                ) {
+                                                    Text(tag.shortLabel, color = Color.White, fontSize = 7.sp, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                            if (marker != null) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopCenter)
+                                                        .padding(top = 1.dp)
+                                                        .clip(RoundedCornerShape(3.dp))
+                                                        .background(Color(marker.colorArgb))
+                                                        .padding(horizontal = 3.dp),
+                                                ) {
+                                                    Text(marker.name.take(5), color = Color(0xFF0D0D12), fontSize = 6.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                                }
+                                            }
+                                            if (project.cameraKeyframes.any { it.frameIndex == fIdx }) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(2.dp)
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .background(Color(0xDD00A6FF))
+                                                        .padding(horizontal = 3.dp, vertical = 1.dp),
+                                                ) {
+                                                    Text("KF", color = Color.White, fontSize = 7.sp, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(2.dp)
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(
+                                                        when {
+                                                            isActiveCell -> BrandPink
+                                                            isMultiSelected -> Color(0xFFFFD166)
+                                                            else -> Color(0xAA0D0D12)
+                                                        }
+                                                    )
+                                                    .padding(horizontal = 3.dp, vertical = 1.dp),
+                                            ) {
+                                                Text(
+                                                    text = "${fIdx + 1}",
+                                                    color = if (isMultiSelected && !isActiveCell) Color(0xFF1A1405) else Color.White,
+                                                    fontSize = 8.sp,
+                                                    fontFamily = MonoFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
                                         }
-                                    }
-                                    if (tag != FrameTag.NONE) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomStart)
-                                                .padding(2.dp)
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(Color(tag.colorArgb))
-                                                .padding(horizontal = 3.dp, vertical = 1.dp),
-                                        ) {
-                                            Text(tag.shortLabel, color = Color.White, fontSize = 7.sp, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                    if (marker != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopCenter)
-                                                .padding(top = 1.dp)
-                                                .clip(RoundedCornerShape(3.dp))
-                                                .background(Color(marker.colorArgb))
-                                                .padding(horizontal = 3.dp),
-                                        ) {
-                                            Text(marker.name.take(5), color = Color(0xFF0D0D12), fontSize = 6.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                                        }
-                                    }
-                                    if (project.cameraKeyframes.any { it.frameIndex == fIdx }) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(2.dp)
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(Color(0xDD00A6FF))
-                                                .padding(horizontal = 3.dp, vertical = 1.dp),
-                                        ) {
-                                            Text("KF", color = Color.White, fontSize = 7.sp, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .padding(2.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(if (isCurrent) BrandPink else Color(0xAA0D0D12))
-                                            .padding(horizontal = 3.dp, vertical = 1.dp),
-                                    ) {
-                                        Text("${fIdx + 1}", color = Color.White, fontSize = 8.sp, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -2289,6 +3903,50 @@ private fun MultiLayerTimeline(
                         }
                     }
                 }
+            }
+
+            // Floating drag preview badge while long-press dragging a frame cell
+            val dragSrc = draggingRef
+            val dragDst = hoverDropRef
+            if (dragSrc != null && dragDst != null) {
+                val srcName = project.layers.getOrNull(dragSrc.layerIndex)?.name ?: "Layer"
+                val dstName = project.layers.getOrNull(dragDst.layerIndex)?.name ?: "Layer"
+                val label = if (dragSrc == dragDst) {
+                    "Dragging $srcName F${dragSrc.frameIndex + 1}…"
+                } else {
+                    "Move $srcName F${dragSrc.frameIndex + 1} → $dstName F${dragDst.frameIndex + 1}"
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xEE121622),
+                    border = BorderStroke(1.dp, OnionPrevBlue),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 4.dp)
+                        .testTag("timeline_drag_preview"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.DriveFileMove,
+                            contentDescription = null,
+                            tint = OnionPrevBlue,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
             }
         }
     }

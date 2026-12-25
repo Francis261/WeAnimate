@@ -31,12 +31,15 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.AutoFixNormal
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.ChangeHistory
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Colorize
@@ -68,11 +71,25 @@ import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.Animation
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.FontDownload
+import androidx.compose.material.icons.rounded.FormatBold
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RotateRight
+import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.DirectionsRun
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -108,6 +125,7 @@ enum class BottomBarCategory(val label: String) {
     DRAW("Draw"),
     SHAPES("Shapes"),
     SELECT("Select"),
+    TEXT("Text"),
     COLOR("Color"),
     STAGE("Stage"),
     TIMELINE("Timeline"),
@@ -163,6 +181,32 @@ fun StudioBottomBar(
     miniPreviewVisible: Boolean = false,
     onOpenHistory: () -> Unit = {},
     onToggleRadialMenu: () -> Unit = {},
+    onOpenParticles: () -> Unit = {},
+    onOpenRig: () -> Unit = {},
+    onOpenBeats: () -> Unit = {},
+    onOpenPalettes: () -> Unit = {},
+    onOpenStats: () -> Unit = {},
+    onToggleHeatmap: () -> Unit = {},
+    heatmapVisible: Boolean = false,
+    onOpenFinishing: () -> Unit = {},
+    onOpenActionBurst: () -> Unit = {},
+    onOpenLoopChecker: () -> Unit = {},
+    onOpenLayerCleanup: () -> Unit = {},
+    onOpenStrokeCleanup: () -> Unit = {},
+    onOpenCelShade: () -> Unit = {},
+    onOpenCycleGuide: () -> Unit = {},
+    onOpenSquash: () -> Unit = {},
+    onOpenTransitions: () -> Unit = {},
+    onOpenAiStudio: () -> Unit = {},
+    onOpenScenes: () -> Unit = {},
+    onOpenTextFonts: () -> Unit = {},
+    onOpenTextStyles: () -> Unit = {},
+    onOpenTextEffects: () -> Unit = {},
+    onOpenTextAnimation: () -> Unit = {},
+    onOpenTextToAudio: () -> Unit = {},
+    onOpenAiTextFx: () -> Unit = {},
+    onRotateSelectedText: () -> Unit = {},
+    onDuplicateSelectedText: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var activeCategory by remember { mutableStateOf<BottomBarCategory?>(null) }
@@ -208,9 +252,19 @@ fun StudioBottomBar(
                         RootCategoryButton(
                             label = "Select",
                             icon = Icons.Rounded.NearMe,
-                            selected = activeTool == DrawingTool.SELECT || activeTool == DrawingTool.TEXT,
+                            selected = activeTool == DrawingTool.SELECT,
                             testTag = "cat_select",
                             onClick = { activeCategory = BottomBarCategory.SELECT },
+                        )
+                        RootCategoryButton(
+                            label = "Text",
+                            icon = Icons.Rounded.TextFields,
+                            selected = activeTool == DrawingTool.TEXT,
+                            testTag = "cat_text",
+                            onClick = {
+                                onSelectTool(DrawingTool.TEXT)
+                                activeCategory = BottomBarCategory.TEXT
+                            },
                         )
                         RootCategoryButton(
                             label = "Color",
@@ -243,6 +297,14 @@ fun StudioBottomBar(
                             selected = activeTool == DrawingTool.AUDIO || activeTool == DrawingTool.MEDIA,
                             testTag = "cat_media",
                             onClick = { activeCategory = BottomBarCategory.MEDIA },
+                        )
+                        RootCategoryButton(
+                            label = "AI",
+                            icon = Icons.Rounded.AutoAwesome,
+                            selected = false,
+                            swatchColor = BrandPink,
+                            testTag = "cat_ai",
+                            onClick = onOpenAiStudio,
                         )
                     },
                 )
@@ -286,6 +348,32 @@ fun StudioBottomBar(
                     miniPreviewVisible = miniPreviewVisible,
                     onOpenHistory = onOpenHistory,
                     onToggleRadialMenu = onToggleRadialMenu,
+                    onOpenParticles = onOpenParticles,
+                    onOpenRig = onOpenRig,
+                    onOpenBeats = onOpenBeats,
+                    onOpenPalettes = onOpenPalettes,
+                    onOpenStats = onOpenStats,
+                    onToggleHeatmap = onToggleHeatmap,
+                    heatmapVisible = heatmapVisible,
+                    onOpenFinishing = onOpenFinishing,
+                    onOpenActionBurst = onOpenActionBurst,
+                    onOpenLoopChecker = onOpenLoopChecker,
+                    onOpenLayerCleanup = onOpenLayerCleanup,
+                    onOpenStrokeCleanup = onOpenStrokeCleanup,
+                    onOpenCelShade = onOpenCelShade,
+                    onOpenCycleGuide = onOpenCycleGuide,
+                    onOpenSquash = onOpenSquash,
+                    onOpenTransitions = onOpenTransitions,
+                    onOpenAiStudio = onOpenAiStudio,
+                    onOpenScenes = onOpenScenes,
+                    onOpenTextFonts = onOpenTextFonts,
+                    onOpenTextStyles = onOpenTextStyles,
+                    onOpenTextEffects = onOpenTextEffects,
+                    onOpenTextAnimation = onOpenTextAnimation,
+                    onOpenTextToAudio = onOpenTextToAudio,
+                    onOpenAiTextFx = onOpenAiTextFx,
+                    onRotateSelectedText = onRotateSelectedText,
+                    onDuplicateSelectedText = onDuplicateSelectedText,
                 )
 
                 ScrollableBarStrip(
@@ -346,6 +434,32 @@ private fun buildSubActions(
     miniPreviewVisible: Boolean,
     onOpenHistory: () -> Unit,
     onToggleRadialMenu: () -> Unit,
+    onOpenParticles: () -> Unit,
+    onOpenRig: () -> Unit,
+    onOpenBeats: () -> Unit,
+    onOpenPalettes: () -> Unit,
+    onOpenStats: () -> Unit,
+    onToggleHeatmap: () -> Unit,
+    heatmapVisible: Boolean,
+    onOpenFinishing: () -> Unit,
+    onOpenActionBurst: () -> Unit,
+    onOpenLoopChecker: () -> Unit,
+    onOpenLayerCleanup: () -> Unit,
+    onOpenStrokeCleanup: () -> Unit,
+    onOpenCelShade: () -> Unit,
+    onOpenCycleGuide: () -> Unit,
+    onOpenSquash: () -> Unit,
+    onOpenTransitions: () -> Unit,
+    onOpenAiStudio: () -> Unit,
+    onOpenScenes: () -> Unit,
+    onOpenTextFonts: () -> Unit,
+    onOpenTextStyles: () -> Unit,
+    onOpenTextEffects: () -> Unit,
+    onOpenTextAnimation: () -> Unit,
+    onOpenTextToAudio: () -> Unit,
+    onOpenAiTextFx: () -> Unit,
+    onRotateSelectedText: () -> Unit,
+    onDuplicateSelectedText: () -> Unit,
 ): List<SubBarAction> = when (category) {
     BottomBarCategory.DRAW -> listOf(
         SubBarAction("brush_pen", "Pen", Icons.Rounded.Edit, activeTool == DrawingTool.DRAW && brushStyle == BrushStyle.PEN) {
@@ -377,6 +491,9 @@ private fun buildSubActions(
         },
         SubBarAction("draw_eraser", "Eraser", Icons.Rounded.AutoFixHigh, activeTool == DrawingTool.ERASER) {
             onSelectTool(DrawingTool.ERASER)
+        },
+        SubBarAction("draw_polish", "Polish", Icons.Rounded.AutoFixNormal, false) {
+            onOpenStrokeCleanup()
         },
         SubBarAction("draw_radial", "Wheel", Icons.Rounded.TouchApp, false) {
             onToggleRadialMenu()
@@ -421,8 +538,37 @@ private fun buildSubActions(
         SubBarAction("sel_symbols", "Symbols", Icons.Rounded.LibraryAdd, false) {
             onOpenSymbols()
         },
-        SubBarAction("sel_text", "Text", Icons.Rounded.TextFields, activeTool == DrawingTool.TEXT) {
-            onOpenText()
+    )
+    BottomBarCategory.TEXT -> listOf(
+        SubBarAction("txt_add", "Add Text", Icons.Rounded.Add, false, accentTint = BrandPink) {
+            onSelectTool(DrawingTool.TEXT); onOpenText()
+        },
+        SubBarAction("txt_fonts", "Fonts", Icons.Rounded.FontDownload, activeTool == DrawingTool.TEXT) {
+            onOpenTextFonts()
+        },
+        SubBarAction("txt_styles", "Styles", Icons.Rounded.FormatBold, false) {
+            onOpenTextStyles()
+        },
+        SubBarAction("txt_effects", "Effects", Icons.Rounded.AutoFixHigh, false) {
+            onOpenTextEffects()
+        },
+        SubBarAction("txt_anim", "Animate", Icons.Rounded.Animation, false, accentTint = Color(0xFF00D4FF)) {
+            onOpenTextAnimation()
+        },
+        SubBarAction("txt_tts", "Text→Audio", Icons.Rounded.RecordVoiceOver, false, accentTint = Color(0xFF06D6A0)) {
+            onOpenTextToAudio()
+        },
+        SubBarAction("txt_ai_fx", "AI Text FX", Icons.Rounded.AutoAwesome, false, accentTint = BrandPink) {
+            onOpenAiTextFx()
+        },
+        SubBarAction("txt_color", "Color", Icons.Rounded.Palette, false, swatchColor = Color(brushColorArgb)) {
+            onOpenColorPicker()
+        },
+        SubBarAction("txt_rotate", "Rotate", Icons.Rounded.RotateRight, false) {
+            onRotateSelectedText()
+        },
+        SubBarAction("txt_dup", "Duplicate", Icons.Rounded.ContentCopy, false) {
+            onDuplicateSelectedText()
         },
     )
     BottomBarCategory.COLOR -> listOf(
@@ -438,6 +584,9 @@ private fun buildSubActions(
         SubBarAction("col_grad", gradientStyle.label, Icons.Rounded.Gradient, gradientStyle != GradientStyle.NONE) {
             onCycleGradient()
         },
+        SubBarAction("col_palettes", "Palettes", Icons.Rounded.LibraryAdd, false) {
+            onOpenPalettes()
+        },
     )
     BottomBarCategory.STAGE -> listOf(
         SubBarAction("stg_layers", "Layers", Icons.Rounded.Layers, activeTool == DrawingTool.LAYERS && !showLayerFxMode) {
@@ -446,8 +595,17 @@ private fun buildSubActions(
         SubBarAction("stg_fx", "Layer FX", Icons.Rounded.Tune, activeTool == DrawingTool.LAYERS && showLayerFxMode) {
             onOpenLayerFx()
         },
+        SubBarAction("stg_rig", "Rig", Icons.Rounded.Timeline, false) {
+            onOpenRig()
+        },
+        SubBarAction("stg_particles", "Particles", Icons.Rounded.AutoAwesome, false) {
+            onOpenParticles()
+        },
         SubBarAction("stg_onion", "Onion", Icons.Rounded.RadioButtonUnchecked, activeTool == DrawingTool.ONION) {
             onSelectTool(DrawingTool.ONION)
+        },
+        SubBarAction("stg_heatmap", "Heatmap", Icons.Rounded.Whatshot, heatmapVisible) {
+            onToggleHeatmap()
         },
         SubBarAction("stg_guides", "Guides", Icons.Rounded.Straighten, activeTool == DrawingTool.GUIDES) {
             onSelectTool(DrawingTool.GUIDES)
@@ -461,8 +619,26 @@ private fun buildSubActions(
         SubBarAction("stg_radial", "Wheel", Icons.Rounded.TouchApp, false) {
             onToggleRadialMenu()
         },
+        SubBarAction("stg_look", "Look", Icons.Rounded.AutoFixHigh, false) {
+            onOpenFinishing()
+        },
+        SubBarAction("stg_burst", "Burst", Icons.Rounded.Bolt, false) {
+            onOpenActionBurst()
+        },
+        SubBarAction("stg_cel", "Cel Shade", Icons.Rounded.WbSunny, false) {
+            onOpenCelShade()
+        },
+        SubBarAction("stg_cycle", "Cycle", Icons.Rounded.DirectionsRun, false) {
+            onOpenCycleGuide()
+        },
+        SubBarAction("stg_cleanup", "Cleanup", Icons.Rounded.CleaningServices, false) {
+            onOpenLayerCleanup()
+        },
     )
     BottomBarCategory.TIMELINE -> listOf(
+        SubBarAction("tl_scenes", "Scenes", Icons.Rounded.MovieFilter, false, accentTint = Color(0xFF00A6FF)) {
+            onOpenScenes()
+        },
         SubBarAction("tl_xsheet", "X-Sheet", Icons.Rounded.TableChart, false) {
             onOpenXSheet()
         },
@@ -472,11 +648,32 @@ private fun buildSubActions(
         SubBarAction("tl_marker", "Marker", Icons.Rounded.Bookmark, false) {
             onOpenMarker()
         },
+        SubBarAction("tl_beats", "Beats", Icons.Rounded.GraphicEq, false) {
+            onOpenBeats()
+        },
         SubBarAction("tl_tween", "Tween", Icons.Rounded.AutoGraph, false) {
             onOpenTween()
         },
+        SubBarAction("tl_squash", "Squash", Icons.Rounded.Speed, false) {
+            onOpenSquash()
+        },
+        SubBarAction("tl_transitions", "Trans FX", Icons.Rounded.MovieFilter, false) {
+            onOpenTransitions()
+        },
+        SubBarAction("tl_ai", "AI Coach", Icons.Rounded.AutoAwesome, false, accentTint = BrandPink) {
+            onOpenAiStudio()
+        },
         SubBarAction("tl_motion", "Motion", Icons.Rounded.AutoAwesome, false) {
             onOpenMotionPath()
+        },
+        SubBarAction("tl_loop", "Loop", Icons.Rounded.Repeat, false) {
+            onOpenLoopChecker()
+        },
+        SubBarAction("tl_cleanup", "Cleanup", Icons.Rounded.CleaningServices, false) {
+            onOpenLayerCleanup()
+        },
+        SubBarAction("tl_stats", "Stats", Icons.Rounded.Analytics, false) {
+            onOpenStats()
         },
         SubBarAction("tl_history", "History", Icons.Rounded.History, false) {
             onOpenHistory()
@@ -494,6 +691,9 @@ private fun buildSubActions(
         },
         SubBarAction("med_lipsync", "Lip-Sync", Icons.Rounded.RecordVoiceOver, false) {
             onOpenLipSync()
+        },
+        SubBarAction("med_particles", "Weather", Icons.Rounded.AutoAwesome, false) {
+            onOpenParticles()
         },
         SubBarAction("med_photo", "Photo BG", Icons.Rounded.Image, false) {
             onPickPhotoBg()
