@@ -434,8 +434,8 @@ class VirtualDrawingControllerTest {
         dispatch(ControllerAction.ERASE)
         dispatch(ControllerAction.DRAW)
 
-        assertEquals(1, undoCount)
-        assertEquals(1, redoCount)
+        assertEquals(0, undoCount)
+        assertEquals(0, redoCount)
         assertEquals(0f, sizeDeltaSum, 0.0001f)
         assertEquals(0f, opacityDeltaSum, 0.0001f)
         assertTrue(colorOpened)
@@ -464,5 +464,97 @@ class VirtualDrawingControllerTest {
         assertEquals(1.75f, reloaded.mouse.pointerSpeed, 0.001f)
         assertEquals(CursorShape.CROSSHAIR, reloaded.mouse.cursorShape)
         assertTrue(reloaded.customPresets.any { it.name == "E2E Mouse Preset" })
+    }
+
+    @Test
+    fun controllerManager_liveUndoRedoStepsPerMoveOnlyWhileLocked() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val manager = DrawingControllerManager(context)
+        manager.updateAssistance { it.copy(enabled = false) }
+        val brush = testBrush()
+        val committed = mutableListOf<StrokeElement>()
+        var globalUndoCount = 0
+        var globalRedoCount = 0
+
+        manager.setCursorPosition(0.10f, 0.50f)
+        manager.toggleModeStrokeLock(erase = false, brush = brush, onCommit = { committed.add(it) })
+        assertFalse(manager.canUndoLiveMove)
+        assertFalse(manager.canRedoLiveMove)
+
+        // Move 1 (simulating mouse drag then lifting finger)
+        manager.beginLiveMoveGesture()
+        manager.moveCursorByCanvasDelta(0.10f, 0.00f, canvasRelative = false)
+        manager.moveCursorByCanvasDelta(0.10f, 0.00f, canvasRelative = false)
+        manager.endLiveMoveGesture()
+        val afterMove1Count = manager.activeVirtualStroke!!.points.size
+        val afterMove1X = manager.cursorX
+
+        // Move 2 (second mouse drag then lifting finger)
+        manager.beginLiveMoveGesture()
+        manager.moveCursorByCanvasDelta(0.15f, 0.05f, canvasRelative = false)
+        manager.moveCursorByCanvasDelta(0.05f, 0.05f, canvasRelative = false)
+        manager.endLiveMoveGesture()
+        val afterMove2Count = manager.activeVirtualStroke!!.points.size
+        val afterMove2X = manager.cursorX
+        assertTrue(afterMove2Count > afterMove1Count)
+        assertTrue(manager.canUndoLiveMove)
+
+        // Undo once via controller action -> reverts ONLY Move 2, never calls global undo
+        manager.executeAction(
+            action = ControllerAction.UNDO,
+            onUndo = { globalUndoCount++ },
+            onRedo = { globalRedoCount++ },
+            onAdjustBrushSize = {},
+            onAdjustBrushOpacity = {},
+            onOpenColorPicker = {},
+            onZoomDelta = {},
+            onResetZoomPan = {},
+            onFlipH = {},
+            onSelectDrawTool = {},
+            onSelectEraserTool = {},
+        )
+        assertEquals(0, globalUndoCount)
+        assertEquals(afterMove1Count, manager.activeVirtualStroke!!.points.size)
+        assertEquals(afterMove1X, manager.cursorX, 0.001f)
+        assertTrue(manager.canUndoLiveMove)
+        assertTrue(manager.canRedoLiveMove)
+
+        // Redo once -> restores Move 2 and cursor tip
+        manager.executeAction(
+            action = ControllerAction.REDO,
+            onUndo = { globalUndoCount++ },
+            onRedo = { globalRedoCount++ },
+            onAdjustBrushSize = {},
+            onAdjustBrushOpacity = {},
+            onOpenColorPicker = {},
+            onZoomDelta = {},
+            onResetZoomPan = {},
+            onFlipH = {},
+            onSelectDrawTool = {},
+            onSelectEraserTool = {},
+        )
+        assertEquals(0, globalRedoCount)
+        assertEquals(afterMove2Count, manager.activeVirtualStroke!!.points.size)
+        assertEquals(afterMove2X, manager.cursorX, 0.001f)
+        assertFalse(manager.canRedoLiveMove)
+
+        // Undo twice -> steps back through Move 2 then Move 1 to initial point
+        assertTrue(manager.undoLiveMove())
+        assertTrue(manager.undoLiveMove())
+        assertEquals(1, manager.activeVirtualStroke!!.points.size)
+        assertEquals(0.10f, manager.cursorX, 0.001f)
+        assertFalse(manager.canUndoLiveMove)
+        assertTrue(manager.canRedoLiveMove)
+
+        // Drawing a new discrete step clears redo history
+        manager.moveCursorByCanvasDelta(0.05f, 0.00f, canvasRelative = false, discreteStep = true)
+        assertFalse(manager.canRedoLiveMove)
+        assertTrue(manager.canUndoLiveMove)
+
+        // Committing stroke clears live undo/redo stacks cleanly
+        manager.toggleModeStrokeLock(erase = false, brush = brush, onCommit = { committed.add(it) })
+        assertEquals(1, committed.size)
+        assertFalse(manager.canUndoLiveMove)
+        assertFalse(manager.canRedoLiveMove)
     }
 }

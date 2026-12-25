@@ -190,7 +190,10 @@ fun VirtualTouchpadSurface(
                         if (startedStrokeHere) {
                             isHoldingToDraw = false
                             manager.endStroke(latestCommit)
-                        } else if (!wasAlreadyLocked && !isTwoFinger && totalMove < 12f && elapsed < 260L) {
+                        } else {
+                            manager.endLiveMoveGesture()
+                        }
+                        if (!startedStrokeHere && !wasAlreadyLocked && !isTwoFinger && totalMove < 12f && elapsed < 260L) {
                             val now = System.currentTimeMillis()
                             if (latestCfg.doubleTapEnabled && now - lastTapMs < 320L) {
                                 manager.toggleEraseMode()
@@ -348,7 +351,7 @@ fun DirectionalDPad(
                         pressed = true
                         val stepNow: () -> Unit = {
                             val d = PointerMovementEngine.computeDirectionalStep(dx, dy, latestCfg, manager.isPrecisionActive)
-                            manager.moveCursorByCanvasDelta(d.x, d.y, canvasRelative = true)
+                            manager.moveCursorByCanvasDelta(d.x, d.y, canvasRelative = true, discreteStep = true)
                         }
                         stepNow()
                         val job = scope.launch {

@@ -63,6 +63,17 @@ class DrawingControllerManager(context: Context) {
         private set
     var lastInteractionMs by mutableLongStateOf(System.currentTimeMillis())
         private set
+    var canUndoLiveMove by mutableStateOf(false)
+        private set
+    var canRedoLiveMove by mutableStateOf(false)
+        private set
+
+    private var lastStrokeMoveMs: Long = 0L
+
+    private fun syncLiveHistoryFlags() {
+        canUndoLiveMove = dispatcher.canUndoLiveMove
+        canRedoLiveMove = dispatcher.canRedoLiveMove
+    }
 
     // Canvas transform synced from InteractiveAnimationCanvas layout
     var viewportTransform by mutableStateOf(
@@ -168,11 +179,57 @@ class DrawingControllerManager(context: Context) {
         cursorY = clamped.y
     }
 
+    fun beginLiveMoveGesture() {
+        markInteraction()
+        if (dispatcher.isStrokeActive) {
+            dispatcher.markLiveMoveCheckpoint()
+            syncLiveHistoryFlags()
+        }
+    }
+
+    fun endLiveMoveGesture() {
+        if (dispatcher.isStrokeActive) {
+            dispatcher.markLiveMoveCheckpoint()
+            syncLiveHistoryFlags()
+        }
+    }
+
+    fun undoLiveMove(): Boolean {
+        markInteraction()
+        val tip = dispatcher.undoLiveMove { activeVirtualStroke = it }
+        syncLiveHistoryFlags()
+        if (tip != null) {
+            val clamped = CanvasCoordinateMapper.clampCursor(tip.x, tip.y)
+            cursorX = clamped.x
+            cursorY = clamped.y
+            return true
+        }
+        return false
+    }
+
+    fun redoLiveMove(): Boolean {
+        markInteraction()
+        val tip = dispatcher.redoLiveMove { activeVirtualStroke = it }
+        syncLiveHistoryFlags()
+        if (tip != null) {
+            val clamped = CanvasCoordinateMapper.clampCursor(tip.x, tip.y)
+            cursorX = clamped.x
+            cursorY = clamped.y
+            return true
+        }
+        return false
+    }
+
     fun moveCursorByCanvasDelta(
         dxNorm: Float,
         dyNorm: Float,
         canvasRelative: Boolean = true,
+        discreteStep: Boolean = false,
     ) {
+        val now = System.currentTimeMillis()
+        if (dispatcher.isStrokeActive && (discreteStep || (lastStrokeMoveMs > 0L && now - lastStrokeMoveMs > 280L))) {
+            dispatcher.markLiveMoveCheckpoint()
+        }
         val mapped = CanvasCoordinateMapper.deltaNormToCanvasNorm(dxNorm, dyNorm, viewportTransform, canvasRelative)
         val clamped = CanvasCoordinateMapper.clampCursor(cursorX + mapped.x, cursorY + mapped.y)
         cursorX = clamped.x
@@ -183,8 +240,14 @@ class DrawingControllerManager(context: Context) {
                 normY = cursorY,
                 assistance = _store.value.strokeAssistance,
                 extraStabilization = activeExtraStabilization(),
+                nowMs = now,
                 onPreviewChanged = { activeVirtualStroke = it },
             )
+            if (discreteStep) {
+                dispatcher.markLiveMoveCheckpoint()
+            }
+            lastStrokeMoveMs = now
+            syncLiveHistoryFlags()
         }
         markInteraction()
     }
@@ -205,6 +268,7 @@ class DrawingControllerManager(context: Context) {
     ) {
         markInteraction()
         isDrawingHeld = true
+        lastStrokeMoveMs = System.currentTimeMillis()
         dispatcher.beginStroke(
             normX = cursorX,
             normY = cursorY,
@@ -215,21 +279,26 @@ class DrawingControllerManager(context: Context) {
             onPreviewChanged = { activeVirtualStroke = it },
             onSmudgeStart = onSmudgeStart,
         )
+        syncLiveHistoryFlags()
     }
 
     fun endStroke(onCommit: (StrokeElement) -> Unit) {
         isDrawingHeld = false
+        lastStrokeMoveMs = 0L
         dispatcher.endStroke(
             assistance = _store.value.strokeAssistance,
             onPreviewChanged = { activeVirtualStroke = it },
             onCommit = onCommit,
         )
+        syncLiveHistoryFlags()
     }
 
     fun cancelActiveStroke() {
         isDrawingHeld = false
         isDrawLocked = false
+        lastStrokeMoveMs = 0L
         dispatcher.cancelStroke { activeVirtualStroke = it }
+        syncLiveHistoryFlags()
     }
 
     fun toggleEraseMode() {
@@ -328,8 +397,8 @@ class DrawingControllerManager(context: Context) {
     // Config updates & resets
     fun updatePosition(type: ControllerType, pos: ControllerPosition) {
         val clamped = ControllerPosition(
-            xFrac = pos.xFrac.coerceIn(0.06f, 0.94f),
-            yFrac = pos.yFrac.coerceIn(0.10f, 0.92f),
+            xFrac = pos.xFrac.coerceIn(0.02f, 0.98f),
+            yFrac = pos.yFrac.coerceIn(0.02f, 0.98f),
         )
         updateStore { it.copy(positions = it.positions + (type to clamped)) }
     }
@@ -416,8 +485,8 @@ class DrawingControllerManager(context: Context) {
                 isEraseMode = true
                 onSelectEraserTool()
             }
-            ControllerAction.UNDO -> onUndo()
-            ControllerAction.REDO -> onRedo()
+            ControllerAction.UNDO -> undoLiveMove()
+            ControllerAction.REDO -> redoLiveMove()
             ControllerAction.BRUSH_SIZE_UP -> onAdjustBrushSize(+0.004f)
             ControllerAction.BRUSH_SIZE_DOWN -> onAdjustBrushSize(-0.004f)
             ControllerAction.BRUSH_OPACITY_UP -> onAdjustBrushOpacity(+0.10f)

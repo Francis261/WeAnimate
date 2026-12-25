@@ -26,9 +26,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.BurstMode
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ControlPointDuplicate
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Edit
@@ -204,7 +206,7 @@ fun SceneManagerDialog(
                                     modifier = Modifier.weight(1f),
                                 )
                                 ConceptBadge(
-                                    icon = Icons.Rounded.FilterNone,
+                                    icon = Icons.Rounded.BurstMode,
                                     accent = BrandPink,
                                     title = "Frame",
                                     desc = "1 moment of drawing",
@@ -558,7 +560,7 @@ private fun SceneRowCard(
                     Icon(Icons.Rounded.Edit, contentDescription = "Rename scene", tint = TextSecondary, modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = onDuplicate) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Duplicate scene", tint = TextSecondary, modifier = Modifier.size(17.dp))
+                    Icon(Icons.Rounded.ControlPointDuplicate, contentDescription = "Duplicate scene", tint = TextSecondary, modifier = Modifier.size(17.dp))
                 }
                 IconButton(onClick = onDelete, enabled = canDelete) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete scene", tint = if (canDelete) StudioError else TextSecondary.copy(alpha = 0.3f), modifier = Modifier.size(18.dp))

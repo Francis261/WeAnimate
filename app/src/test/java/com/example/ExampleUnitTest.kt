@@ -920,6 +920,13 @@ class ExampleUnitTest {
         assertEquals(listOf("R0", "R1", "R2", "R3"), afterDel.layers[2].frames.map { it.label })
         assertEquals(listOf("L0", "L1", "L2", "L3"), afterDel.layers[1].frames.map { it.label })
 
+        // Append blank frame after the last frame on Lip-Sync (layer 1)
+        val (afterAppend, appendIdx) = TimelineCellEngine.addBlankFrameOnLayer(base, layerIndex = 1, afterFrameIndex = base.frameCount - 1)
+        assertEquals(4, appendIdx)
+        assertEquals(5, afterAppend.frameCount)
+        assertEquals(listOf("L0", "L1", "L2", "L3", ""), afterAppend.layers[1].frames.map { it.label })
+        assertEquals(listOf("R0", "R1", "R2", "R3", ""), afterAppend.layers[2].frames.map { it.label })
+
         // 4. Same-layer reorder on Rain FX does NOT affect Lip-Sync or Snow FX
         val reordered = TimelineCellEngine.moveSingleCell(base, fromLayer = 2, fromFrame = 0, toLayer = 2, toFrame = 2)
         assertEquals(listOf("R1", "R2", "R0", "R3"), reordered.layers[2].frames.map { it.label })

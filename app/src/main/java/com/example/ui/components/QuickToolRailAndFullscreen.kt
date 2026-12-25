@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.rounded.AutoFixNormal
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.Colorize
@@ -46,7 +47,6 @@ import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.FilterNone
 import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.FormatColorFill
@@ -95,6 +95,9 @@ import com.example.data.model.DrawingTool
 import com.example.ui.theme.BrandPink
 import com.example.ui.theme.BrandPinkSoft
 import com.example.ui.theme.MonoFontFamily
+import androidx.compose.foundation.border
+import androidx.compose.ui.res.vectorResource
+import com.example.R
 import com.example.ui.theme.OnionPrevBlue
 import com.example.ui.theme.StudioOutline
 import com.example.ui.theme.StudioOutlineSubtle
@@ -190,7 +193,12 @@ fun DraggableQuickToolRail(
     activeTool: DrawingTool,
     drawingControllerActive: Boolean,
     isFullscreen: Boolean,
+    rulerActive: Boolean = false,
+    blurActive: Boolean = false,
+    highlightedToolId: String? = null,
     onSelectTool: (DrawingTool) -> Unit,
+    onToggleRuler: () -> Unit = {},
+    onSelectBlur: () -> Unit = {},
     onOpenDrawingController: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onClearFrame: () -> Unit,
@@ -255,6 +263,7 @@ fun DraggableQuickToolRail(
             icon = Icons.Rounded.Edit,
             contentDesc = "Draw",
             active = activeTool == DrawingTool.DRAW,
+            highlighted = highlightedToolId == "draw_brush",
             onClick = { onSelectTool(DrawingTool.DRAW) },
             testTag = "rail_draw",
         )
@@ -262,6 +271,7 @@ fun DraggableQuickToolRail(
             icon = Icons.Rounded.NearMe,
             contentDesc = "Select",
             active = activeTool == DrawingTool.SELECT,
+            highlighted = highlightedToolId == "sel_stroke",
             onClick = { onSelectTool(DrawingTool.SELECT) },
             testTag = "rail_select",
         )
@@ -270,6 +280,7 @@ fun DraggableQuickToolRail(
             contentDesc = "Drawing Controller",
             active = drawingControllerActive,
             activeColor = BrandPink,
+            highlighted = highlightedToolId == "rail_drawing_controller",
             onClick = onOpenDrawingController,
             testTag = "rail_drawing_controller",
         )
@@ -278,6 +289,7 @@ fun DraggableQuickToolRail(
             contentDesc = if (isFullscreen) "Exit Full Screen" else "Full Screen",
             active = isFullscreen,
             activeColor = BrandPink,
+            highlighted = highlightedToolId == "rail_fullscreen",
             onClick = onToggleFullscreen,
             testTag = "rail_fullscreen",
         )
@@ -285,8 +297,27 @@ fun DraggableQuickToolRail(
             icon = Icons.Rounded.Colorize,
             contentDesc = "Eyedropper",
             active = activeTool == DrawingTool.EYEDROPPER,
+            highlighted = highlightedToolId == "col_pick",
             onClick = { onSelectTool(DrawingTool.EYEDROPPER) },
             testTag = "rail_eyedropper",
+        )
+        QuickRailIconButton(
+            icon = Icons.Rounded.Straighten,
+            contentDesc = "Ruler",
+            active = rulerActive,
+            activeColor = OnionPrevBlue,
+            highlighted = highlightedToolId == "draw_ruler",
+            onClick = onToggleRuler,
+            testTag = "rail_ruler",
+        )
+        QuickRailIconButton(
+            icon = Icons.Rounded.BlurOn,
+            contentDesc = "Blur",
+            active = blurActive,
+            activeColor = BrandPink,
+            highlighted = highlightedToolId == "draw_blur",
+            onClick = onSelectBlur,
+            testTag = "rail_blur",
         )
         QuickRailIconButton(
             icon = Icons.Outlined.Delete,
@@ -403,19 +434,25 @@ private fun QuickRailIconButton(
     onClick: () -> Unit,
     testTag: String,
     activeColor: Color = BrandPink,
+    highlighted: Boolean = false,
 ) {
     IconButton(onClick = onClick, modifier = Modifier.testTag(testTag)) {
         Box(
             modifier = Modifier
                 .size(34.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(if (active) activeColor else Color.Transparent),
+                .background(if (active) activeColor else if (highlighted) OnionPrevBlue.copy(alpha = 0.18f) else Color.Transparent)
+                .border(
+                    width = if (highlighted) 2.dp else 0.dp,
+                    color = if (highlighted) OnionPrevBlue else Color.Transparent,
+                    shape = RoundedCornerShape(10.dp),
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDesc,
-                tint = if (active) Color.White else TextSecondary,
+                tint = if (active) Color.White else if (highlighted) OnionPrevBlue else TextSecondary,
                 modifier = Modifier.size(19.dp),
             )
         }
@@ -482,11 +519,15 @@ fun FullscreenCanvasHudAndSheet(
     gridEnabled: Boolean,
     flipHorizontal: Boolean,
     drawingControllerActive: Boolean,
+    rulerActive: Boolean = false,
+    blurActive: Boolean = false,
     onToggleToolsSheet: () -> Unit,
     onCloseToolsSheet: () -> Unit,
     onToggleOrientation: () -> Unit,
     onExitFullscreen: () -> Unit,
     onSelectTool: (DrawingTool) -> Unit,
+    onToggleRuler: () -> Unit = {},
+    onSelectBlur: () -> Unit = {},
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onToggleOnion: () -> Unit,
@@ -635,10 +676,14 @@ fun FullscreenCanvasHudAndSheet(
                     gridEnabled = gridEnabled,
                     flipHorizontal = flipHorizontal,
                     drawingControllerActive = drawingControllerActive,
+                    rulerActive = rulerActive,
+                    blurActive = blurActive,
                     onClose = onCloseToolsSheet,
                     onToggleOrientation = onToggleOrientation,
                     onExitFullscreen = onExitFullscreen,
                     onSelectTool = onSelectTool,
+                    onToggleRuler = onToggleRuler,
+                    onSelectBlur = onSelectBlur,
                     onUndo = onUndo,
                     onRedo = onRedo,
                     onToggleOnion = onToggleOnion,
@@ -673,10 +718,14 @@ fun FullscreenCanvasHudAndSheet(
                     gridEnabled = gridEnabled,
                     flipHorizontal = flipHorizontal,
                     drawingControllerActive = drawingControllerActive,
+                    rulerActive = rulerActive,
+                    blurActive = blurActive,
                     onClose = onCloseToolsSheet,
                     onToggleOrientation = onToggleOrientation,
                     onExitFullscreen = onExitFullscreen,
                     onSelectTool = onSelectTool,
+                    onToggleRuler = onToggleRuler,
+                    onSelectBlur = onSelectBlur,
                     onUndo = onUndo,
                     onRedo = onRedo,
                     onToggleOnion = onToggleOnion,
@@ -705,10 +754,14 @@ private fun FullscreenToolsSheetContent(
     gridEnabled: Boolean,
     flipHorizontal: Boolean,
     drawingControllerActive: Boolean,
+    rulerActive: Boolean,
+    blurActive: Boolean,
     onClose: () -> Unit,
     onToggleOrientation: () -> Unit,
     onExitFullscreen: () -> Unit,
     onSelectTool: (DrawingTool) -> Unit,
+    onToggleRuler: () -> Unit,
+    onSelectBlur: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onToggleOnion: () -> Unit,
@@ -825,7 +878,9 @@ private fun FullscreenToolsSheetContent(
                     FsActionChip(Icons.AutoMirrored.Rounded.Undo, "Undo", false, enabled = canUndo, onClick = onUndo, tag = "fs_undo_btn")
                     FsActionChip(Icons.AutoMirrored.Rounded.Redo, "Redo", false, enabled = canRedo, onClick = onRedo, tag = "fs_redo_btn")
                     FsActionChip(Icons.Rounded.Gamepad, "Controller", drawingControllerActive, onClick = onOpenDrawingController, tag = "fs_controller_btn")
-                    FsActionChip(Icons.Rounded.FilterNone, "Onion", onionEnabled, activeTint = OnionPrevBlue, onClick = onToggleOnion, tag = "fs_onion_btn")
+                    FsActionChip(Icons.Rounded.Straighten, "Ruler", rulerActive, activeTint = OnionPrevBlue, onClick = onToggleRuler, tag = "fs_ruler_btn")
+                    FsActionChip(Icons.Rounded.BlurOn, "Blur", blurActive, activeTint = OnionPrevBlue, onClick = onSelectBlur, tag = "fs_blur_btn")
+                    FsActionChip(ImageVector.vectorResource(R.drawable.ic_onion_skin), "Onion", onionEnabled, activeTint = OnionPrevBlue, onClick = onToggleOnion, tag = "fs_onion_btn")
                     FsActionChip(Icons.Rounded.GridOn, "Grid", gridEnabled, onClick = onToggleGrid, tag = "fs_grid_btn")
                     FsActionChip(Icons.Rounded.Flip, "Flip", flipHorizontal, onClick = onToggleFlipH, tag = "fs_flip_btn")
                     FsActionChip(Icons.Rounded.FitScreen, "Fit", false, onClick = onResetZoom, tag = "fs_fit_btn")

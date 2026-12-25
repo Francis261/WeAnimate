@@ -69,19 +69,20 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixNormal
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.ControlPointDuplicate
 import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.FilterNone
 import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Flip
@@ -104,6 +105,8 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.RotateRight
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -118,6 +121,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -128,10 +132,13 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -176,12 +183,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.offset
+import com.example.R
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AudioTrackData
@@ -249,10 +258,14 @@ import com.example.ui.components.DockSnapPreviewOverlay
 import com.example.ui.components.DraggableQuickToolRail
 import com.example.ui.components.FullscreenCanvasHudAndSheet
 import com.example.ui.components.QuickToolDockEdge
+import com.example.ui.components.BottomBarCategory
+import com.example.ui.components.TOOL_SEARCH_HIGHLIGHT_DURATION_MS
 import com.example.ui.components.TextAnimationDialog
 import com.example.ui.components.TextInspectorContent
 import com.example.ui.components.TextSubTab
 import com.example.ui.components.TextToAudioDialog
+import com.example.ui.components.ToolSearchDialog
+import com.example.ui.components.ToolSearchEntry
 import com.example.ui.components.WideInspectorTab
 import com.example.ui.components.WideLeftToolSidebar
 import com.example.ui.components.WideRightInspectorSidebar
@@ -280,6 +293,7 @@ import com.example.ui.theme.TextTertiary
 import com.example.data.model.ControllerType
 import com.example.engine.DrawingControllerManager
 import com.example.engine.DrawingInputDispatcher
+import com.example.ui.components.AddLayerTypeDialog
 import com.example.ui.components.vdc.DirectionalSettingsSheet
 import com.example.ui.components.vdc.HybridSettingsSheet
 import com.example.ui.components.vdc.JoystickSettingsSheet
@@ -312,10 +326,25 @@ fun EditorScreen(
     var showFullscreenToolsSheet by remember { mutableStateOf(false) }
     var fullscreenLandscapeRequested by remember { mutableStateOf(false) }
     var wideLeftRailOnRight by remember { mutableStateOf(false) }
+    var showToolSearchDialog by remember { mutableStateOf(false) }
+    var highlightedToolId by remember { mutableStateOf<String?>(null) }
+    var highlightNonce by remember { mutableIntStateOf(0) }
+    var forcedBottomCategory by remember { mutableStateOf<BottomBarCategory?>(null) }
+    var forcedCategoryNonce by remember { mutableIntStateOf(0) }
+    var quickRenameTargetId by remember { mutableStateOf<String?>(null) }
+    var quickRenameDraft by remember { mutableStateOf("") }
+    var quickRenameFolderDraft by remember { mutableStateOf("") }
+    var showAddLayerDialog by remember { mutableStateOf(false) }
 
     val vdcManager = remember(context) { DrawingControllerManager(context) }
     val vdcStore by vdcManager.store.collectAsStateWithLifecycle()
 
+    LaunchedEffect(highlightNonce) {
+        if (highlightNonce > 0) {
+            kotlinx.coroutines.delay(TOOL_SEARCH_HIGHLIGHT_DURATION_MS)
+            highlightedToolId = null
+        }
+    }
     LaunchedEffect(state.currentFrameIndex, state.activeLayerIndex, state.project?.id) {
         vdcManager.cancelActiveStroke()
     }
@@ -425,7 +454,42 @@ fun EditorScreen(
 
     LaunchedEffect(state.statusMessage) {
         state.statusMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
+            val pendingUndo = state.pendingAssetUndoSnapshot != null && !state.showAssetLibrarySheet
+            val savedAssetId = state.lastSavedNewAssetId
+            when {
+                pendingUndo -> {
+                    val res = snackbarHostState.showSnackbar(
+                        message = msg,
+                        actionLabel = "Undo",
+                        duration = SnackbarDuration.Long,
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        viewModel.undoLastAssetMutation()
+                    } else {
+                        viewModel.clearPendingAssetUndo()
+                    }
+                }
+                savedAssetId != null -> {
+                    val res = snackbarHostState.showSnackbar(
+                        message = msg,
+                        actionLabel = "Rename",
+                        duration = SnackbarDuration.Long,
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        val asset = state.symbols.firstOrNull { it.id == savedAssetId }
+                        if (asset != null) {
+                            quickRenameTargetId = asset.id
+                            quickRenameDraft = asset.name
+                            quickRenameFolderDraft = asset.folder
+                        }
+                    } else {
+                        viewModel.clearLastSavedNewAssetId()
+                    }
+                }
+                else -> {
+                    snackbarHostState.showSnackbar(msg)
+                }
+            }
             viewModel.clearStatusMessage()
         }
     }
@@ -512,6 +576,7 @@ fun EditorScreen(
                 brushStyle = state.brushStyle,
                 brushStabilizer = state.brushStabilizer,
                 brushTuning = state.brushTuning,
+                blurStrength = state.blurStrength,
                 shapeKind = state.shapeKind,
                 shapeFilled = state.shapeFilled,
                 gradientStyle = state.gradientStyle,
@@ -554,6 +619,12 @@ fun EditorScreen(
                     hit
                 },
                 onDragStart = { viewModel.recordUndoCheckpoint(if (state.activeTool == DrawingTool.TEXT) "Move text" else "Move element") },
+                onRulerGesture = { cx, cy, angle ->
+                    viewModel.updateGuideConfig { it.copy(centerX = cx, centerY = cy, angleDeg = angle) }
+                },
+                onGuideGesture = { nextGuide ->
+                    viewModel.updateGuideConfig { nextGuide }
+                },
                 onClearSelection = viewModel::clearSelection,
                 onSmudgeStart = viewModel::sampleColorForSmudge,
                 onLassoCommit = { poly ->
@@ -611,6 +682,8 @@ fun EditorScreen(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         viewModel.toggleGrid()
                     },
+                    onOpenToolSearch = { showToolSearchDialog = true },
+                    highlightedToolId = highlightedToolId,
                     onExportClick = { viewModel.setShowExportDialog(true) },
                     sceneTitle = if (isWide) "${project.title}  ·  ${project.activeSceneName}" else null,
                     onToggleWideSidebar = if (isWide) viewModel::toggleWideSidebar else null,
@@ -629,6 +702,8 @@ fun EditorScreen(
                         activeShape = state.shapeKind,
                         showRigOverlay = state.showRigOverlay,
                         showCrossSceneOnion = state.showCrossSceneOnion,
+                        rulerActive = project.guideConfig.mode == GuideMode.RULER,
+                        blurActive = state.activeTool == DrawingTool.DRAW && state.brushStyle == BrushStyle.BLUR_BRUSH,
                         drawingControllerActive = vdcStore.enabled,
                         isFullscreen = state.isFullscreenPreview,
                         dockedOnRight = wideLeftRailOnRight,
@@ -647,6 +722,8 @@ fun EditorScreen(
                                 }
                             }
                         },
+                        onToggleRuler = viewModel::toggleRuler,
+                        onSelectBlur = viewModel::selectBlurBrush,
                         onQuickShape = { shape ->
                             viewModel.setShapeKind(shape)
                             viewModel.selectTool(DrawingTool.SHAPES)
@@ -776,10 +853,16 @@ fun EditorScreen(
                                 },
                                 onClearSelectedCells = viewModel::clearTimelineCellSelection,
                                 onOpenMoveSelectedCells = { viewModel.setShowMoveCellsDialog(true) },
+                                onAddLayer = { showAddLayerDialog = true },
+                                onAddBlankFrameAtEndOnLayer = { layerIdx ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.addBlankFrameAtEndOnLayer(layerIdx)
+                                },
                                 onMoveSingleCell = { fl, ff, tl, tf ->
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     viewModel.moveSingleTimelineCell(fl, ff, tl, tf)
                                 },
+                                highlightedToolId = highlightedToolId,
                             )
                         }
                     }
@@ -884,6 +967,9 @@ fun EditorScreen(
                             activeTool = state.activeTool,
                             drawingControllerActive = vdcStore.enabled,
                             isFullscreen = state.isFullscreenPreview,
+                            rulerActive = project.guideConfig.mode == GuideMode.RULER,
+                            blurActive = state.activeTool == DrawingTool.DRAW && state.brushStyle == BrushStyle.BLUR_BRUSH,
+                            highlightedToolId = highlightedToolId,
                             onSelectTool = { tool ->
                                 when (tool) {
                                     DrawingTool.MEDIA -> photoPickerLauncher.launch(
@@ -892,6 +978,8 @@ fun EditorScreen(
                                     else -> viewModel.selectTool(tool)
                                 }
                             },
+                            onToggleRuler = viewModel::toggleRuler,
+                            onSelectBlur = viewModel::selectBlurBrush,
                             onOpenDrawingController = { vdcManager.showSelectorSheet = true },
                             onToggleFullscreen = viewModel::toggleFullscreenPreview,
                             onClearFrame = viewModel::clearActiveLayerOnCurrentFrame,
@@ -1071,10 +1159,16 @@ fun EditorScreen(
                     },
                     onClearSelectedCells = viewModel::clearTimelineCellSelection,
                     onOpenMoveSelectedCells = { viewModel.setShowMoveCellsDialog(true) },
+                    onAddLayer = { showAddLayerDialog = true },
+                    onAddBlankFrameAtEndOnLayer = { layerIdx ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.addBlankFrameAtEndOnLayer(layerIdx)
+                    },
                     onMoveSingleCell = { fl, ff, tl, tf ->
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         viewModel.moveSingleTimelineCell(fl, ff, tl, tf)
                     },
+                    highlightedToolId = highlightedToolId,
                 )
 
                 // 6. Hierarchical Slidable Bottom Tool Bar (with back-arrow sub-menus)
@@ -1098,6 +1192,9 @@ fun EditorScreen(
                     onSelectBrushStyle = viewModel::setBrushStyle,
                     onOpenBrushes = { viewModel.setShowBrushesSheet(true) },
                     quickBrushes = (state.recentBrushes + state.favoriteBrushes).distinct().take(8),
+                    rulerActive = project.guideConfig.mode == GuideMode.RULER,
+                    onToggleRuler = viewModel::toggleRuler,
+                    onSelectBlur = viewModel::selectBlurBrush,
                     onOpenColorPicker = { viewModel.setShowColorPicker(true) },
                     onSelectShapeKind = viewModel::setShapeKind,
                     onToggleShapeFilled = { viewModel.setShapeFilled(!state.shapeFilled) },
@@ -1186,6 +1283,9 @@ fun EditorScreen(
                     onOpenAiTextFx = { viewModel.setShowAiTextFxDialog(true) },
                     onRotateSelectedText = { viewModel.rotateSelectedTextBy(15f) },
                     onDuplicateSelectedText = viewModel::duplicateSelectedText,
+                    highlightedToolId = highlightedToolId,
+                    forceCategory = forcedBottomCategory,
+                    forceCategoryNonce = forcedCategoryNonce,
                 )
             } else {
                 PlaybackTransportBar(
@@ -1279,6 +1379,8 @@ fun EditorScreen(
                 gridEnabled = project.showGrid,
                 flipHorizontal = state.flipHorizontal,
                 drawingControllerActive = vdcStore.enabled,
+                rulerActive = project.guideConfig.mode == GuideMode.RULER,
+                blurActive = state.activeTool == DrawingTool.DRAW && state.brushStyle == BrushStyle.BLUR_BRUSH,
                 onToggleToolsSheet = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     showFullscreenToolsSheet = !showFullscreenToolsSheet
@@ -1298,6 +1400,8 @@ fun EditorScreen(
                     if (tool == DrawingTool.AUDIO) viewModel.setShowSfxMode(false)
                     viewModel.selectTool(tool)
                 },
+                onToggleRuler = viewModel::toggleRuler,
+                onSelectBlur = viewModel::selectBlurBrush,
                 onUndo = viewModel::undo,
                 onRedo = viewModel::redo,
                 onToggleOnion = viewModel::toggleOnionSkinQuick,
@@ -1343,6 +1447,7 @@ fun EditorScreen(
                     gradientStyle = state.gradientStyle,
                     gradientEndColorArgb = state.gradientEndColorArgb,
                     guideConfig = project.guideConfig,
+                    blurStrength = state.blurStrength,
                 )
             }
             VirtualControllerOverlayHost(
@@ -1495,9 +1600,20 @@ fun EditorScreen(
                 viewModel.insertSymbol(sym)
                 viewModel.closeAssetSheet()
             },
+            onInsertMyAssetElement = { el, label ->
+                viewModel.insertElementsToCanvas(listOf(el), label, closeSheets = true)
+            },
+            onReorderMyAssetElement = viewModel::reorderElementInSymbol,
+            onRemoveMyAssetElement = viewModel::removeElementFromSymbol,
+            onExtractMyAssetElement = viewModel::extractElementAsNewSymbol,
             onDeleteMyAsset = viewModel::deleteSymbol,
             onRenameMyAsset = viewModel::renameSymbol,
             onSetMyAssetFolder = viewModel::updateSymbolFolder,
+            onTogglePinMyAsset = viewModel::togglePinSymbol,
+            onMergeMyAssets = viewModel::mergeSelectedSymbols,
+            pendingUndoLabel = state.pendingAssetUndoLabel,
+            onUndoAssetMutation = viewModel::undoLastAssetMutation,
+            onDismissUndo = viewModel::clearPendingAssetUndo,
             onDuplicateMyAsset = viewModel::duplicateSymbol,
             onExportMyAssetPng = viewModel::exportSymbolAsPng,
             onImportPhotoSticker = {
@@ -1507,6 +1623,121 @@ fun EditorScreen(
             },
             onOpenAiGenerator = viewModel::openAiAssetDialog,
             onDismiss = viewModel::closeAssetSheet,
+        )
+    }
+    if (showAddLayerDialog && project != null) {
+        AddLayerTypeDialog(
+            hasAudioTrack = project.audioTrack != null,
+            hasReference = project.referenceImagePath != null,
+            hasVideoTrace = project.layers.any {
+                it.name.contains("Video", ignoreCase = true) || it.name.contains("Roto", ignoreCase = true)
+            },
+            sfxCount = project.sfxClips.size,
+            onDismiss = { showAddLayerDialog = false },
+            onSelectDrawingLayer = {
+                showAddLayerDialog = false
+                viewModel.addLayer()
+            },
+            onSelectTextLayer = {
+                showAddLayerDialog = false
+                viewModel.addNamedLayer("Text")
+                viewModel.selectTool(DrawingTool.TEXT)
+            },
+            onSelectAudioLayer = {
+                showAddLayerDialog = false
+                audioPickerLauncher.launch(arrayOf("audio/*"))
+            },
+            onSelectVoiceover = {
+                showAddLayerDialog = false
+                if (state.isRecordingVoice) {
+                    viewModel.stopVoiceRecording()
+                } else {
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECORD_AUDIO,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        viewModel.startVoiceRecording()
+                    } else {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+            },
+            onSelectSfx = {
+                showAddLayerDialog = false
+                sfxPickerLauncher.launch(arrayOf("audio/*"))
+            },
+            onSelectImageLayer = {
+                showAddLayerDialog = false
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onSelectReferenceLayer = {
+                showAddLayerDialog = false
+                referencePickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onSelectVideoTrace = {
+                showAddLayerDialog = false
+                videoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                )
+            },
+            onSelectCameraTrack = {
+                showAddLayerDialog = false
+                viewModel.setShowKeyframeDialog(true)
+            },
+        )
+    }
+    quickRenameTargetId?.let { targetId ->
+        AlertDialog(
+            onDismissRequest = {
+                quickRenameTargetId = null
+                viewModel.clearLastSavedNewAssetId()
+            },
+            containerColor = StudioSurfaceHigh,
+            title = { Text("Organize Saved Asset", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = quickRenameDraft,
+                        onValueChange = { quickRenameDraft = it.take(28) },
+                        singleLine = true,
+                        label = { Text("Asset name") },
+                        modifier = Modifier.fillMaxWidth().testTag("quick_rename_asset_input"),
+                    )
+                    OutlinedTextField(
+                        value = quickRenameFolderDraft,
+                        onValueChange = { quickRenameFolderDraft = it.take(24) },
+                        singleLine = true,
+                        label = { Text("Folder (optional)") },
+                        placeholder = { Text("e.g. Characters, Props, FX") },
+                        modifier = Modifier.fillMaxWidth().testTag("quick_folder_asset_input"),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.renameAndMoveSymbol(targetId, quickRenameDraft, quickRenameFolderDraft)
+                        quickRenameTargetId = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
+                    modifier = Modifier.testTag("quick_rename_asset_save"),
+                ) {
+                    Text("Save", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    quickRenameTargetId = null
+                    viewModel.clearLastSavedNewAssetId()
+                }) {
+                    Text("Skip", color = TextSecondary)
+                }
+            },
         )
     }
     if (state.showAiAssetDialog && project != null) {
@@ -1582,6 +1813,12 @@ fun EditorScreen(
             hasSelection = state.selectedElementId != null || state.selectedElementIds.isNotEmpty(),
             onSaveSymbol = viewModel::saveSelectionAsSymbol,
             onInsertSymbol = viewModel::insertSymbol,
+            onInsertSingleElement = { el, label ->
+                viewModel.insertElementsToCanvas(listOf(el), label, closeSheets = true)
+            },
+            onReorderSymbolElement = viewModel::reorderElementInSymbol,
+            onRemoveSymbolElement = viewModel::removeElementFromSymbol,
+            onExtractSymbolElement = viewModel::extractElementAsNewSymbol,
             onDeleteSymbol = viewModel::deleteSymbol,
             onDismiss = { viewModel.setShowSymbolDialog(false) },
         )
@@ -1904,6 +2141,134 @@ fun EditorScreen(
         )
         null -> Unit
     }
+
+    if (showToolSearchDialog) {
+        val currentProject = project
+        ToolSearchDialog(
+            onDismiss = { showToolSearchDialog = false },
+            onSelectTool = { entry: ToolSearchEntry ->
+                showToolSearchDialog = false
+                highlightedToolId = entry.id
+                highlightNonce += 1
+                entry.bottomCategory?.let { cat ->
+                    forcedBottomCategory = cat
+                    forcedCategoryNonce += 1
+                }
+                when (entry.id) {
+                    "draw_brush" -> viewModel.selectTool(DrawingTool.DRAW)
+                    "draw_brushes" -> viewModel.setShowBrushesSheet(true)
+                    "draw_eraser" -> viewModel.selectTool(DrawingTool.ERASER)
+                    "draw_ruler" -> viewModel.toggleRuler()
+                    "draw_blur" -> viewModel.selectBlurBrush()
+                    "draw_smudge" -> {
+                        viewModel.setBrushStyle(BrushStyle.SMUDGE)
+                        viewModel.selectTool(DrawingTool.DRAW)
+                    }
+                    "draw_cleanup" -> viewModel.setShowStrokeCleanupDialog(true)
+                    "draw_radial" -> viewModel.toggleRadialMenu()
+                    "cat_shapes" -> viewModel.selectTool(DrawingTool.SHAPES)
+                    "shape_oval" -> { viewModel.setShapeKind(ShapeKind.OVAL); viewModel.selectTool(DrawingTool.SHAPES) }
+                    "shape_rect" -> { viewModel.setShapeKind(ShapeKind.RECT); viewModel.selectTool(DrawingTool.SHAPES) }
+                    "shape_line" -> { viewModel.setShapeKind(ShapeKind.LINE); viewModel.selectTool(DrawingTool.SHAPES) }
+                    "shape_tri" -> { viewModel.setShapeKind(ShapeKind.TRIANGLE); viewModel.selectTool(DrawingTool.SHAPES) }
+                    "shape_star" -> { viewModel.setShapeKind(ShapeKind.STAR); viewModel.selectTool(DrawingTool.SHAPES) }
+                    "shape_arrow" -> { viewModel.setShapeKind(ShapeKind.ARROW); viewModel.selectTool(DrawingTool.SHAPES) }
+                    "shape_fill" -> {
+                        viewModel.setShapeFilled(!state.shapeFilled)
+                        viewModel.selectTool(DrawingTool.SHAPES)
+                    }
+                    "shape_grad" -> {
+                        val all = GradientStyle.entries
+                        viewModel.setGradientStyle(all[(all.indexOf(state.gradientStyle) + 1) % all.size])
+                        viewModel.selectTool(DrawingTool.SHAPES)
+                    }
+                    "sel_stroke" -> { viewModel.setSelectMode(SelectMode.STROKE); viewModel.selectTool(DrawingTool.SELECT) }
+                    "sel_lasso" -> { viewModel.setSelectMode(SelectMode.LASSO); viewModel.selectTool(DrawingTool.SELECT) }
+                    "sel_layer" -> { viewModel.setSelectMode(SelectMode.LAYER); viewModel.selectTool(DrawingTool.SELECT) }
+                    "sel_symbols" -> viewModel.setShowSymbolDialog(true)
+                    "txt_add" -> viewModel.openAddTextDialog()
+                    "txt_fonts" -> { viewModel.selectTool(DrawingTool.TEXT); viewModel.setTextSubTab(TextSubTab.FONTS) }
+                    "txt_styles" -> { viewModel.selectTool(DrawingTool.TEXT); viewModel.setTextSubTab(TextSubTab.STYLES) }
+                    "txt_effects" -> { viewModel.selectTool(DrawingTool.TEXT); viewModel.setTextSubTab(TextSubTab.EFFECTS) }
+                    "txt_motion" -> { viewModel.selectTool(DrawingTool.TEXT); viewModel.setTextSubTab(TextSubTab.MOTION) }
+                    "txt_anim" -> viewModel.setShowTextAnimDialog(true)
+                    "txt_tts" -> viewModel.setShowTextToAudioDialog(true)
+                    "txt_ai_fx" -> viewModel.setShowAiTextFxDialog(true)
+                    "txt_dup" -> viewModel.duplicateSelectedText()
+                    "col_fill" -> viewModel.selectTool(DrawingTool.FILL)
+                    "col_pick" -> viewModel.selectTool(DrawingTool.EYEDROPPER)
+                    "col_wheel" -> viewModel.setShowColorPicker(true)
+                    "col_palettes" -> viewModel.setShowPaletteSetsDialog(true)
+                    "asset_mine" -> viewModel.openAssetSheet(com.example.ui.components.AssetSheetTab.MY_ASSETS)
+                    "asset_library" -> viewModel.openAssetSheet(com.example.ui.components.AssetSheetTab.LIBRARY)
+                    "asset_ai" -> viewModel.openAiAssetDialog()
+                    "stg_onion" -> viewModel.selectTool(DrawingTool.ONION)
+                    "stg_layers" -> {
+                        viewModel.setShowLayerFxMode(false)
+                        viewModel.selectTool(DrawingTool.LAYERS)
+                    }
+                    "stg_fx" -> {
+                        viewModel.setShowLayerFxMode(true)
+                        viewModel.selectTool(DrawingTool.LAYERS)
+                    }
+                    "stg_guides" -> viewModel.selectTool(DrawingTool.GUIDES)
+                    "stg_cam" -> viewModel.selectTool(DrawingTool.CAMERA)
+                    "stg_rig" -> viewModel.setShowRigDialog(true)
+                    "stg_particles" -> viewModel.setShowParticleDialog(true)
+                    "stg_heatmap" -> viewModel.toggleMotionHeatmap()
+                    "stg_mini" -> viewModel.toggleMiniPreview()
+                    "stg_look" -> viewModel.setShowFinishingDialog(true)
+                    "stg_burst" -> viewModel.setShowActionBurstDialog(true)
+                    "stg_cel" -> viewModel.setShowCelShadeDialog(true)
+                    "stg_cycle" -> viewModel.setShowCycleGuideDialog(true)
+                    "stg_cleanup" -> viewModel.setShowLayerCleanupDialog(true)
+                    "tl_clone_frame" -> { /* Just highlight the Clone/Duplicate Frame button so user clicks it when ready */ }
+                    "tl_scenes" -> viewModel.setShowSceneManagerDialog(true)
+                    "tl_xsheet" -> viewModel.setShowXSheetDialog(true)
+                    "tl_story" -> viewModel.setShowStoryboardDialog(true)
+                    "tl_marker" -> viewModel.setShowMarkerDialog(true)
+                    "tl_beats" -> viewModel.setShowBeatSyncDialog(true)
+                    "tl_tween" -> viewModel.setShowTweenDialog(true)
+                    "tl_squash" -> viewModel.setShowSquashDialog(true)
+                    "tl_transitions" -> viewModel.setShowTransitionsDialog(true)
+                    "tl_motion" -> viewModel.setShowMotionPathDialog(true)
+                    "tl_loop" -> viewModel.setShowLoopCheckerDialog(true)
+                    "tl_stats" -> viewModel.setShowStatsDialog(true)
+                    "tl_history" -> viewModel.setShowHistoryDialog(true)
+                    "tl_ref" -> {
+                        if (currentProject?.referenceImagePath == null) {
+                            referencePickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        } else {
+                            viewModel.toggleReferenceOverlay()
+                        }
+                    }
+                    "med_audio" -> {
+                        viewModel.setShowSfxMode(false)
+                        viewModel.selectTool(DrawingTool.AUDIO)
+                    }
+                    "med_sfx" -> {
+                        viewModel.setShowSfxMode(true)
+                        viewModel.selectTool(DrawingTool.AUDIO)
+                    }
+                    "med_lipsync" -> viewModel.setShowLipSyncDialog(true)
+                    "med_photo" -> photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                    "med_trace" -> videoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                    )
+                    "rail_drawing_controller" -> vdcManager.showSelectorSheet = true
+                    "cat_ai" -> viewModel.setShowAiStudioDialog(true)
+                    "top_grid" -> viewModel.toggleGrid()
+                    "top_flip" -> viewModel.toggleFlipHorizontal()
+                    "rail_fullscreen" -> viewModel.toggleFullscreenPreview()
+                    "editor_export_button" -> viewModel.setShowExportDialog(true)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -1921,6 +2286,8 @@ private fun EditorTopBar(
     onToggleFlipH: () -> Unit,
     onToggleOnion: () -> Unit,
     onToggleGrid: () -> Unit,
+    onOpenToolSearch: () -> Unit = {},
+    highlightedToolId: String? = null,
     onExportClick: () -> Unit,
     sceneTitle: String? = null,
     onToggleWideSidebar: (() -> Unit)? = null,
@@ -1995,60 +2362,104 @@ private fun EditorTopBar(
                 }
             }
 
-            IconButton(onClick = onToggleOnion, modifier = Modifier.testTag("editor_onion_quick_toggle")) {
+            IconButton(
+                onClick = onOpenToolSearch,
+                modifier = Modifier.testTag("editor_tool_search_button"),
+            ) {
                 Box(
                     modifier = Modifier
                         .size(30.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (onionEnabled) OnionPrevBlue.copy(alpha = 0.2f) else Color.Transparent)
-                        .border(if (onionEnabled) 1.dp else 0.dp, if (onionEnabled) OnionPrevBlue else Color.Transparent, RoundedCornerShape(8.dp)),
+                        .background(OnionPrevBlue.copy(alpha = 0.14f))
+                        .border(1.dp, OnionPrevBlue.copy(alpha = 0.55f), RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        Icons.Rounded.FilterNone,
-                        contentDescription = "Toggle Onion Skin",
-                        tint = if (onionEnabled) OnionPrevBlue else TextSecondary,
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "Search Tools",
+                        tint = OnionPrevBlue,
                         modifier = Modifier.size(18.dp),
                     )
                 }
             }
 
             if (isWide) {
+                val flipHl = highlightedToolId == "top_flip"
                 IconButton(onClick = onToggleFlipH, modifier = Modifier.testTag("editor_flip_h_toggle")) {
-                    Icon(
-                        Icons.Rounded.Flip,
-                        contentDescription = "Flip Canvas Horizontally",
-                        tint = if (flipHorizontal) BrandPink else TextSecondary,
-                        modifier = Modifier.size(19.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(if (flipHl) 2.dp else 0.dp, if (flipHl) OnionPrevBlue else Color.Transparent, RoundedCornerShape(8.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Flip,
+                            contentDescription = "Flip Canvas Horizontally",
+                            tint = if (flipHorizontal || flipHl) BrandPink else TextSecondary,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                 }
+                val gridHl = highlightedToolId == "top_grid"
                 IconButton(onClick = onToggleGrid, modifier = Modifier.testTag("editor_grid_toggle")) {
-                    Icon(Icons.Rounded.GridOn, contentDescription = "Toggle Grid", tint = if (gridEnabled) BrandPinkSoft else TextSecondary, modifier = Modifier.size(19.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(if (gridHl) 2.dp else 0.dp, if (gridHl) OnionPrevBlue else Color.Transparent, RoundedCornerShape(8.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.GridOn, contentDescription = "Toggle Grid", tint = if (gridEnabled || gridHl) BrandPinkSoft else TextSecondary, modifier = Modifier.size(19.dp))
+                    }
                 }
                 IconButton(onClick = onResetZoom) {
                     Icon(Icons.Rounded.FitScreen, contentDescription = "Fit Canvas", tint = TextSecondary, modifier = Modifier.size(20.dp))
                 }
+                val dcHl = highlightedToolId == "rail_drawing_controller"
                 IconButton(
                     onClick = onOpenDrawingController,
                     modifier = Modifier.testTag("editor_drawing_controller_button"),
                 ) {
-                    Icon(
-                        Icons.Rounded.Gamepad,
-                        contentDescription = "Drawing Controller",
-                        tint = if (drawingControllerActive) BrandPink else TextSecondary,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(if (dcHl) 2.dp else 0.dp, if (dcHl) OnionPrevBlue else Color.Transparent, RoundedCornerShape(8.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Gamepad,
+                            contentDescription = "Drawing Controller",
+                            tint = if (drawingControllerActive || dcHl) BrandPink else TextSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             } else {
+                val moreHl = highlightedToolId == "top_grid" || highlightedToolId == "top_flip" || highlightedToolId == "stg_onion"
                 Box {
                     IconButton(onClick = { moreExpanded = true }, modifier = Modifier.testTag("editor_top_more_button")) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "More Tools", tint = TextSecondary)
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(if (moreHl) 2.dp else 0.dp, if (moreHl) OnionPrevBlue else Color.Transparent, RoundedCornerShape(8.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "More Tools", tint = if (moreHl) OnionPrevBlue else TextSecondary)
+                        }
                     }
                     DropdownMenu(
                         expanded = moreExpanded,
                         onDismissRequest = { moreExpanded = false },
                         containerColor = StudioSurfaceHigh,
                     ) {
+                        DropdownMenuItem(
+                            text = { Text(if (onionEnabled) "Hide Onion Skin" else "Show Onion Skin", color = if (onionEnabled) OnionPrevBlue else TextPrimary) },
+                            leadingIcon = { Icon(ImageVector.vectorResource(R.drawable.ic_onion_skin), contentDescription = null, tint = if (onionEnabled) OnionPrevBlue else TextSecondary) },
+                            onClick = { onToggleOnion(); moreExpanded = false },
+                        )
                         DropdownMenuItem(
                             text = { Text(if (gridEnabled) "Hide Grid" else "Show Grid", color = if (gridEnabled) BrandPink else TextPrimary) },
                             leadingIcon = { Icon(Icons.Rounded.GridOn, contentDescription = null, tint = if (gridEnabled) BrandPink else TextSecondary) },
@@ -2082,6 +2493,7 @@ private fun EditorTopBar(
                 onClick = onExportClick,
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
+                border = if (highlightedToolId == "editor_export_button") BorderStroke(2.dp, OnionPrevBlue) else null,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                 modifier = Modifier
                     .height(36.dp)
@@ -2369,6 +2781,44 @@ private fun BrushInspectorContent(state: EditorUiState, project: ProjectData, vi
         }
     }
 
+    if (state.activeTool == DrawingTool.DRAW && state.brushStyle == BrushStyle.BLUR_BRUSH) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BlurOn,
+                        contentDescription = "Blur Strength",
+                        tint = OnionPrevBlue,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text("Blur Strength", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = OnionPrevBlue)
+                }
+                Text(
+                    "${(state.blurStrength * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = MonoFontFamily,
+                    color = TextPrimary,
+                )
+            }
+            StudioSlimSlider(
+                value = state.blurStrength,
+                valueRange = 0.1f..1f,
+                accentColor = OnionPrevBlue,
+                onValueChange = viewModel::setBlurStrength,
+            )
+        }
+    }
+
     if (state.activeTool == DrawingTool.DRAW) {
         PaletteSwatchRow(
             palette = state.savedPalette,
@@ -2376,6 +2826,86 @@ private fun BrushInspectorContent(state: EditorUiState, project: ProjectData, vi
             onSelectColor = viewModel::setBrushColor,
             onOpenColorPicker = { viewModel.setShowColorPicker(true) },
         )
+    }
+
+    if (project.guideConfig.mode == GuideMode.RULER) {
+        val guide = project.guideConfig
+        Spacer(Modifier.height(2.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Straighten,
+                contentDescription = "Ruler active",
+                tint = OnionPrevBlue,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = "Ruler",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = OnionPrevBlue,
+            )
+            CompactPill(
+                label = if (guide.snapEnabled) "Snap ON" else "Snap OFF",
+                active = guide.snapEnabled,
+                accent = BrandPink,
+                onClick = { viewModel.updateGuideConfig { it.copy(snapEnabled = !it.snapEnabled) } },
+            )
+            CompactPill(
+                label = "Guides",
+                active = false,
+                accent = OnionPrevBlue,
+                onClick = { viewModel.selectTool(DrawingTool.GUIDES) },
+            )
+            Spacer(Modifier.weight(1f))
+            CompactPill(
+                label = "Off",
+                active = false,
+                accent = TextSecondary,
+                onClick = { viewModel.updateGuideConfig { it.copy(mode = GuideMode.OFF) } },
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Angle", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    Text("${guide.angleDeg.roundToInt()}°", style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily, color = OnionPrevBlue)
+                }
+                StudioSlimSlider(
+                    value = guide.angleDeg,
+                    valueRange = -90f..90f,
+                    accentColor = OnionPrevBlue,
+                    onValueChange = { v -> viewModel.updateGuideConfig { it.copy(angleDeg = v) } },
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("X", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    Text("${(guide.centerX * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily, color = TextPrimary)
+                }
+                StudioSlimSlider(
+                    value = guide.centerX,
+                    valueRange = 0.05f..0.95f,
+                    accentColor = BrandPink,
+                    onValueChange = { v -> viewModel.updateGuideConfig { it.copy(centerX = v) } },
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Y", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    Text("${(guide.centerY * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily, color = TextPrimary)
+                }
+                StudioSlimSlider(
+                    value = guide.centerY,
+                    valueRange = 0.05f..0.95f,
+                    accentColor = BrandPink,
+                    onValueChange = { v -> viewModel.updateGuideConfig { it.copy(centerY = v) } },
+                )
+            }
+        }
     }
 }
 
@@ -2527,6 +3057,13 @@ private fun TransformInspectorContent(state: EditorUiState, project: ProjectData
             val hasAnyGroup = selectedEls.any { !it.groupId.isNullOrBlank() }
             val distinctGroups = selectedEls.mapNotNull { it.groupId }.distinct()
             val isSingleGroup = selectedEls.size > 1 && distinctGroups.size == 1 && selectedEls.all { it.groupId == distinctGroups.first() }
+            val canShowSaveToAssets = selectedEls.size == 1 || isSingleGroup
+            val isAlreadySavedAsset = remember(selectedEls, state.symbols) {
+                canShowSaveToAssets && com.example.engine.AssetSignature.isAlreadySaved(
+                    elements = selectedEls,
+                    savedElementsList = state.symbols.map { it.elements },
+                )
+            }
 
             Row(
                 modifier = Modifier
@@ -2586,6 +3123,82 @@ private fun TransformInspectorContent(state: EditorUiState, project: ProjectData
                             contentDescription = "Group Selection",
                             tint = if (isLocked) TextTertiary else OnionPrevBlue,
                             modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
+                if (canShowSaveToAssets) {
+                    var showSaveChoiceDialog by remember { mutableStateOf(false) }
+                    val linkedExistingAsset = remember(selectedEls, state.symbols, state.lastLinkedAssetId, state.lastLinkedSelectionIds) {
+                        val linkedId = state.lastLinkedAssetId ?: return@remember null
+                        if (selectedEls.none { it.id in state.lastLinkedSelectionIds }) return@remember null
+                        state.symbols.firstOrNull { it.id == linkedId }
+                    }
+                    IconButton(
+                        onClick = {
+                            if (linkedExistingAsset != null) {
+                                showSaveChoiceDialog = true
+                            } else {
+                                viewModel.saveSelectedDrawingToMyAssets()
+                            }
+                        },
+                        enabled = !isAlreadySavedAsset,
+                        modifier = Modifier.testTag("select_save_to_assets_button"),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isAlreadySavedAsset) Color.Transparent else BrandPink.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Save,
+                                contentDescription = if (isAlreadySavedAsset) "Already saved to My Assets" else "Save to My Assets",
+                                tint = if (isAlreadySavedAsset) TextTertiary.copy(alpha = 0.45f) else BrandPink,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                    if (showSaveChoiceDialog && linkedExistingAsset != null) {
+                        AlertDialog(
+                            onDismissRequest = { showSaveChoiceDialog = false },
+                            containerColor = StudioSurfaceHigh,
+                            title = {
+                                Text(
+                                    text = "Save Changes to Asset",
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = "You edited a copy of \"${linkedExistingAsset.name}\". Would you like to update it or save a brand-new asset?",
+                                    color = TextSecondary,
+                                )
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        showSaveChoiceDialog = false
+                                        viewModel.updateSymbolElementsFromSelection(linkedExistingAsset.id)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
+                                    modifier = Modifier.testTag("save_asset_update_existing_btn"),
+                                ) {
+                                    Text("Update Existing", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(
+                                    onClick = {
+                                        showSaveChoiceDialog = false
+                                        viewModel.saveSelectedDrawingToMyAssets()
+                                    },
+                                    modifier = Modifier.testTag("save_asset_as_new_btn"),
+                                ) {
+                                    Text("Save as New", color = OnionPrevBlue, fontWeight = FontWeight.SemiBold)
+                                }
+                            },
                         )
                     }
                 }
@@ -2661,7 +3274,7 @@ private fun TransformInspectorContent(state: EditorUiState, project: ProjectData
                     Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Selected", tint = OnionPrevBlue, modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = viewModel::duplicateSelectedStroke) {
-                    Icon(Icons.Rounded.FilterNone, contentDescription = "Duplicate Selected", tint = TextPrimary, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.ControlPointDuplicate, contentDescription = "Duplicate Selected", tint = TextPrimary, modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = { viewModel.setShowColorPicker(true) }, enabled = !isLocked) {
                     Icon(Icons.Rounded.ColorLens, contentDescription = "Recolor Stroke", tint = if (isLocked) TextTertiary else BrandPink)
@@ -3445,13 +4058,16 @@ private fun MultiLayerTimeline(
     onClearSelectedCells: () -> Unit = {},
     onOpenMoveSelectedCells: () -> Unit = {},
     onMoveSingleCell: (Int, Int, Int, Int) -> Unit = { _, _, _, _ -> },
+    onAddLayer: () -> Unit = {},
+    onAddBlankFrameAtEndOnLayer: (Int) -> Unit = {},
+    highlightedToolId: String? = null,
 ) {
     val curHold = project.effectiveHoldForFrame(currentFrameIndex)
     val scenes = remember(project, project.scenes, project.activeSceneIndex, project.frameCount, project.backgroundColorArgb, project.layers) {
         project.normalizedScenes()
     }
     val activeSceneIdx = project.activeSceneIndex.coerceIn(0, scenes.lastIndex)
-    val timelineHeight = if (project.audioTrack != null) 210.dp else 184.dp
+    val timelineHeight = if (project.audioTrack != null) 232.dp else 206.dp
 
     Surface(
         color = StudioSurface,
@@ -3626,8 +4242,27 @@ private fun MultiLayerTimeline(
                         Text("Tween", style = MaterialTheme.typography.labelSmall, color = BrandPinkSoft, fontWeight = FontWeight.Bold)
                     }
                 }
-                IconButton(onClick = onDuplicateFrame) {
-                    Icon(Icons.Rounded.FilterNone, contentDescription = "Duplicate Frame", tint = TextSecondary, modifier = Modifier.size(15.dp))
+                val dupFrameHighlighted = highlightedToolId == "tl_clone_frame"
+                IconButton(onClick = onDuplicateFrame, modifier = Modifier.testTag("timeline_duplicate_frame_btn")) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (dupFrameHighlighted) OnionPrevBlue.copy(alpha = 0.18f) else Color.Transparent)
+                            .border(
+                                width = if (dupFrameHighlighted) 2.dp else 0.dp,
+                                color = if (dupFrameHighlighted) OnionPrevBlue else Color.Transparent,
+                                shape = RoundedCornerShape(7.dp),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.ControlPointDuplicate,
+                            contentDescription = "Duplicate Frame",
+                            tint = if (dupFrameHighlighted) OnionPrevBlue else TextSecondary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
                 IconButton(
                     onClick = { onMoveFrame(-1) },
@@ -3677,6 +4312,19 @@ private fun MultiLayerTimeline(
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 7.dp)) {
                         Icon(Icons.Rounded.Add, contentDescription = "Add Frame", tint = Color.White, modifier = Modifier.size(13.dp))
                         Text("Frame", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Surface(
+                    onClick = onAddLayer,
+                    shape = RoundedCornerShape(7.dp),
+                    color = StudioSurface,
+                    border = BorderStroke(1.dp, OnionPrevBlue),
+                    modifier = Modifier.height(26.dp).testTag("timeline_add_layer_top"),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 7.dp)) {
+                        Icon(Icons.Rounded.Layers, contentDescription = "Add Layer or Track", tint = OnionPrevBlue, modifier = Modifier.size(12.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("+ Layer", style = MaterialTheme.typography.labelSmall, color = OnionPrevBlue, fontWeight = FontWeight.Bold)
                     }
                 }
                 val isKeyframeHere = (project.layers.getOrNull(activeLayerIndex)?.frames?.getOrNull(currentFrameIndex)?.tag == FrameTag.KEY) ||
@@ -3735,6 +4383,15 @@ private fun MultiLayerTimeline(
             var viewportWidthPx by remember { mutableIntStateOf(0) }
             val layersTopDown = project.layers.indices.reversed().toList()
             val rowHeight = if (layersTopDown.size <= 2) 46.dp else 36.dp
+            var prevLayerCount by remember { mutableIntStateOf(project.layers.size) }
+
+            // Auto-scroll to the top (newest layer) whenever a timeline track is added
+            LaunchedEffect(project.layers.size) {
+                if (project.layers.size > prevLayerCount) {
+                    vScroll.animateScrollTo(0)
+                }
+                prevLayerCount = project.layers.size
+            }
 
             // Keep newly added or selected frames smoothly visible when off-screen
             LaunchedEffect(currentFrameIndex, project.frameCount, viewportWidthPx) {
@@ -3815,6 +4472,38 @@ private fun MultiLayerTimeline(
                         modifier = Modifier.width(92.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
+                        // Prominent + Layer button placed at the TOP above all layer rows
+                        Surface(
+                            onClick = onAddLayer,
+                            shape = RoundedCornerShape(8.dp),
+                            color = OnionPrevBlue.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, OnionPrevBlue.copy(alpha = 0.78f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(28.dp)
+                                .testTag("timeline_add_layer_btn"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier.padding(horizontal = 6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = "Add Layer or Track",
+                                    tint = OnionPrevBlue,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = "Add Layer",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = OnionPrevBlue,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                         layersTopDown.forEach { layerIdx ->
                             val layer = project.layers[layerIdx]
                             val isActiveLayer = layerIdx == activeLayerIndex
@@ -3872,9 +4561,56 @@ private fun MultiLayerTimeline(
                             .testTag("timeline_frame_scroll"),
                     ) {
                         Column(
-                            modifier = Modifier.onGloballyPositioned { gridOriginInRoot = it.positionInRoot() },
                             verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
+                            // Aligned frame number ruler matching the 28.dp + Layer button on the left
+                            Row(
+                                modifier = Modifier.height(28.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                for (fIdx in 0 until project.frameCount) {
+                                    val hold = project.effectiveHoldForFrame(fIdx)
+                                    val cellWidth = (46 + (hold - 1) * 18).coerceAtMost(118).dp
+                                    val isCurrent = fIdx == currentFrameIndex
+                                    Surface(
+                                        onClick = { onSelectFrame(fIdx) },
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (isCurrent) BrandPink.copy(alpha = 0.24f) else StudioSurfaceHigh.copy(alpha = 0.6f),
+                                        border = BorderStroke(
+                                            width = if (isCurrent) 1.dp else 0.5.dp,
+                                            color = if (isCurrent) BrandPink else StudioOutlineSubtle,
+                                        ),
+                                        modifier = Modifier.width(cellWidth).fillMaxHeight(),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = "F${fIdx + 1}",
+                                                fontSize = 9.sp,
+                                                fontFamily = MonoFontFamily,
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isCurrent) BrandPinkSoft else TextSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier.width(44.dp).fillMaxHeight(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "+ New",
+                                        fontSize = 8.5.sp,
+                                        fontFamily = MonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TextTertiary,
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.onGloballyPositioned { gridOriginInRoot = it.positionInRoot() },
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
                             layersTopDown.forEach { layerIdx ->
                                 val layer = project.layers[layerIdx]
                                 Row(
@@ -4059,7 +4795,31 @@ private fun MultiLayerTimeline(
                                             }
                                         }
                                     }
+                                    // End-of-row Add Frame button placed right after the last frame in this layer
+                                    Surface(
+                                        onClick = { onAddBlankFrameAtEndOnLayer(layerIdx) },
+                                        shape = RoundedCornerShape(7.dp),
+                                        color = if (layerIdx == activeLayerIndex) BrandPink.copy(alpha = 0.16f) else StudioSurfaceHigh,
+                                        border = BorderStroke(
+                                            width = 1.dp,
+                                            color = if (layerIdx == activeLayerIndex) BrandPink.copy(alpha = 0.78f) else StudioOutline,
+                                        ),
+                                        modifier = Modifier
+                                            .width(44.dp)
+                                            .fillMaxHeight()
+                                            .testTag("timeline_row_add_frame_$layerIdx"),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                Icons.Rounded.Add,
+                                                contentDescription = "Add frame to ${layer.name}",
+                                                tint = if (layerIdx == activeLayerIndex) BrandPinkSoft else TextSecondary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
                                 }
+                            }
                             }
                         }
                     }
@@ -4186,7 +4946,7 @@ private fun BottomToolStrip(
         Triple(DrawingTool.EYEDROPPER, Icons.Rounded.Colorize, "Pick"),
         Triple(DrawingTool.ERASER, Icons.Rounded.AutoFixNormal, "Eraser"),
         Triple(DrawingTool.LAYERS, Icons.Rounded.Layers, "Layers"),
-        Triple(DrawingTool.ONION, Icons.Rounded.FilterNone, "Onion"),
+        Triple(DrawingTool.ONION, ImageVector.vectorResource(R.drawable.ic_onion_skin), "Onion"),
         Triple(DrawingTool.GUIDES, Icons.Rounded.Straighten, "Guides"),
         Triple(DrawingTool.CAMERA, Icons.Rounded.Videocam, "Camera"),
         Triple(DrawingTool.AUDIO, Icons.Rounded.MusicNote, "Audio"),

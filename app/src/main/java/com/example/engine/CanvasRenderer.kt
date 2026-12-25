@@ -16,6 +16,7 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -58,8 +59,59 @@ object CanvasRenderer {
         }
     }
 
+    private val layerFxCache = object : LinkedHashMap<String, Bitmap>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean {
+            return size > 8
+        }
+    }
+
     fun clearImageCache() {
         bitmapCache.clear()
+        layerFxCache.clear()
+    }
+
+    internal fun clearLayerFxCache() {
+        layerFxCache.clear()
+    }
+
+    internal fun layerFxCacheSize(): Int = layerFxCache.size
+
+    private fun computeFrameElementsKey(
+        layerId: String,
+        frameIndex: Int,
+        bmpW: Int,
+        bmpH: Int,
+        elements: List<StrokeElement>,
+    ): String {
+        var h = 1125899906842597L
+        for (el in elements) {
+            h = h * 31L + el.id.hashCode()
+            h = h * 31L + el.points.size
+            h = h * 31L + el.colorArgb
+            h = h * 31L + java.lang.Float.floatToIntBits(el.strokeWidthNorm)
+            h = h * 31L + java.lang.Float.floatToIntBits(el.opacity)
+            h = h * 31L + el.brushStyle.ordinal
+            h = h * 31L + if (el.isEraser) 1 else 0
+            h = h * 31L + java.lang.Float.floatToIntBits(el.blurStrength)
+            el.points.firstOrNull()?.let {
+                h = h * 31L + java.lang.Float.floatToIntBits(it.x)
+                h = h * 31L + java.lang.Float.floatToIntBits(it.y)
+            }
+            if (el.points.size > 2) {
+                val mid = el.points[el.points.size / 2]
+                h = h * 31L + java.lang.Float.floatToIntBits(mid.x)
+                h = h * 31L + java.lang.Float.floatToIntBits(mid.y)
+            }
+            el.points.lastOrNull()?.let {
+                h = h * 31L + java.lang.Float.floatToIntBits(it.x)
+                h = h * 31L + java.lang.Float.floatToIntBits(it.y)
+            }
+            el.fillColorArgb?.let { h = h * 31L + it }
+            el.textContent?.let { h = h * 31L + it.hashCode() }
+            el.shapeKind?.let { h = h * 31L + it.ordinal }
+            el.fillBitmapPath?.let { h = h * 31L + it.hashCode() }
+        }
+        return "$layerId|$frameIndex|${bmpW}x${bmpH}|${elements.size}|$h"
     }
 
     private fun loadBitmapCached(path: String): Bitmap? {
@@ -785,6 +837,33 @@ object CanvasRenderer {
         canvas.drawCircle(jx, jy, 10f, ringPaint)
     }
 
+    fun rulerHandlesNorm(guide: GuideConfig, width: Float, height: Float): Pair<Pair<Float, Float>, Pair<Float, Float>> {
+        val safeW = width.coerceAtLeast(1f)
+        val safeH = height.coerceAtLeast(1f)
+        val handleDistPx = min(safeW, safeH) * 0.34f
+        val rad = Math.toRadians(guide.angleDeg.toDouble())
+        val dx = (cos(rad) * handleDistPx).toFloat() / safeW
+        val dy = (sin(rad) * handleDistPx).toFloat() / safeH
+        return (guide.centerX - dx to guide.centerY - dy) to (guide.centerX + dx to guide.centerY + dy)
+    }
+
+    fun computeRulerAngleDeg(
+        centerX: Float,
+        centerY: Float,
+        pointerX: Float,
+        pointerY: Float,
+        width: Float,
+        height: Float,
+    ): Float {
+        val dxPx = (pointerX - centerX) * width.coerceAtLeast(1f)
+        val dyPx = (pointerY - centerY) * height.coerceAtLeast(1f)
+        if (hypot(dxPx, dyPx) < 1f) return 0f
+        var deg = Math.toDegrees(atan2(dyPx.toDouble(), dxPx.toDouble())).toFloat()
+        while (deg > 90f) deg -= 180f
+        while (deg < -90f) deg += 180f
+        return deg.coerceIn(-90f, 90f)
+    }
+
     private fun drawGuides(canvas: Canvas, width: Float, height: Float, guide: GuideConfig) {
         val cx = guide.centerX * width
         val cy = guide.centerY * height
@@ -828,14 +907,56 @@ object CanvasRenderer {
                     tx += tickStep
                     ti++
                 }
-                // Pivot handle
+                // Rotation end-handles
+                val handleDist = min(width, height) * 0.34f
+                val handleBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(215, 19, 19, 26)
+                    style = Paint.Style.FILL
+                }
+                val handleRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accent
+                    strokeWidth = 3f
+                    style = Paint.Style.STROKE
+                }
+                val handleArc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    strokeWidth = 2f
+                    style = Paint.Style.STROKE
+                    strokeCap = Paint.Cap.ROUND
+                }
+                val handleCore = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accent
+                    style = Paint.Style.FILL
+                }
+                for (sign in floatArrayOf(-1f, 1f)) {
+                    val hx = sign * handleDist
+                    canvas.drawCircle(hx, 0f, 18f, handleBg)
+                    canvas.drawCircle(hx, 0f, 18f, handleRing)
+                    val arcRect = RectF(hx - 9f, -9f, hx + 9f, 9f)
+                    canvas.drawArc(arcRect, -55f, 110f, false, handleArc)
+                    canvas.drawArc(arcRect, 125f, 110f, false, handleArc)
+                    canvas.drawCircle(hx, 0f, 3.2f, handleCore)
+                }
+                // Center pivot drag handle
+                val pivotHalo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(90, 255, 31, 113)
+                    style = Paint.Style.FILL
+                }
+                val pivotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    strokeWidth = 2.6f
+                    style = Paint.Style.STROKE
+                }
                 val knob = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pink; style = Paint.Style.FILL }
-                canvas.drawCircle(0f, 0f, 8f, knob)
+                canvas.drawCircle(0f, 0f, 20f, pivotHalo)
+                canvas.drawCircle(0f, 0f, 11f, knob)
+                canvas.drawCircle(0f, 0f, 11f, pivotRing)
                 canvas.restore()
             }
             GuideMode.ELLIPSE -> {
                 val rx = guide.radiusX * width
                 val ry = guide.radiusY * height
+                val rotOffset = 36f
                 canvas.save()
                 canvas.translate(cx, cy)
                 canvas.rotate(guide.angleDeg)
@@ -853,43 +974,224 @@ object CanvasRenderer {
                 }
                 canvas.drawLine(-rx, 0f, rx, 0f, axisPaint)
                 canvas.drawLine(0f, -ry, 0f, ry, axisPaint)
+                // Rotation stem
+                canvas.drawLine(0f, -ry, 0f, -ry - rotOffset, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accent
+                    strokeWidth = 2.2f
+                })
+
+                val handleBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(220, 19, 19, 26)
+                    style = Paint.Style.FILL
+                }
+                val handleRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accent
+                    strokeWidth = 2.8f
+                    style = Paint.Style.STROKE
+                }
+                val handleCore = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accent
+                    style = Paint.Style.FILL
+                }
+                val whiteArc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    strokeWidth = 2f
+                    style = Paint.Style.STROKE
+                    strokeCap = Paint.Cap.ROUND
+                }
+
+                // RX resize handle (+X) and RY resize handle (+Y)
+                for ((hx, hy) in listOf(rx to 0f, 0f to ry)) {
+                    canvas.drawCircle(hx, hy, 14f, handleBg)
+                    canvas.drawCircle(hx, hy, 14f, handleRing)
+                    canvas.drawCircle(hx, hy, 4f, handleCore)
+                }
+
+                // Top rotation handle (-Y)
+                val rotY = -ry - rotOffset
+                canvas.drawCircle(0f, rotY, 16f, handleBg)
+                canvas.drawCircle(0f, rotY, 16f, handleRing)
+                val arcRect = RectF(-8f, rotY - 8f, 8f, rotY + 8f)
+                canvas.drawArc(arcRect, -55f, 110f, false, whiteArc)
+                canvas.drawArc(arcRect, 125f, 110f, false, whiteArc)
+                canvas.drawCircle(0f, rotY, 3f, handleCore)
+
+                // Center pivot drag handle
+                val pivotHalo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(90, 255, 31, 113)
+                    style = Paint.Style.FILL
+                }
+                val pivotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    strokeWidth = 2.4f
+                    style = Paint.Style.STROKE
+                }
                 val knob = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pink; style = Paint.Style.FILL }
-                canvas.drawCircle(0f, 0f, 7f, knob)
+                canvas.drawCircle(0f, 0f, 19f, pivotHalo)
+                canvas.drawCircle(0f, 0f, 10.5f, knob)
+                canvas.drawCircle(0f, 0f, 10.5f, pivotRing)
                 canvas.restore()
             }
             GuideMode.PERSPECTIVE_1PT, GuideMode.PERSPECTIVE_2PT -> {
                 val hy = guide.horizonY * height
+                val clampedHy = hy.coerceIn(14f, height - 14f)
                 val horizonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(170, 255, 31, 113)
-                    strokeWidth = 2.4f
+                    color = Color.argb(185, 255, 31, 113)
+                    strokeWidth = 2.6f
                     pathEffect = DashPathEffect(floatArrayOf(14f, 8f), 0f)
                 }
-                canvas.drawLine(0f, hy, width, hy, horizonPaint)
+                canvas.drawLine(0f, clampedHy, width, clampedHy, horizonPaint)
 
                 val rayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.argb(95, 0, 212, 255)
                     strokeWidth = 1.6f
                 }
+                val vpHalo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(95, 255, 31, 113)
+                    style = Paint.Style.FILL
+                }
                 val vpPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = pink
                     style = Paint.Style.FILL
                 }
+                val vpRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    strokeWidth = 2.5f
+                    style = Paint.Style.STROKE
+                }
+                val badgeBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(220, 19, 19, 26)
+                    style = Paint.Style.FILL
+                }
+                val badgeText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textSize = (min(width, height) * 0.026f).coerceIn(18f, 26f)
+                    typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                    textAlign = Paint.Align.CENTER
+                }
+
                 val vps = if (guide.mode == GuideMode.PERSPECTIVE_2PT) {
-                    listOf(guide.vp1X * width, guide.vp2X * width)
+                    listOf("VP1" to guide.vp1X * width, "VP2" to guide.vp2X * width)
                 } else {
-                    listOf(guide.vp1X * width)
+                    listOf("VP1" to guide.vp1X * width)
                 }
                 val rayCount = 12
                 val radius = maxOf(width, height) * 1.5f
-                for (vx in vps) {
+                for ((label, rawVx) in vps) {
                     for (i in 0 until rayCount) {
                         val a = (i.toDouble() / rayCount) * Math.PI * 2.0
-                        canvas.drawLine(vx, hy, vx + (cos(a) * radius).toFloat(), hy + (sin(a) * radius).toFloat(), rayPaint)
+                        canvas.drawLine(rawVx, clampedHy, rawVx + (cos(a) * radius).toFloat(), clampedHy + (sin(a) * radius).toFloat(), rayPaint)
                     }
-                    canvas.drawCircle(vx.coerceIn(10f, width - 10f), hy.coerceIn(10f, height - 10f), 9f, vpPaint)
+                    val vx = rawVx.coerceIn(18f, width - 18f)
+                    canvas.drawCircle(vx, clampedHy, 21f, vpHalo)
+                    canvas.drawCircle(vx, clampedHy, 11.5f, vpPaint)
+                    canvas.drawCircle(vx, clampedHy, 11.5f, vpRing)
+                    val labelY = if (clampedHy > 56f) clampedHy - 30f else clampedHy + 38f
+                    val pillW = badgeText.measureText(label) + 18f
+                    val pillRect = RectF(vx - pillW * 0.5f, labelY - 22f, vx + pillW * 0.5f, labelY + 8f)
+                    canvas.drawRoundRect(pillRect, 8f, 8f, badgeBg)
+                    canvas.drawText(label, vx, labelY - 2f, badgeText)
                 }
+
+                // Horizon vertical drag pill handle
+                val (hhNormX, hhNormY) = perspectiveHorizonHandleNorm(guide)
+                val hx = (hhNormX * width).coerceIn(34f, width - 34f)
+                val hPy = (hhNormY * height).coerceIn(14f, height - 14f)
+                val hPill = RectF(hx - 24f, hPy - 11f, hx + 24f, hPy + 11f)
+                canvas.drawRoundRect(hPill, 11f, 11f, badgeBg)
+                canvas.drawRoundRect(hPill, 11f, 11f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accent
+                    strokeWidth = 2.4f
+                    style = Paint.Style.STROKE
+                })
+                val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accent
+                    strokeWidth = 2.4f
+                    strokeCap = Paint.Cap.ROUND
+                }
+                canvas.drawLine(hx - 9f, hPy - 3f, hx + 9f, hPy - 3f, tickPaint)
+                canvas.drawLine(hx - 9f, hPy + 3f, hx + 9f, hPy + 3f, tickPaint)
             }
         }
+    }
+
+    data class EllipseHandles(
+        val rxHandle: Pair<Float, Float>,
+        val ryHandle: Pair<Float, Float>,
+        val rotateHandle: Pair<Float, Float>,
+    )
+
+    fun ellipseHandlesNorm(guide: GuideConfig, width: Float, height: Float): EllipseHandles {
+        val safeW = width.coerceAtLeast(1f)
+        val safeH = height.coerceAtLeast(1f)
+        val rxPx = guide.radiusX * safeW
+        val ryPx = guide.radiusY * safeH
+        val rotOffset = 36f
+        val rad = Math.toRadians(guide.angleDeg.toDouble())
+        val c = cos(rad).toFloat()
+        val s = sin(rad).toFloat()
+
+        fun localToNorm(lx: Float, ly: Float): Pair<Float, Float> {
+            val px = guide.centerX * safeW + lx * c - ly * s
+            val py = guide.centerY * safeH + lx * s + ly * c
+            return (px / safeW) to (py / safeH)
+        }
+
+        return EllipseHandles(
+            rxHandle = localToNorm(rxPx, 0f),
+            ryHandle = localToNorm(0f, ryPx),
+            rotateHandle = localToNorm(0f, -ryPx - rotOffset),
+        )
+    }
+
+    fun computeEllipseRadii(
+        guide: GuideConfig,
+        pointerX: Float,
+        pointerY: Float,
+        width: Float,
+        height: Float,
+        axis: Int,
+    ): Pair<Float, Float> {
+        val safeW = width.coerceAtLeast(1f)
+        val safeH = height.coerceAtLeast(1f)
+        val dx = (pointerX - guide.centerX) * safeW
+        val dy = (pointerY - guide.centerY) * safeH
+        val rad = Math.toRadians((-guide.angleDeg).toDouble())
+        val c = cos(rad).toFloat()
+        val s = sin(rad).toFloat()
+        val lx = dx * c - dy * s
+        val ly = dx * s + dy * c
+        return if (axis == 1) {
+            (kotlin.math.abs(lx) / safeW).coerceIn(0.04f, 0.48f) to guide.radiusY
+        } else {
+            guide.radiusX to (kotlin.math.abs(ly) / safeH).coerceIn(0.04f, 0.48f)
+        }
+    }
+
+    fun computeEllipseAngleDeg(
+        centerX: Float,
+        centerY: Float,
+        pointerX: Float,
+        pointerY: Float,
+        width: Float,
+        height: Float,
+    ): Float {
+        val dxPx = (pointerX - centerX) * width.coerceAtLeast(1f)
+        val dyPx = (pointerY - centerY) * height.coerceAtLeast(1f)
+        if (hypot(dxPx, dyPx) < 1f) return 0f
+        var deg = Math.toDegrees(atan2(dyPx.toDouble(), dxPx.toDouble())).toFloat() + 90f
+        while (deg > 90f) deg -= 180f
+        while (deg < -90f) deg += 180f
+        return deg.coerceIn(-90f, 90f)
+    }
+
+    fun perspectiveHorizonHandleNorm(guide: GuideConfig): Pair<Float, Float> {
+        val hx = if (guide.mode == GuideMode.PERSPECTIVE_2PT) {
+            ((guide.vp1X + guide.vp2X) * 0.5f).coerceIn(0.15f, 0.85f)
+        } else {
+            (if (guide.vp1X < 0.65f) guide.vp1X + 0.22f else guide.vp1X - 0.22f).coerceIn(0.12f, 0.88f)
+        }
+        return hx to guide.horizonY.coerceIn(0.05f, 0.95f)
     }
 
     private fun drawCameraViewfinder(canvas: Canvas, width: Float, height: Float, cam: CameraKeyframe) {
@@ -1163,25 +1465,100 @@ object CanvasRenderer {
             var selectedCount = 0
             var anySelectedLocked = false
             var anySelectedGrouped = false
-            for (el in frame.elements) {
-                drawElement(canvas, el, width, height, baseScale, tintColorArgb != null)
-                if (el.id in selectedElementIds) {
-                    selectedCount++
-                    if (el.isLocked) anySelectedLocked = true
-                    if (el.groupId != null) anySelectedGrouped = true
-                    if (selectedCount == 1 && el.textContent != null) {
-                        singleSelectedText = el
-                    } else {
-                        singleSelectedText = null
-                    }
-                    val b = computeElementBounds(el)
-                    if (b != null) {
-                        unionBounds = if (unionBounds == null) RectF(b) else unionBounds.also { it.union(b) }
+
+            val hasFxStroke = tintColorArgb == null && (
+                frame.elements.any { (it.brushStyle == BrushStyle.BLUR_BRUSH || it.brushStyle == BrushStyle.SMUDGE) && !it.isEraser && it.points.isNotEmpty() } ||
+                    activeStrokes.any { (it.brushStyle == BrushStyle.BLUR_BRUSH || it.brushStyle == BrushStyle.SMUDGE) && !it.isEraser && it.points.isNotEmpty() }
+                )
+            if (hasFxStroke && width >= 4f && height >= 4f) {
+                val bmpW = width.toInt().coerceIn(4, 1440)
+                val bmpH = height.toInt().coerceIn(4, 1440)
+                val scaleX = bmpW.toFloat() / width
+                val scaleY = bmpH.toFloat() / height
+                val cacheKey = computeFrameElementsKey(layer.id, frameIndex, bmpW, bmpH, frame.elements)
+
+                // Collect selection bounds separately so selecting elements never invalidates the FX cache
+                for (el in frame.elements) {
+                    if (el.id in selectedElementIds) {
+                        selectedCount++
+                        if (el.isLocked) anySelectedLocked = true
+                        if (el.groupId != null) anySelectedGrouped = true
+                        singleSelectedText = if (selectedCount == 1 && el.textContent != null) el else null
+                        val b = computeElementBounds(el)
+                        if (b != null) {
+                            unionBounds = if (unionBounds == null) RectF(b) else unionBounds.also { it.union(b) }
+                        }
                     }
                 }
-            }
-            for (live in activeStrokes) {
-                drawElement(canvas, live, width, height, baseScale, false)
+
+                var cachedBase = layerFxCache[cacheKey]?.takeIf { !it.isRecycled }
+                if (cachedBase == null) {
+                    cachedBase = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                    val baseCanvas = Canvas(cachedBase)
+                    baseCanvas.save()
+                    baseCanvas.scale(scaleX, scaleY)
+                    try {
+                        for (el in frame.elements) {
+                            when {
+                                el.brushStyle == BrushStyle.BLUR_BRUSH && !el.isEraser && el.points.isNotEmpty() ->
+                                    applySoftBlurStroke(baseCanvas, cachedBase, el, width, height, baseScale, scaleX, scaleY)
+                                el.brushStyle == BrushStyle.SMUDGE && !el.isEraser && el.points.size >= 2 ->
+                                    applyPixelSmudgeStroke(baseCanvas, cachedBase, el, width, height, baseScale, scaleX, scaleY)
+                                else ->
+                                    drawElement(baseCanvas, el, width, height, baseScale, false)
+                            }
+                        }
+                    } finally {
+                        baseCanvas.restore()
+                    }
+                    layerFxCache[cacheKey] = cachedBase
+                }
+
+                if (activeStrokes.isEmpty()) {
+                    canvas.drawBitmap(cachedBase, null, RectF(0f, 0f, width, height), null)
+                } else {
+                    val liveBmp = cachedBase.copy(Bitmap.Config.ARGB_8888, true)
+                    val liveCanvas = Canvas(liveBmp)
+                    liveCanvas.save()
+                    liveCanvas.scale(scaleX, scaleY)
+                    try {
+                        for (live in activeStrokes) {
+                            when {
+                                live.brushStyle == BrushStyle.BLUR_BRUSH && !live.isEraser && live.points.isNotEmpty() ->
+                                    applySoftBlurStroke(liveCanvas, liveBmp, live, width, height, baseScale, scaleX, scaleY)
+                                live.brushStyle == BrushStyle.SMUDGE && !live.isEraser && live.points.size >= 2 ->
+                                    applyPixelSmudgeStroke(liveCanvas, liveBmp, live, width, height, baseScale, scaleX, scaleY)
+                                else ->
+                                    drawElement(liveCanvas, live, width, height, baseScale, false)
+                            }
+                        }
+                    } finally {
+                        liveCanvas.restore()
+                    }
+                    canvas.drawBitmap(liveBmp, null, RectF(0f, 0f, width, height), null)
+                    liveBmp.recycle()
+                }
+            } else {
+                for (el in frame.elements) {
+                    drawElement(canvas, el, width, height, baseScale, tintColorArgb != null)
+                    if (el.id in selectedElementIds) {
+                        selectedCount++
+                        if (el.isLocked) anySelectedLocked = true
+                        if (el.groupId != null) anySelectedGrouped = true
+                        if (selectedCount == 1 && el.textContent != null) {
+                            singleSelectedText = el
+                        } else {
+                            singleSelectedText = null
+                        }
+                        val b = computeElementBounds(el)
+                        if (b != null) {
+                            unionBounds = if (unionBounds == null) RectF(b) else unionBounds.also { it.union(b) }
+                        }
+                    }
+                }
+                for (live in activeStrokes) {
+                    drawElement(canvas, live, width, height, baseScale, false)
+                }
             }
 
             if (unionBounds != null && tintColorArgb == null) {
@@ -1560,5 +1937,416 @@ object CanvasRenderer {
         }
         canvas.drawRoundRect(bgRect, 12f, 12f, bgPaint)
         canvas.drawText(clean, w - pad - 4f, h - pad - 4f, paint)
+    }
+
+    /**
+     * Pure-Kotlin premultiplied-alpha separable box blur (2 passes for Gaussian-like smoothness).
+     * Works identically on API 24+ and avoids dark fringes around transparent edges.
+     */
+    internal fun boxBlurArgb(pixels: IntArray, w: Int, h: Int, radius: Int, passes: Int = 2): IntArray {
+        val r = radius.coerceIn(1, 24)
+        if (w <= 1 || h <= 1) return pixels.copyOf()
+        var src = pixels.copyOf()
+        var dst = IntArray(src.size)
+        val tmp = IntArray(src.size)
+
+        repeat(passes.coerceIn(1, 3)) {
+            // Horizontal pass (premultiplied accumulation)
+            for (y in 0 until h) {
+                val rowOff = y * w
+                var sumA = 0L
+                var sumR = 0L
+                var sumG = 0L
+                var sumB = 0L
+                val win = r * 2 + 1
+                for (kx in -r..r) {
+                    val px = src[rowOff + kx.coerceIn(0, w - 1)]
+                    val a = (px ushr 24) and 0xFF
+                    sumA += a
+                    sumR += ((px ushr 16) and 0xFF) * a
+                    sumG += ((px ushr 8) and 0xFF) * a
+                    sumB += (px and 0xFF) * a
+                }
+                for (x in 0 until w) {
+                    val outA = (sumA / win).toInt().coerceIn(0, 255)
+                    tmp[rowOff + x] = if (sumA > 0L && outA > 0) {
+                        val outR = (sumR / sumA).toInt().coerceIn(0, 255)
+                        val outG = (sumG / sumA).toInt().coerceIn(0, 255)
+                        val outB = (sumB / sumA).toInt().coerceIn(0, 255)
+                        (outA shl 24) or (outR shl 16) or (outG shl 8) or outB
+                    } else 0
+                    val rem = src[rowOff + (x - r).coerceIn(0, w - 1)]
+                    val add = src[rowOff + (x + r + 1).coerceIn(0, w - 1)]
+                    val remA = (rem ushr 24) and 0xFF
+                    val addA = (add ushr 24) and 0xFF
+                    sumA += addA - remA
+                    sumR += ((add ushr 16) and 0xFF) * addA - ((rem ushr 16) and 0xFF) * remA
+                    sumG += ((add ushr 8) and 0xFF) * addA - ((rem ushr 8) and 0xFF) * remA
+                    sumB += (add and 0xFF) * addA - (rem and 0xFF) * remA
+                }
+            }
+            // Vertical pass
+            for (x in 0 until w) {
+                var sumA = 0L
+                var sumR = 0L
+                var sumG = 0L
+                var sumB = 0L
+                val win = r * 2 + 1
+                for (ky in -r..r) {
+                    val px = tmp[ky.coerceIn(0, h - 1) * w + x]
+                    val a = (px ushr 24) and 0xFF
+                    sumA += a
+                    sumR += ((px ushr 16) and 0xFF) * a
+                    sumG += ((px ushr 8) and 0xFF) * a
+                    sumB += (px and 0xFF) * a
+                }
+                for (y in 0 until h) {
+                    val outA = (sumA / win).toInt().coerceIn(0, 255)
+                    dst[y * w + x] = if (sumA > 0L && outA > 0) {
+                        val outR = (sumR / sumA).toInt().coerceIn(0, 255)
+                        val outG = (sumG / sumA).toInt().coerceIn(0, 255)
+                        val outB = (sumB / sumA).toInt().coerceIn(0, 255)
+                        (outA shl 24) or (outR shl 16) or (outG shl 8) or outB
+                    } else 0
+                    val rem = tmp[(y - r).coerceIn(0, h - 1) * w + x]
+                    val add = tmp[(y + r + 1).coerceIn(0, h - 1) * w + x]
+                    val remA = (rem ushr 24) and 0xFF
+                    val addA = (add ushr 24) and 0xFF
+                    sumA += addA - remA
+                    sumR += ((add ushr 16) and 0xFF) * addA - ((rem ushr 16) and 0xFF) * remA
+                    sumG += ((add ushr 8) and 0xFF) * addA - ((rem ushr 8) and 0xFF) * remA
+                    sumB += (add and 0xFF) * addA - (rem and 0xFF) * remA
+                }
+            }
+            val swap = src
+            src = dst
+            dst = swap
+        }
+        return src
+    }
+
+    private fun applySoftBlurStroke(
+        targetCanvas: Canvas,
+        sourceBitmap: Bitmap,
+        el: StrokeElement,
+        width: Float,
+        height: Float,
+        baseScale: Float,
+        scaleX: Float,
+        scaleY: Float,
+    ) {
+        if (el.points.isEmpty()) return
+        val strength = el.blurStrength.coerceIn(0.1f, 1f)
+        val strokePx = (el.strokeWidthNorm * baseScale).coerceAtLeast(3f)
+        val pad = (strokePx * (1.8f + strength * 1.1f)).coerceAtLeast(16f)
+
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (p in el.points) {
+            val px = p.x * width
+            val py = p.y * height
+            if (px < minX) minX = px
+            if (py < minY) minY = py
+            if (px > maxX) maxX = px
+            if (py > maxY) maxY = py
+        }
+        val bLeft = ((minX - pad) * scaleX).toInt().coerceIn(0, sourceBitmap.width - 1)
+        val bTop = ((minY - pad) * scaleY).toInt().coerceIn(0, sourceBitmap.height - 1)
+        val bRight = ((maxX + pad) * scaleX).toInt().coerceIn(bLeft + 1, sourceBitmap.width)
+        val bBottom = ((maxY + pad) * scaleY).toInt().coerceIn(bTop + 1, sourceBitmap.height)
+        val cropW = bRight - bLeft
+        val cropH = bBottom - bTop
+        if (cropW < 2 || cropH < 2) return
+
+        val maxDim = maxOf(cropW, cropH)
+        val downScale = when {
+            maxDim > 720 -> 0.30f
+            maxDim > 360 -> 0.42f
+            else -> 0.55f
+        }
+        val dw = (cropW * downScale).toInt().coerceIn(4, cropW)
+        val dh = (cropH * downScale).toInt().coerceIn(4, cropH)
+
+        val crop = Bitmap.createBitmap(sourceBitmap, bLeft, bTop, cropW, cropH)
+        val small = Bitmap.createScaledBitmap(crop, dw, dh, true)
+        if (small !== crop) crop.recycle()
+
+        val pixels = IntArray(dw * dh)
+        small.getPixels(pixels, 0, dw, 0, 0, dw, dh)
+        var anyOpaque = false
+        for (px in pixels) {
+            if ((px ushr 24) != 0) {
+                anyOpaque = true
+                break
+            }
+        }
+        if (!anyOpaque) {
+            small.recycle()
+            val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = el.colorArgb.toInt()
+                alpha = (el.opacity.coerceIn(0f, 1f) * (16f + strength * 24f)).toInt().coerceIn(4, 48)
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+                strokeWidth = (strokePx * 2.2f).coerceAtLeast(4f)
+                maskFilter = BlurMaskFilter((strokePx * (0.4f + strength * 0.55f)).coerceAtLeast(1.5f), BlurMaskFilter.Blur.NORMAL)
+            }
+            if (el.points.size == 1) {
+                val p = el.points.first()
+                targetCanvas.drawCircle(p.x * width, p.y * height, strokePx * 1.1f, Paint(hintPaint).apply { style = Paint.Style.FILL })
+            } else {
+                targetCanvas.drawPath(BrushStampRenderer.buildSmoothPath(el.points, width, height), hintPaint)
+            }
+            return
+        }
+
+        val radius = (1.5f + strength * 9.5f).toInt().coerceIn(1, 14)
+        val blurredPixels = boxBlurArgb(pixels, dw, dh, radius, passes = 2)
+        small.setPixels(blurredPixels, 0, dw, 0, 0, dw, dh)
+
+        val dstRect = RectF(bLeft / scaleX, bTop / scaleY, bRight / scaleX, bBottom / scaleY)
+        val maskBmp = Bitmap.createBitmap(cropW, cropH, Bitmap.Config.ARGB_8888)
+        val maskCanvas = Canvas(maskBmp)
+        maskCanvas.translate(-bLeft.toFloat(), -bTop.toFloat())
+        maskCanvas.scale(scaleX, scaleY)
+
+        val maskStrokeW = (strokePx * (1.7f + strength * 1.0f)).coerceAtLeast(4f)
+        val featherPx = (strokePx * (0.4f + strength * 0.7f)).coerceAtLeast(1.5f)
+        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            alpha = (el.opacity.coerceIn(0f, 1f) * (105f + strength * 150f)).toInt().coerceIn(25, 255)
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = maskStrokeW
+            maskFilter = BlurMaskFilter(featherPx, BlurMaskFilter.Blur.NORMAL)
+        }
+        if (el.points.size == 1) {
+            val p = el.points.first()
+            maskCanvas.drawCircle(p.x * width, p.y * height, maskStrokeW * 0.55f, Paint(maskPaint).apply { style = Paint.Style.FILL })
+        } else {
+            maskCanvas.drawPath(BrushStampRenderer.buildSmoothPath(el.points, width, height), maskPaint)
+        }
+
+        val srcInPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        }
+        val composeCanvas = Canvas(maskBmp)
+        composeCanvas.drawBitmap(small, Rect(0, 0, dw, dh), Rect(0, 0, cropW, cropH), srcInPaint)
+        small.recycle()
+
+        val blendPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            alpha = (el.opacity.coerceIn(0f, 1f) * (120f + strength * 135f)).toInt().coerceIn(30, 255)
+        }
+        targetCanvas.drawBitmap(maskBmp, null, dstRect, blendPaint)
+        maskBmp.recycle()
+    }
+
+    /**
+     * Pure-Kotlin premultiplied-alpha pixel smudge along a local-space polyline.
+     * Picks up color and alpha from under the brush start and drags/blends it smoothly
+     * along subsequent points with zero dark fringes on transparent edges.
+     */
+    internal fun smudgePixelsAlongPath(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        pointsPx: List<Pair<Float, Float>>,
+        radiusPx: Int,
+        strength: Float = 0.72f,
+        fallbackColorArgb: Int = 0,
+    ) {
+        if (w < 2 || h < 2 || pointsPx.size < 2) return
+        val r = radiusPx.coerceIn(2, 40)
+        val kSize = r * 2 + 1
+        val carryA = FloatArray(kSize * kSize)
+        val carryR = FloatArray(kSize * kSize) // premultiplied R
+        val carryG = FloatArray(kSize * kSize) // premultiplied G
+        val carryB = FloatArray(kSize * kSize) // premultiplied B
+        val falloff = FloatArray(kSize * kSize)
+        val rSq = (r * r).toFloat()
+
+        for (ky in -r..r) {
+            for (kx in -r..r) {
+                val dSq = (kx * kx + ky * ky).toFloat()
+                if (dSq <= rSq) {
+                    val dNorm = kotlin.math.sqrt(dSq) / r.toFloat()
+                    falloff[(ky + r) * kSize + (kx + r)] = (1f - dNorm) * (1f - dNorm)
+                }
+            }
+        }
+
+        // Seed pickup buffer at stroke start
+        val sx0 = pointsPx.first().first.toInt()
+        val sy0 = pointsPx.first().second.toInt()
+        var seededAlpha = 0f
+        for (ky in -r..r) {
+            val py = sy0 + ky
+            if (py !in 0 until h) continue
+            for (kx in -r..r) {
+                val px = sx0 + kx
+                if (px !in 0 until w) continue
+                val idx = (ky + r) * kSize + (kx + r)
+                val c = pixels[py * w + px]
+                val a = ((c ushr 24) and 0xFF) / 255f
+                carryA[idx] = a
+                carryR[idx] = (((c ushr 16) and 0xFF) / 255f) * a
+                carryG[idx] = (((c ushr 8) and 0xFF) / 255f) * a
+                carryB[idx] = ((c and 0xFF) / 255f) * a
+                seededAlpha += a
+            }
+        }
+        // If starting on empty transparent space, softly tint pickup with fallback brush color
+        if (seededAlpha < 0.01f && ((fallbackColorArgb ushr 24) and 0xFF) > 0) {
+            val fa = 0.25f * strength.coerceIn(0.1f, 1f)
+            val fr = ((fallbackColorArgb ushr 16) and 0xFF) / 255f * fa
+            val fg = ((fallbackColorArgb ushr 8) and 0xFF) / 255f * fa
+            val fb = (fallbackColorArgb and 0xFF) / 255f * fa
+            for (i in carryA.indices) {
+                if (falloff[i] > 0f) {
+                    carryA[i] = fa
+                    carryR[i] = fr
+                    carryG[i] = fg
+                    carryB[i] = fb
+                }
+            }
+        }
+
+        val blendBase = strength.coerceIn(0.1f, 1f) * 0.85f
+        val absorbRate = 0.26f
+        val stepPx = (r * 0.35f).coerceAtLeast(1f)
+
+        for (seg in 0 until pointsPx.size - 1) {
+            val (x0, y0) = pointsPx[seg]
+            val (x1, y1) = pointsPx[seg + 1]
+            val dist = hypot(x1 - x0, y1 - y0)
+            if (dist < 0.5f) continue
+            val steps = kotlin.math.ceil(dist / stepPx).toInt().coerceIn(1, 256)
+            for (s in 1..steps) {
+                val t = s.toFloat() / steps.toFloat()
+                val cx = (x0 + (x1 - x0) * t).toInt()
+                val cy = (y0 + (y1 - y0) * t).toInt()
+                for (ky in -r..r) {
+                    val py = cy + ky
+                    if (py !in 0 until h) continue
+                    val rowOff = py * w
+                    val kRowOff = (ky + r) * kSize
+                    for (kx in -r..r) {
+                        val px = cx + kx
+                        if (px !in 0 until w) continue
+                        val kIdx = kRowOff + (kx + r)
+                        val wFall = falloff[kIdx]
+                        if (wFall <= 0.001f) continue
+
+                        val pIdx = rowOff + px
+                        val dst = pixels[pIdx]
+                        val dA = ((dst ushr 24) and 0xFF) / 255f
+                        val dR = (((dst ushr 16) and 0xFF) / 255f) * dA
+                        val dG = (((dst ushr 8) and 0xFF) / 255f) * dA
+                        val dB = ((dst and 0xFF) / 255f) * dA
+
+                        val amt = (wFall * blendBase).coerceIn(0f, 0.92f)
+                        val outA = (dA + (carryA[kIdx] - dA) * amt).coerceIn(0f, 1f)
+                        val outR = (dR + (carryR[kIdx] - dR) * amt).coerceIn(0f, 1f)
+                        val outG = (dG + (carryG[kIdx] - dG) * amt).coerceIn(0f, 1f)
+                        val outB = (dB + (carryB[kIdx] - dB) * amt).coerceIn(0f, 1f)
+
+                        pixels[pIdx] = if (outA > 0.004f) {
+                            val aByte = (outA * 255f).toInt().coerceIn(0, 255)
+                            val rByte = ((outR / outA) * 255f).toInt().coerceIn(0, 255)
+                            val gByte = ((outG / outA) * 255f).toInt().coerceIn(0, 255)
+                            val bByte = ((outB / outA) * 255f).toInt().coerceIn(0, 255)
+                            (aByte shl 24) or (rByte shl 16) or (gByte shl 8) or bByte
+                        } else 0
+
+                        // Update carried sample gently with previous destination pixel
+                        carryA[kIdx] += (dA - carryA[kIdx]) * absorbRate
+                        carryR[kIdx] += (dR - carryR[kIdx]) * absorbRate
+                        carryG[kIdx] += (dG - carryG[kIdx]) * absorbRate
+                        carryB[kIdx] += (dB - carryB[kIdx]) * absorbRate
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyPixelSmudgeStroke(
+        targetCanvas: Canvas,
+        sourceBitmap: Bitmap,
+        el: StrokeElement,
+        width: Float,
+        height: Float,
+        baseScale: Float,
+        scaleX: Float,
+        scaleY: Float,
+    ) {
+        if (el.points.size < 2) return
+        val strength = el.opacity.coerceIn(0.15f, 1f)
+        val strokePx = (el.strokeWidthNorm * baseScale).coerceAtLeast(4f)
+        val pad = (strokePx * 2.0f).coerceAtLeast(18f)
+
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (p in el.points) {
+            val px = p.x * width
+            val py = p.y * height
+            if (px < minX) minX = px
+            if (py < minY) minY = py
+            if (px > maxX) maxX = px
+            if (py > maxY) maxY = py
+        }
+        val bLeft = ((minX - pad) * scaleX).toInt().coerceIn(0, sourceBitmap.width - 1)
+        val bTop = ((minY - pad) * scaleY).toInt().coerceIn(0, sourceBitmap.height - 1)
+        val bRight = ((maxX + pad) * scaleX).toInt().coerceIn(bLeft + 1, sourceBitmap.width)
+        val bBottom = ((maxY + pad) * scaleY).toInt().coerceIn(bTop + 1, sourceBitmap.height)
+        val cropW = bRight - bLeft
+        val cropH = bBottom - bTop
+        if (cropW < 2 || cropH < 2) return
+
+        val maxDim = maxOf(cropW, cropH)
+        val downScale = when {
+            maxDim > 720 -> 0.42f
+            maxDim > 360 -> 0.60f
+            else -> 0.85f
+        }
+        val dw = (cropW * downScale).toInt().coerceIn(4, cropW)
+        val dh = (cropH * downScale).toInt().coerceIn(4, cropH)
+        val sx = dw.toFloat() / cropW.toFloat()
+        val sy = dh.toFloat() / cropH.toFloat()
+
+        val crop = Bitmap.createBitmap(sourceBitmap, bLeft, bTop, cropW, cropH)
+        val work = Bitmap.createScaledBitmap(crop, dw, dh, true)
+        if (work !== crop) crop.recycle()
+
+        val pixels = IntArray(dw * dh)
+        work.getPixels(pixels, 0, dw, 0, 0, dw, dh)
+
+        val localPts = el.points.map { p ->
+            val lx = (p.x * width * scaleX - bLeft) * sx
+            val ly = (p.y * height * scaleY - bTop) * sy
+            lx to ly
+        }
+        val radiusPx = (strokePx * 1.15f * scaleX * sx).toInt().coerceIn(2, 34)
+        smudgePixelsAlongPath(
+            pixels = pixels,
+            w = dw,
+            h = dh,
+            pointsPx = localPts,
+            radiusPx = radiusPx,
+            strength = strength,
+            fallbackColorArgb = el.colorArgb.toInt(),
+        )
+        work.setPixels(pixels, 0, dw, 0, 0, dw, dh)
+
+        val dstRect = RectF(bLeft / scaleX, bTop / scaleY, bRight / scaleX, bBottom / scaleY)
+        val replacePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC)
+        }
+        targetCanvas.drawBitmap(work, Rect(0, 0, dw, dh), dstRect, replacePaint)
+        work.recycle()
     }
 }

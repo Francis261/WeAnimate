@@ -20,24 +20,30 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Chair
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ControlPointDuplicate
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Edit
@@ -46,7 +52,10 @@ import androidx.compose.material.icons.rounded.Fastfood
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Landscape
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Park
@@ -55,6 +64,8 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -91,14 +102,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.border
 import com.example.data.model.FrameData
 import com.example.data.model.LayerData
 import com.example.data.model.StrokeElement
 import com.example.data.model.SymbolItem
 import com.example.engine.AssetCategory
 import com.example.engine.AssetLibraryCatalog
+import com.example.engine.AssetSignature
 import com.example.engine.CanvasRenderer
 import com.example.engine.LibraryAssetItem
+import com.example.engine.MyAssetFilter
 import com.example.ui.theme.BrandPink
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.OnionPrevBlue
@@ -168,9 +184,18 @@ fun AssetLibraryBottomSheet(
     onSaveLibraryAssetToMine: (LibraryAssetItem) -> Unit,
     onSaveSelectionToMyAssets: (String) -> Unit,
     onInsertMyAsset: (SymbolItem) -> Unit,
+    onInsertMyAssetElement: (StrokeElement, String) -> Unit = { _, _ -> },
+    onReorderMyAssetElement: (String, Int, Int) -> Unit = { _, _, _ -> },
+    onRemoveMyAssetElement: (String, Int) -> Unit = { _, _ -> },
+    onExtractMyAssetElement: (String, Int) -> Unit = { _, _ -> },
     onDeleteMyAsset: (String) -> Unit,
     onRenameMyAsset: (String, String) -> Unit = { _, _ -> },
     onSetMyAssetFolder: (String, String) -> Unit = { _, _ -> },
+    onTogglePinMyAsset: (String) -> Unit = {},
+    onMergeMyAssets: (Set<String>, String, String) -> Unit = { _, _, _ -> },
+    pendingUndoLabel: String? = null,
+    onUndoAssetMutation: () -> Unit = {},
+    onDismissUndo: () -> Unit = {},
     onDuplicateMyAsset: (SymbolItem) -> Unit = {},
     onExportMyAssetPng: (SymbolItem) -> Unit = {},
     onImportPhotoSticker: () -> Unit = {},
@@ -181,12 +206,20 @@ fun AssetLibraryBottomSheet(
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     var selectedCategory by remember { mutableStateOf<AssetCategory?>(null) }
     var selectedFolder by remember { mutableStateOf<String?>(null) }
+    var myAssetFilter by remember { mutableStateOf(MyAssetFilter.ALL) }
+    var myAssetSearchQuery by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
     var saveName by remember { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<SymbolItem?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var folderTarget by remember { mutableStateOf<SymbolItem?>(null) }
     var folderDraft by remember { mutableStateOf("") }
+    var inspectTargetId by remember { mutableStateOf<String?>(null) }
+    var mergeMode by remember { mutableStateOf(false) }
+    var selectedForMerge by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showMergeDialog by remember { mutableStateOf(false) }
+    var mergeName by remember { mutableStateOf("") }
+    var mergeFolder by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -341,9 +374,38 @@ fun AssetLibraryBottomSheet(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                // Search bar for My Assets
+                OutlinedTextField(
+                    value = myAssetSearchQuery,
+                    onValueChange = { myAssetSearchQuery = it },
+                    placeholder = { Text("Search your saved assets…", color = TextSecondary, fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = TextSecondary) },
+                    trailingIcon = {
+                        if (myAssetSearchQuery.isNotEmpty()) {
+                            IconButton(onClick = { myAssetSearchQuery = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = TextSecondary)
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BrandPink,
+                        unfocusedBorderColor = StudioOutline,
+                        focusedContainerColor = StudioSurfaceHigh,
+                        unfocusedContainerColor = StudioSurfaceHigh,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("my_asset_search_input"),
+                )
+                Spacer(Modifier.height(8.dp))
                 val folders = remember(myAssets) {
                     myAssets.map { it.folder.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
                 }
+                val pinnedCount = remember(myAssets) { myAssets.count { it.isPinned } }
+                val singleCount = remember(myAssets) { myAssets.count { it.elements.size <= 1 } }
+                val stackedCount = remember(myAssets) { myAssets.count { it.elements.size > 1 } }
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -359,15 +421,63 @@ fun AssetLibraryBottomSheet(
                         Spacer(Modifier.width(6.dp))
                         Text("Import Photo", color = OnionPrevBlue, style = MaterialTheme.typography.labelMedium)
                     }
-                    if (folders.isNotEmpty()) {
+                    if (myAssets.size >= 2) {
+                        Surface(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable {
+                                    mergeMode = !mergeMode
+                                    if (!mergeMode) selectedForMerge = emptySet()
+                                }
+                                .testTag("my_asset_merge_toggle"),
+                            color = if (mergeMode) Color(0xFFFFD166).copy(alpha = 0.22f) else StudioSurfaceHigh,
+                            border = BorderStroke(1.dp, if (mergeMode) Color(0xFFFFD166) else StudioOutline),
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (mergeMode) Icons.Rounded.Close else Icons.Rounded.LibraryAdd,
+                                    contentDescription = null,
+                                    tint = if (mergeMode) Color(0xFFFFD166) else TextSecondary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = if (mergeMode) "Cancel Merge" else "Merge",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (mergeMode) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (mergeMode) Color(0xFFFFD166) else TextPrimary,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    MyAssetFilter.entries.forEach { filter ->
+                        val cnt = when (filter) {
+                            MyAssetFilter.ALL -> myAssets.size
+                            MyAssetFilter.PINNED -> pinnedCount
+                            MyAssetFilter.SINGLE -> singleCount
+                            MyAssetFilter.STACKED -> stackedCount
+                        }
                         AssetCategoryChip(
-                            label = "All",
-                            icon = Icons.Rounded.Folder,
-                            count = myAssets.size,
-                            selected = selectedFolder == null,
-                            onClick = { selectedFolder = null },
-                            testTag = "my_asset_folder_all",
+                            label = filter.label,
+                            icon = when (filter) {
+                                MyAssetFilter.ALL -> Icons.Rounded.Widgets
+                                MyAssetFilter.PINNED -> Icons.Rounded.Star
+                                MyAssetFilter.SINGLE -> Icons.Rounded.Layers
+                                MyAssetFilter.STACKED -> Icons.AutoMirrored.Rounded.MenuBook
+                            },
+                            count = cnt,
+                            selected = myAssetFilter == filter,
+                            onClick = { myAssetFilter = filter },
+                            testTag = "my_asset_filter_${filter.name.lowercase()}",
                         )
+                    }
+                    if (folders.isNotEmpty()) {
                         folders.forEach { folder ->
                             val cnt = myAssets.count { it.folder.trim() == folder }
                             AssetCategoryChip(
@@ -443,9 +553,13 @@ fun AssetLibraryBottomSheet(
                 val columns = if (maxWidth >= 520.dp) 3 else 2
 
                 if (activeTab == AssetSheetTab.MY_ASSETS) {
-                    val visibleAssets = remember(myAssets, selectedFolder) {
-                        if (selectedFolder == null) myAssets
-                        else myAssets.filter { it.folder.trim() == selectedFolder }
+                    val visibleAssets = remember(myAssets, myAssetSearchQuery, selectedFolder, myAssetFilter) {
+                        AssetSignature.filterMyAssets(
+                            items = myAssets,
+                            query = myAssetSearchQuery,
+                            folder = selectedFolder,
+                            filter = myAssetFilter,
+                        )
                     }
                     if (visibleAssets.isEmpty()) {
                         Surface(
@@ -480,9 +594,21 @@ fun AssetLibraryBottomSheet(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     rowItems.forEach { sym ->
+                                        val isMergeSelected = sym.id in selectedForMerge
                                         MyAssetCard(
                                             symbol = sym,
+                                            mergeMode = mergeMode,
+                                            selectedForMerge = isMergeSelected,
+                                            onToggleMergeSelect = {
+                                                selectedForMerge = if (isMergeSelected) {
+                                                    selectedForMerge - sym.id
+                                                } else {
+                                                    selectedForMerge + sym.id
+                                                }
+                                            },
                                             onInsert = { onInsertMyAsset(sym) },
+                                            onViewContents = { inspectTargetId = sym.id },
+                                            onTogglePin = { onTogglePinMyAsset(sym.id) },
                                             onRename = {
                                                 renameTarget = sym
                                                 renameDraft = sym.name
@@ -568,6 +694,90 @@ fun AssetLibraryBottomSheet(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Merge selection action bar when Merge mode is active
+            if (activeTab == AssetSheetTab.MY_ASSETS && mergeMode) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF2B2614),
+                    border = BorderStroke(1.dp, Color(0xFFFFD166).copy(alpha = 0.7f)),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (selectedForMerge.size < 2) "Select 2+ assets to combine" else "${selectedForMerge.size} assets selected",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFFD166),
+                            )
+                            Text(
+                                text = "Combines them into one stacked book asset",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                mergeName = ""
+                                mergeFolder = selectedFolder.orEmpty()
+                                showMergeDialog = true
+                            },
+                            enabled = selectedForMerge.size >= 2,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD166)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("my_asset_merge_confirm_open"),
+                        ) {
+                            Text(
+                                text = "Merge (${selectedForMerge.size})",
+                                color = Color(0xFF1A1405),
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // In-sheet Undo banner for deleted assets or removed stack items
+            if (activeTab == AssetSheetTab.MY_ASSETS && pendingUndoLabel != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("my_asset_undo_banner"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = StudioSurfaceHigh,
+                    border = BorderStroke(1.dp, OnionPrevBlue.copy(alpha = 0.7f)),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = pendingUndoLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = onUndoAssetMutation,
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("my_asset_undo_btn"),
+                        ) {
+                            Text("UNDO", color = OnionPrevBlue, fontWeight = FontWeight.Bold)
+                        }
+                        IconButton(onClick = onDismissUndo) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss undo", tint = TextSecondary, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -678,6 +888,84 @@ fun AssetLibraryBottomSheet(
             dismissButton = {
                 TextButton(onClick = { folderTarget = null }) { Text("Cancel") }
             },
+        )
+    }
+
+    if (showMergeDialog) {
+        AlertDialog(
+            onDismissRequest = { showMergeDialog = false },
+            containerColor = StudioSurfaceHigh,
+            title = { Text("Merge Into Stacked Asset", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Combine ${selectedForMerge.size} selected assets into a single stacked book asset. Your originals remain untouched.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                    )
+                    OutlinedTextField(
+                        value = mergeName,
+                        onValueChange = { mergeName = it.take(28) },
+                        singleLine = true,
+                        label = { Text("Stack name") },
+                        placeholder = { Text("e.g. Hero Outfit") },
+                        modifier = Modifier.fillMaxWidth().testTag("merge_my_asset_name_input"),
+                    )
+                    OutlinedTextField(
+                        value = mergeFolder,
+                        onValueChange = { mergeFolder = it.take(24) },
+                        singleLine = true,
+                        label = { Text("Folder (optional)") },
+                        placeholder = { Text("e.g. Characters, Props") },
+                        modifier = Modifier.fillMaxWidth().testTag("merge_my_asset_folder_input"),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onMergeMyAssets(selectedForMerge, mergeName, mergeFolder)
+                        showMergeDialog = false
+                        mergeMode = false
+                        selectedForMerge = emptySet()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
+                    modifier = Modifier.testTag("merge_my_asset_confirm"),
+                ) {
+                    Text("Merge", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMergeDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    val liveInspectTarget = inspectTargetId?.let { id -> myAssets.firstOrNull { it.id == id } }
+    if (liveInspectTarget != null) {
+        AssetContentsDialog(
+            symbol = liveInspectTarget,
+            onInsertAll = {
+                inspectTargetId = null
+                onInsertMyAsset(liveInspectTarget)
+            },
+            onInsertSingle = { el, label ->
+                inspectTargetId = null
+                onInsertMyAssetElement(el, label)
+            },
+            onMoveUp = { idx ->
+                onReorderMyAssetElement(liveInspectTarget.id, idx, idx - 1)
+            },
+            onMoveDown = { idx ->
+                onReorderMyAssetElement(liveInspectTarget.id, idx, idx + 1)
+            },
+            onExtractSingle = { idx ->
+                onExtractMyAssetElement(liveInspectTarget.id, idx)
+            },
+            onRemoveSingle = { idx ->
+                onRemoveMyAssetElement(liveInspectTarget.id, idx)
+            },
+            onDismiss = { inspectTargetId = null },
         )
     }
 }
@@ -797,7 +1085,12 @@ private fun LibraryAssetCard(
 @Composable
 private fun MyAssetCard(
     symbol: SymbolItem,
+    mergeMode: Boolean = false,
+    selectedForMerge: Boolean = false,
+    onToggleMergeSelect: () -> Unit = {},
     onInsert: () -> Unit,
+    onViewContents: () -> Unit,
+    onTogglePin: () -> Unit = {},
     onRename: () -> Unit,
     onSetFolder: () -> Unit,
     onDuplicate: () -> Unit,
@@ -806,106 +1099,601 @@ private fun MyAssetCard(
     modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val bmp = remember(symbol.id) {
-        AssetPreviewCache.renderThumbnail("my_${symbol.id}", symbol.elements, darkBg = false)
+    val itemCount = symbol.elements.size
+    val isStack = itemCount > 1
+    val bmp = remember(symbol.id, itemCount) {
+        AssetPreviewCache.renderThumbnail("my_${symbol.id}_$itemCount", symbol.elements, darkBg = false)
     }
-    Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onInsert)
-            .testTag("my_asset_card_${symbol.id}"),
-        shape = RoundedCornerShape(14.dp),
-        color = StudioSurfaceHigh,
-        border = BorderStroke(1.dp, StudioOutline),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1.15f)
-                    .clip(RoundedCornerShape(topStart = 13.dp, topEnd = 13.dp))
-                    .background(Color.White),
-            ) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "${symbol.name} preview",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                if (symbol.folder.isNotBlank()) {
-                    Surface(
-                        color = StudioSurface.copy(alpha = 0.86f),
-                        shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+
+    val frontCardContent: @Composable (Modifier) -> Unit = { cardMod ->
+        Surface(
+            modifier = cardMod
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(onClick = { if (mergeMode) onToggleMergeSelect() else onInsert() })
+                .testTag("my_asset_card_${symbol.id}"),
+            shape = RoundedCornerShape(14.dp),
+            color = StudioSurfaceHigh,
+            border = BorderStroke(
+                width = if (selectedForMerge || isStack || symbol.isPinned) 1.5.dp else 1.dp,
+                color = when {
+                    selectedForMerge -> Color(0xFFFFD166)
+                    symbol.isPinned -> Color(0xFFFFD166).copy(alpha = 0.72f)
+                    isStack -> OnionPrevBlue.copy(alpha = 0.72f)
+                    else -> StudioOutline
+                },
+            ),
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1.15f)
+                            .clip(RoundedCornerShape(topStart = 13.dp, topEnd = 13.dp))
+                            .background(Color.White),
+                    ) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "${symbol.name} preview",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (mergeMode) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(6.dp)
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selectedForMerge) Color(0xFFFFD166) else StudioSurface.copy(alpha = 0.85f))
+                                    .border(1.5.dp, if (selectedForMerge) Color(0xFFFFD166) else TextSecondary, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (selectedForMerge) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Selected for merge",
+                                        tint = Color(0xFF1A1405),
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            // Pin / Star toggle button (top-left overlay with 48.dp touch target)
+                            IconButton(
+                                onClick = onTogglePin,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .testTag("my_asset_pin_${symbol.id}"),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (symbol.isPinned) Color(0xFF332910).copy(alpha = 0.92f)
+                                            else StudioSurface.copy(alpha = 0.72f),
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (symbol.isPinned) Color(0xFFFFD166) else StudioOutline.copy(alpha = 0.6f),
+                                            CircleShape,
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (symbol.isPinned) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                        contentDescription = if (symbol.isPinned) "Unpin ${symbol.name}" else "Pin ${symbol.name}",
+                                        tint = if (symbol.isPinned) Color(0xFFFFD166) else TextSecondary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (symbol.folder.isNotBlank()) {
+                            Surface(
+                                color = StudioSurface.copy(alpha = 0.86f),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
+                            ) {
+                                Text(
+                                    text = symbol.folder,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                    color = BrandPink,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        if (isStack) {
+                            // Stacked-book count badge (top-right)
+                            Surface(
+                                color = StudioSurface.copy(alpha = 0.90f),
+                                border = BorderStroke(1.dp, OnionPrevBlue.copy(alpha = 0.7f)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .testTag("my_asset_stack_badge_${symbol.id}"),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                                        contentDescription = null,
+                                        tint = OnionPrevBlue,
+                                        modifier = Modifier.size(11.dp),
+                                    )
+                                    Text(
+                                        text = "$itemCount",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        fontFamily = MonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = OnionPrevBlue,
+                                    )
+                                }
+                            }
+                            // View-inside icon button (bottom-right overlay with 48.dp touch target)
+                            IconButton(
+                                onClick = onViewContents,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .testTag("my_asset_view_contents_${symbol.id}"),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(StudioSurface.copy(alpha = 0.90f))
+                                        .border(1.dp, OnionPrevBlue, CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Visibility,
+                                        contentDescription = "View items inside ${symbol.name}",
+                                        tint = OnionPrevBlue,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = if (isStack) 12.dp else 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = symbol.folder,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                            color = BrandPink,
+                            text = symbol.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary,
                             maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
+                        Box {
+                            IconButton(
+                                onClick = { menuExpanded = true },
+                                modifier = Modifier.testTag("my_asset_menu_${symbol.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "More actions for ${symbol.name}",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false },
+                                containerColor = StudioSurfaceHigh,
+                            ) {
+                                if (isStack) {
+                                    DropdownMenuItem(
+                                        text = { Text("View Contents ($itemCount)", color = OnionPrevBlue) },
+                                        leadingIcon = { Icon(Icons.Rounded.Visibility, null, tint = OnionPrevBlue) },
+                                        onClick = { menuExpanded = false; onViewContents() },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(if (symbol.isPinned) "Unpin" else "Pin to Top", color = Color(0xFFFFD166)) },
+                                    leadingIcon = { Icon(if (symbol.isPinned) Icons.Rounded.StarBorder else Icons.Rounded.Star, null, tint = Color(0xFFFFD166)) },
+                                    onClick = { menuExpanded = false; onTogglePin() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Rename", color = TextPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = TextSecondary) },
+                                    onClick = { menuExpanded = false; onRename() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Set Folder", color = TextPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.Folder, null, tint = TextSecondary) },
+                                    onClick = { menuExpanded = false; onSetFolder() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Duplicate", color = TextPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.ControlPointDuplicate, null, tint = TextSecondary) },
+                                    onClick = { menuExpanded = false; onDuplicate() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export PNG", color = TextPrimary) },
+                                    leadingIcon = { Icon(Icons.Rounded.Share, null, tint = OnionPrevBlue) },
+                                    onClick = { menuExpanded = false; onExportPng() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Delete", color = BrandPink) },
+                                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = BrandPink) },
+                                    onClick = { menuExpanded = false; onDelete() },
+                                )
+                            }
+                        }
                     }
                 }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = symbol.name,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.testTag("my_asset_menu_${symbol.id}"),
+                if (isStack) {
+                    // Subtle book-spine accent bar along the left edge
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .padding(end = 0.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "More actions for ${symbol.name}",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = StudioSurfaceHigh,
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Rename", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = TextSecondary) },
-                            onClick = { menuExpanded = false; onRename() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Set Folder", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.Folder, null, tint = TextSecondary) },
-                            onClick = { menuExpanded = false; onSetFolder() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Duplicate", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = TextSecondary) },
-                            onClick = { menuExpanded = false; onDuplicate() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Export PNG", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.Share, null, tint = OnionPrevBlue) },
-                            onClick = { menuExpanded = false; onExportPng() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete", color = BrandPink) },
-                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = BrandPink) },
-                            onClick = { menuExpanded = false; onDelete() },
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .fillMaxHeight()
+                                .width(4.dp)
+                                .background(OnionPrevBlue.copy(alpha = 0.78f)),
                         )
                     }
                 }
             }
         }
     }
+
+    if (isStack) {
+        // Stacked-book deck wrapper: 2 offset page layers behind the front cover
+        Box(modifier = modifier) {
+            if (itemCount >= 3) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF1A1C28),
+                    border = BorderStroke(1.dp, StudioOutline.copy(alpha = 0.85f)),
+                    modifier = Modifier
+                        .matchParentSize()
+                        .padding(start = 8.dp, top = 8.dp),
+                ) {}
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF232636),
+                border = BorderStroke(1.dp, OnionPrevBlue.copy(alpha = 0.42f)),
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(
+                        start = 4.dp,
+                        top = 4.dp,
+                        end = if (itemCount >= 3) 4.dp else 0.dp,
+                        bottom = if (itemCount >= 3) 4.dp else 0.dp,
+                    ),
+            ) {}
+            frontCardContent(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        end = if (itemCount >= 3) 8.dp else 4.dp,
+                        bottom = if (itemCount >= 3) 8.dp else 4.dp,
+                    ),
+            )
+        }
+    } else {
+        frontCardContent(modifier)
+    }
 }
+
+@Composable
+internal fun AssetContentsDialog(
+    symbol: SymbolItem,
+    onInsertAll: () -> Unit,
+    onInsertSingle: (StrokeElement, String) -> Unit,
+    onMoveUp: ((Int) -> Unit)? = null,
+    onMoveDown: ((Int) -> Unit)? = null,
+    onExtractSingle: ((Int) -> Unit)? = null,
+    onRemoveSingle: ((Int) -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    val contentHash = remember(symbol.elements) { AssetSignature.compute(symbol.elements) }
+    val compositeBmp = remember(symbol.id, contentHash) {
+        AssetPreviewCache.renderThumbnail(
+            "my_${symbol.id}_cmp_${contentHash.take(12)}",
+            symbol.elements,
+            darkBg = false,
+        )
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = StudioSurface,
+            border = BorderStroke(1.dp, OnionPrevBlue.copy(alpha = 0.55f)),
+            shadowElevation = 16.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .heightIn(max = 580.dp)
+                .testTag("asset_contents_dialog"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                        contentDescription = null,
+                        tint = OnionPrevBlue,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = symbol.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Stacked Asset · ${symbol.elements.size} items inside",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = MonoFontFamily,
+                            color = OnionPrevBlue,
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("asset_contents_close"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close Contents",
+                            tint = TextSecondary,
+                        )
+                    }
+                }
+
+                // Combined preview + Insert All CTA
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = StudioSurfaceHigh,
+                    border = BorderStroke(1.dp, StudioOutline),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White)
+                                .border(1.dp, OnionPrevBlue.copy(alpha = 0.5f), RoundedCornerShape(10.dp)),
+                        ) {
+                            Image(
+                                bitmap = compositeBmp.asImageBitmap(),
+                                contentDescription = "${symbol.name} combined preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Combined Group",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary,
+                            )
+                            Text(
+                                text = "Tap Insert All to place all ${symbol.elements.size} items grouped, or insert any single piece below.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                            )
+                        }
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 310.dp)
+                        .testTag("asset_contents_list"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    itemsIndexed(
+                        items = symbol.elements,
+                        key = { idx, el -> "${symbol.id}_${idx}_${el.id}" },
+                    ) { idx, el ->
+                        val itemBmp = remember(symbol.id, idx, el.id) {
+                            AssetPreviewCache.renderThumbnail(
+                                "my_${symbol.id}_el_${idx}_${el.id}",
+                                listOf(el),
+                                darkBg = false,
+                            )
+                        }
+                        val label = remember(el) { AssetSignature.describeElement(el) }
+                        val meta = remember(el) { AssetSignature.describeElementMeta(el) }
+                        val swatchColor = Color(el.fillColorArgb ?: el.colorArgb)
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = StudioSurfaceHigh,
+                            border = BorderStroke(1.dp, StudioOutline.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onInsertSingle(el, label) }
+                                .testTag("asset_contents_item_$idx"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White)
+                                        .border(1.dp, StudioOutline.copy(alpha = 0.5f), RoundedCornerShape(8.dp)),
+                                ) {
+                                    Image(
+                                        bitmap = itemBmp.asImageBitmap(),
+                                        contentDescription = "Item ${idx + 1} preview",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "#${idx + 1} · $label",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(9.dp)
+                                                .clip(CircleShape)
+                                                .background(swatchColor)
+                                                .border(0.5.dp, Color.White.copy(alpha = 0.6f), CircleShape),
+                                        )
+                                        Text(
+                                            text = meta,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = MonoFontFamily,
+                                            color = TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(0.dp),
+                                    ) {
+                                        if (onMoveUp != null) {
+                                            IconButton(
+                                                onClick = { onMoveUp(idx) },
+                                                enabled = idx > 0,
+                                                modifier = Modifier.testTag("asset_contents_move_up_$idx"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                                                    contentDescription = "Move item ${idx + 1} up",
+                                                    tint = if (idx > 0) TextSecondary else TextSecondary.copy(alpha = 0.28f),
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                        if (onMoveDown != null) {
+                                            IconButton(
+                                                onClick = { onMoveDown(idx) },
+                                                enabled = idx < symbol.elements.lastIndex,
+                                                modifier = Modifier.testTag("asset_contents_move_down_$idx"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                    contentDescription = "Move item ${idx + 1} down",
+                                                    tint = if (idx < symbol.elements.lastIndex) TextSecondary else TextSecondary.copy(alpha = 0.28f),
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                        if (onExtractSingle != null) {
+                                            IconButton(
+                                                onClick = { onExtractSingle(idx) },
+                                                modifier = Modifier.testTag("asset_contents_extract_$idx"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.LibraryAdd,
+                                                    contentDescription = "Save item ${idx + 1} as single asset",
+                                                    tint = OnionPrevBlue,
+                                                    modifier = Modifier.size(17.dp),
+                                                )
+                                            }
+                                        }
+                                        if (onRemoveSingle != null) {
+                                            IconButton(
+                                                onClick = { onRemoveSingle(idx) },
+                                                modifier = Modifier.testTag("asset_contents_remove_$idx"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                    contentDescription = "Remove item ${idx + 1} from stack",
+                                                    tint = BrandPink,
+                                                    modifier = Modifier.size(17.dp),
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.weight(1f))
+                                        TextButton(
+                                            onClick = { onInsertSingle(el, label) },
+                                            modifier = Modifier.minimumInteractiveComponentSize(),
+                                        ) {
+                                            Text("Insert", color = OnionPrevBlue, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Close", color = TextSecondary)
+                    }
+                    Button(
+                        onClick = onInsertAll,
+                        colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("asset_contents_insert_all"),
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Insert All (${symbol.elements.size})", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+

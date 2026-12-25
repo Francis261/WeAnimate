@@ -13,7 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesomeMotion
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DynamicFeed
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LayersClear
@@ -105,7 +105,7 @@ fun LayerCleanupDialog(
                 CleanupActionRow(
                     title = "Spread F${currentFrameIndex + 1} Across All Frames",
                     subtitle = "Hold this prop or background across the whole timeline",
-                    icon = Icons.Rounded.ContentCopy,
+                    icon = Icons.Rounded.DynamicFeed,
                     testTag = "cleanup_spread_all",
                     onClick = { onSpreadFrameToAll(); onDismiss() },
                 )

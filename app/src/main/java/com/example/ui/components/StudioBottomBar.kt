@@ -64,7 +64,6 @@ import androidx.compose.material.icons.rounded.PanoramaFishEye
 import androidx.compose.material.icons.rounded.PermMedia
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
-import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Straighten
@@ -74,7 +73,6 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Animation
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.FormatBold
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -113,12 +111,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.material.icons.rounded.ControlPointDuplicate
+import androidx.compose.ui.res.vectorResource
+import com.example.R
 import com.example.data.model.BrushStyle
 import com.example.data.model.DrawingTool
 import com.example.data.model.GradientStyle
 import com.example.data.model.SelectMode
 import com.example.data.model.ShapeKind
 import com.example.ui.theme.BrandPink
+import com.example.ui.theme.OnionPrevBlue
 import com.example.ui.theme.StudioOutline
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.TextSecondary
@@ -162,6 +169,9 @@ fun StudioBottomBar(
     onSelectBrushStyle: (BrushStyle) -> Unit,
     onOpenBrushes: () -> Unit = {},
     quickBrushes: List<BrushStyle> = emptyList(),
+    rulerActive: Boolean = false,
+    onToggleRuler: () -> Unit = {},
+    onSelectBlur: () -> Unit = {},
     onOpenColorPicker: () -> Unit,
     onSelectShapeKind: (ShapeKind) -> Unit,
     onToggleShapeFilled: () -> Unit,
@@ -209,6 +219,9 @@ fun StudioBottomBar(
     onOpenScenes: () -> Unit = {},
     activeTextSubTab: TextSubTab = TextSubTab.FONTS,
     openTextCategoryNonce: Int = 0,
+    highlightedToolId: String? = null,
+    forceCategory: BottomBarCategory? = null,
+    forceCategoryNonce: Int = 0,
     onOpenTextFonts: () -> Unit = {},
     onOpenTextStyles: () -> Unit = {},
     onOpenTextEffects: () -> Unit = {},
@@ -224,6 +237,11 @@ fun StudioBottomBar(
     LaunchedEffect(openTextCategoryNonce) {
         if (openTextCategoryNonce > 0) {
             activeCategory = BottomBarCategory.TEXT
+        }
+    }
+    LaunchedEffect(forceCategoryNonce) {
+        if (forceCategoryNonce > 0) {
+            activeCategory = forceCategory
         }
     }
 
@@ -255,6 +273,7 @@ fun StudioBottomBar(
                             label = "Draw",
                             icon = Icons.Rounded.Brush,
                             selected = activeTool == DrawingTool.DRAW || activeTool == DrawingTool.ERASER,
+                            highlighted = highlightedToolId == "cat_draw",
                             testTag = "cat_draw",
                             onClick = { activeCategory = BottomBarCategory.DRAW },
                         )
@@ -262,6 +281,7 @@ fun StudioBottomBar(
                             label = "Shapes",
                             icon = Icons.Rounded.Category,
                             selected = activeTool == DrawingTool.SHAPES,
+                            highlighted = highlightedToolId == "cat_shapes",
                             testTag = "cat_shapes",
                             onClick = { activeCategory = BottomBarCategory.SHAPES },
                         )
@@ -269,6 +289,7 @@ fun StudioBottomBar(
                             label = "Select",
                             icon = Icons.Rounded.NearMe,
                             selected = activeTool == DrawingTool.SELECT,
+                            highlighted = highlightedToolId == "cat_select",
                             testTag = "cat_select",
                             onClick = { activeCategory = BottomBarCategory.SELECT },
                         )
@@ -276,6 +297,7 @@ fun StudioBottomBar(
                             label = "Text",
                             icon = Icons.Rounded.TextFields,
                             selected = activeTool == DrawingTool.TEXT,
+                            highlighted = highlightedToolId == "cat_text",
                             testTag = "cat_text",
                             onClick = {
                                 onSelectTool(DrawingTool.TEXT)
@@ -287,6 +309,7 @@ fun StudioBottomBar(
                             icon = Icons.Rounded.Palette,
                             selected = activeTool == DrawingTool.FILL || activeTool == DrawingTool.EYEDROPPER,
                             swatchColor = Color(brushColorArgb),
+                            highlighted = highlightedToolId == "cat_color",
                             testTag = "cat_color",
                             onClick = { activeCategory = BottomBarCategory.COLOR },
                         )
@@ -294,6 +317,7 @@ fun StudioBottomBar(
                             label = "Asset",
                             icon = Icons.Rounded.Widgets,
                             selected = false,
+                            highlighted = highlightedToolId == "cat_asset",
                             testTag = "cat_asset",
                             onClick = { activeCategory = BottomBarCategory.ASSET },
                         )
@@ -304,6 +328,7 @@ fun StudioBottomBar(
                                 activeTool == DrawingTool.ONION ||
                                 activeTool == DrawingTool.GUIDES ||
                                 activeTool == DrawingTool.CAMERA,
+                            highlighted = highlightedToolId == "cat_stage",
                             testTag = "cat_stage",
                             onClick = { activeCategory = BottomBarCategory.STAGE },
                         )
@@ -311,6 +336,7 @@ fun StudioBottomBar(
                             label = "Timeline",
                             icon = Icons.Rounded.Dashboard,
                             selected = false,
+                            highlighted = highlightedToolId == "cat_timeline",
                             testTag = "cat_timeline",
                             onClick = { activeCategory = BottomBarCategory.TIMELINE },
                         )
@@ -318,6 +344,7 @@ fun StudioBottomBar(
                             label = "Media",
                             icon = Icons.Rounded.PermMedia,
                             selected = activeTool == DrawingTool.AUDIO || activeTool == DrawingTool.MEDIA,
+                            highlighted = highlightedToolId == "cat_media",
                             testTag = "cat_media",
                             onClick = { activeCategory = BottomBarCategory.MEDIA },
                         )
@@ -326,6 +353,7 @@ fun StudioBottomBar(
                             icon = Icons.Rounded.AutoAwesome,
                             selected = false,
                             swatchColor = BrandPink,
+                            highlighted = highlightedToolId == "cat_ai",
                             testTag = "cat_ai",
                             onClick = onOpenAiStudio,
                         )
@@ -349,6 +377,9 @@ fun StudioBottomBar(
                     onSelectBrushStyle = onSelectBrushStyle,
                     onOpenBrushes = onOpenBrushes,
                     quickBrushes = quickBrushes,
+                    rulerActive = rulerActive,
+                    onToggleRuler = onToggleRuler,
+                    onSelectBlur = onSelectBlur,
                     onOpenColorPicker = onOpenColorPicker,
                     onSelectShapeKind = onSelectShapeKind,
                     onToggleShapeFilled = onToggleShapeFilled,
@@ -416,7 +447,10 @@ fun StudioBottomBar(
                     },
                     content = {
                         actions.forEach { act ->
-                            SubActionButton(action = act)
+                            SubActionButton(
+                                action = act,
+                                highlighted = highlightedToolId == act.id,
+                            )
                         }
                     },
                 )
@@ -425,6 +459,7 @@ fun StudioBottomBar(
     }
 }
 
+@Composable
 private fun buildSubActions(
     category: BottomBarCategory,
     activeTool: DrawingTool,
@@ -442,6 +477,9 @@ private fun buildSubActions(
     onSelectBrushStyle: (BrushStyle) -> Unit,
     onOpenBrushes: () -> Unit,
     quickBrushes: List<BrushStyle>,
+    rulerActive: Boolean,
+    onToggleRuler: () -> Unit,
+    onSelectBlur: () -> Unit,
     onOpenColorPicker: () -> Unit,
     onSelectShapeKind: (ShapeKind) -> Unit,
     onToggleShapeFilled: () -> Unit,
@@ -541,6 +579,27 @@ private fun buildSubActions(
             }
         )
         add(
+            SubBarAction(
+                id = "draw_ruler",
+                label = "Ruler",
+                icon = Icons.Rounded.Straighten,
+                selected = rulerActive,
+                accentTint = if (rulerActive) OnionPrevBlue else null,
+            ) {
+                onToggleRuler()
+            }
+        )
+        add(
+            SubBarAction(
+                id = "draw_blur",
+                label = "Blur",
+                icon = Icons.Rounded.BlurOn,
+                selected = activeTool == DrawingTool.DRAW && brushStyle == com.example.data.model.BrushStyle.BLUR_BRUSH,
+            ) {
+                onSelectBlur()
+            }
+        )
+        add(
             SubBarAction("draw_polish", "Polish", Icons.Rounded.AutoFixNormal, false) {
                 onOpenStrokeCleanup()
             }
@@ -622,7 +681,7 @@ private fun buildSubActions(
         SubBarAction("txt_rotate", "Rotate", Icons.Rounded.RotateRight, false) {
             onRotateSelectedText()
         },
-        SubBarAction("txt_dup", "Duplicate", Icons.Rounded.ContentCopy, false) {
+        SubBarAction("txt_dup", "Duplicate", Icons.Rounded.ControlPointDuplicate, false) {
             onDuplicateSelectedText()
         },
     )
@@ -670,7 +729,7 @@ private fun buildSubActions(
         SubBarAction("stg_particles", "Particles", Icons.Rounded.AutoAwesome, false) {
             onOpenParticles()
         },
-        SubBarAction("stg_onion", "Onion", Icons.Rounded.RadioButtonUnchecked, activeTool == DrawingTool.ONION) {
+        SubBarAction("stg_onion", "Onion", ImageVector.vectorResource(R.drawable.ic_onion_skin), activeTool == DrawingTool.ONION) {
             onSelectTool(DrawingTool.ONION)
         },
         SubBarAction("stg_heatmap", "Heatmap", Icons.Rounded.Whatshot, heatmapVisible) {
@@ -900,23 +959,36 @@ private fun BackToRootButton(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RootCategoryButton(
     label: String,
     icon: ImageVector,
     selected: Boolean,
     swatchColor: Color? = null,
+    highlighted: Boolean = false,
     testTag: String,
     onClick: () -> Unit,
 ) {
-    val bg = if (selected) BrandPink.copy(alpha = 0.16f) else Color.Transparent
-    val tint = if (selected) BrandPink else Color.White.copy(alpha = 0.88f)
+    val bg = if (selected) BrandPink.copy(alpha = 0.16f) else if (highlighted) OnionPrevBlue.copy(alpha = 0.16f) else Color.Transparent
+    val tint = if (selected) BrandPink else if (highlighted) OnionPrevBlue else Color.White.copy(alpha = 0.88f)
+    val borderColor by animateColorAsState(
+        targetValue = if (highlighted) OnionPrevBlue else Color.Transparent,
+        animationSpec = tween(220),
+        label = "root_highlight_border",
+    )
+    val bringIntoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(highlighted) {
+        if (highlighted) bringIntoView.bringIntoView()
+    }
     Column(
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .widthIn(min = 58.dp)
+            .bringIntoViewRequester(bringIntoView)
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
+            .border(width = if (highlighted) 2.dp else 0.dp, color = borderColor, shape = RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp)
             .testTag(testTag),
@@ -943,24 +1015,48 @@ private fun RootCategoryButton(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) BrandPink else TextSecondary,
+            fontWeight = if (selected || highlighted) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) BrandPink else if (highlighted) OnionPrevBlue else TextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SubActionButton(action: SubBarAction) {
-    val bg = if (action.selected) BrandPink.copy(alpha = 0.20f) else Color.Transparent
-    val tint = action.accentTint ?: if (action.selected) BrandPink else Color.White.copy(alpha = 0.88f)
+private fun SubActionButton(
+    action: SubBarAction,
+    highlighted: Boolean = false,
+) {
+    val bg = when {
+        action.selected -> BrandPink.copy(alpha = 0.20f)
+        highlighted -> OnionPrevBlue.copy(alpha = 0.18f)
+        else -> Color.Transparent
+    }
+    val tint = when {
+        highlighted -> OnionPrevBlue
+        action.accentTint != null -> action.accentTint
+        action.selected -> BrandPink
+        else -> Color.White.copy(alpha = 0.88f)
+    }
+    val borderColor by animateColorAsState(
+        targetValue = if (highlighted) OnionPrevBlue else Color.Transparent,
+        animationSpec = tween(220),
+        label = "sub_highlight_border",
+    )
+    val bringIntoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(highlighted) {
+        if (highlighted) bringIntoView.bringIntoView()
+    }
     Column(
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .widthIn(min = 54.dp)
+            .bringIntoViewRequester(bringIntoView)
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
+            .border(width = if (highlighted) 2.dp else 0.dp, color = borderColor, shape = RoundedCornerShape(12.dp))
             .clickable(onClick = action.onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp)
             .testTag("sub_${action.id}"),
@@ -988,8 +1084,8 @@ private fun SubActionButton(action: SubBarAction) {
         Text(
             text = action.label,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-            fontWeight = if (action.selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (action.selected) BrandPink else TextSecondary,
+            fontWeight = if (action.selected || highlighted) FontWeight.Bold else FontWeight.Medium,
+            color = if (action.selected) BrandPink else if (highlighted) OnionPrevBlue else TextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

@@ -149,6 +149,7 @@ fun VirtualJoystickPad(
                             stickVec = Offset.Zero
                         }
                         floatingBase = null
+                        manager.endLiveMoveGesture()
                     }
                 }
                 .testTag("vdc_joystick_pad"),
@@ -464,7 +465,7 @@ fun VirtualMousePad(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         var prev = down.position
-                        manager.markInteraction()
+                        manager.beginLiveMoveGesture()
                         do {
                             val event = awaitPointerEvent()
                             val ptr = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
@@ -478,6 +479,7 @@ fun VirtualMousePad(
                             }
                             ptr.consume()
                         } while (true)
+                        manager.endLiveMoveGesture()
                     }
                 }
                 .testTag("vdc_mouse_surface"),

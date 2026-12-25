@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -52,6 +53,7 @@ import com.example.R
 import com.example.data.model.BrushStyle
 import com.example.data.model.DrawingTool
 import com.example.data.model.GradientStyle
+import com.example.data.model.GuideConfig
 import com.example.data.model.GuideMode
 import com.example.data.model.NormalizedPoint
 import com.example.data.model.ProjectData
@@ -109,6 +111,7 @@ fun InteractiveAnimationCanvas(
     brushStyle: BrushStyle,
     brushStabilizer: Float = 0.25f,
     brushTuning: com.example.data.model.BrushTuning? = null,
+    blurStrength: Float = 0.65f,
     shapeKind: ShapeKind,
     shapeFilled: Boolean,
     gradientStyle: GradientStyle = GradientStyle.NONE,
@@ -148,6 +151,8 @@ fun InteractiveAnimationCanvas(
     onEditStrokeNode: (elementId: String, pointIndex: Int, newX: Float, newY: Float) -> Unit = { _, _, _, _ -> },
     onTransformSelectionDelta: (scaleFactor: Float, rotateDeg: Float, pivotX: Float, pivotY: Float) -> Unit = { _, _, _, _ -> },
     onRigPoseDrag: (dxNorm: Float, dyNorm: Float) -> Unit = { _, _ -> },
+    onRulerGesture: (centerX: Float, centerY: Float, angleDeg: Float) -> Unit = { _, _, _ -> },
+    onGuideGesture: (GuideConfig) -> Unit = {},
     onLassoCommit: (List<NormalizedPoint>) -> Unit = {},
     onSmudgeStart: (normX: Float, normY: Float) -> Unit = { _, _ -> },
     onTwoFingerUndo: () -> Unit = {},
@@ -170,6 +175,7 @@ fun InteractiveAnimationCanvas(
     val currentStyle by rememberUpdatedState(brushStyle)
     val currentStabilizer by rememberUpdatedState(brushStabilizer)
     val currentTuning by rememberUpdatedState(brushTuning)
+    val currentBlurStrength by rememberUpdatedState(blurStrength)
     val currentShape by rememberUpdatedState(shapeKind)
     val currentFilled by rememberUpdatedState(shapeFilled)
     val currentGradientStyle by rememberUpdatedState(gradientStyle)
@@ -186,9 +192,12 @@ fun InteractiveAnimationCanvas(
     val currentStylusOnly by rememberUpdatedState(stylusOnlyMode)
     val currentPressureCurve by rememberUpdatedState(pressureCurve)
     val currentShowRigOverlay by rememberUpdatedState(showRigOverlay)
+    val currentShowGuides by rememberUpdatedState(showGuides)
     val currentOnEditNode by rememberUpdatedState(onEditStrokeNode)
     val currentOnTransformDelta by rememberUpdatedState(onTransformSelectionDelta)
     val currentOnRigDrag by rememberUpdatedState(onRigPoseDrag)
+    val currentOnRulerGesture by rememberUpdatedState(onRulerGesture)
+    val currentOnGuideGesture by rememberUpdatedState(onGuideGesture)
     val currentOnTextTap by rememberUpdatedState(onTextTap)
     val currentOnTextDoubleTap by rememberUpdatedState(onTextDoubleTap)
     val currentOnDragStart by rememberUpdatedState(onDragStart)
@@ -306,8 +315,82 @@ fun InteractiveAnimationCanvas(
                             var transformPivotX = 0.5f
                             var transformPivotY = 0.5f
                             var draggingRigPivot = false
+                            // 0=none, 1=ruler pivot, 2=ruler rot, 3=ellipse pivot, 4=ellipse rx, 5=ellipse ry,
+                            // 6=ellipse rot, 7=persp vp1, 8=persp vp2, 9=persp horizon
+                            var draggingGuideMode = 0
+                            var guideGrabOffsetX = 0f
+                            var guideGrabOffsetY = 0f
 
-                            if (!isPalmPanOnly && currentShowRigOverlay) {
+                            if (!isPalmPanOnly && currentShowGuides && currentProject.guideConfig.mode != GuideMode.OFF) {
+                                val guide = currentProject.guideConfig
+                                val hitRadiusPx = (kotlin.math.min(canvasW, canvasH) * 0.088f).coerceIn(30f, 68f)
+                                when (guide.mode) {
+                                    GuideMode.RULER -> {
+                                        val distPivotPx = hypot((rawStart.x - guide.centerX) * canvasW, (rawStart.y - guide.centerY) * canvasH)
+                                        if (distPivotPx <= hitRadiusPx) {
+                                            draggingGuideMode = 1
+                                            guideGrabOffsetX = rawStart.x - guide.centerX
+                                            guideGrabOffsetY = rawStart.y - guide.centerY
+                                        } else {
+                                            val (hLeft, hRight) = CanvasRenderer.rulerHandlesNorm(guide, canvasW, canvasH)
+                                            val dLeft = hypot((rawStart.x - hLeft.first) * canvasW, (rawStart.y - hLeft.second) * canvasH)
+                                            val dRight = hypot((rawStart.x - hRight.first) * canvasW, (rawStart.y - hRight.second) * canvasH)
+                                            if (dLeft <= hitRadiusPx || dRight <= hitRadiusPx) {
+                                                draggingGuideMode = 2
+                                            }
+                                        }
+                                    }
+                                    GuideMode.ELLIPSE -> {
+                                        val handles = CanvasRenderer.ellipseHandlesNorm(guide, canvasW, canvasH)
+                                        val dPivot = hypot((rawStart.x - guide.centerX) * canvasW, (rawStart.y - guide.centerY) * canvasH)
+                                        val dRot = hypot((rawStart.x - handles.rotateHandle.first) * canvasW, (rawStart.y - handles.rotateHandle.second) * canvasH)
+                                        val dRx = hypot((rawStart.x - handles.rxHandle.first) * canvasW, (rawStart.y - handles.rxHandle.second) * canvasH)
+                                        val dRy = hypot((rawStart.x - handles.ryHandle.first) * canvasW, (rawStart.y - handles.ryHandle.second) * canvasH)
+                                        when {
+                                            dRot <= hitRadiusPx -> draggingGuideMode = 6
+                                            dRx <= hitRadiusPx -> draggingGuideMode = 4
+                                            dRy <= hitRadiusPx -> draggingGuideMode = 5
+                                            dPivot <= hitRadiusPx -> {
+                                                draggingGuideMode = 3
+                                                guideGrabOffsetX = rawStart.x - guide.centerX
+                                                guideGrabOffsetY = rawStart.y - guide.centerY
+                                            }
+                                        }
+                                    }
+                                    GuideMode.PERSPECTIVE_1PT, GuideMode.PERSPECTIVE_2PT -> {
+                                        val vp1PxX = (guide.vp1X * canvasW).coerceIn(18f, canvasW - 18f)
+                                        val hyPx = (guide.horizonY * canvasH).coerceIn(14f, canvasH - 14f)
+                                        val ptrX = rawStart.x * canvasW
+                                        val ptrY = rawStart.y * canvasH
+                                        val dVp1 = hypot(ptrX - vp1PxX, ptrY - hyPx)
+                                        val dVp2 = if (guide.mode == GuideMode.PERSPECTIVE_2PT) {
+                                            val vp2PxX = (guide.vp2X * canvasW).coerceIn(18f, canvasW - 18f)
+                                            hypot(ptrX - vp2PxX, ptrY - hyPx)
+                                        } else Float.MAX_VALUE
+                                        val (hhX, hhY) = CanvasRenderer.perspectiveHorizonHandleNorm(guide)
+                                        val dHorizon = hypot(ptrX - hhX * canvasW, ptrY - hhY * canvasH)
+                                        when {
+                                            dVp1 <= hitRadiusPx && dVp1 <= dVp2 -> {
+                                                draggingGuideMode = 7
+                                                guideGrabOffsetX = rawStart.x - guide.vp1X
+                                                guideGrabOffsetY = rawStart.y - guide.horizonY
+                                            }
+                                            dVp2 <= hitRadiusPx -> {
+                                                draggingGuideMode = 8
+                                                guideGrabOffsetX = rawStart.x - guide.vp2X
+                                                guideGrabOffsetY = rawStart.y - guide.horizonY
+                                            }
+                                            dHorizon <= hitRadiusPx -> {
+                                                draggingGuideMode = 9
+                                                guideGrabOffsetY = rawStart.y - guide.horizonY
+                                            }
+                                        }
+                                    }
+                                    GuideMode.OFF -> {}
+                                }
+                            }
+
+                            if (draggingGuideMode == 0 && !isPalmPanOnly && currentShowRigOverlay) {
                                 val resolvedT = SceneSequenceEngine.resolveHierarchyTransform(currentProject.layers, currentLayerIdx, currentFrameIdx)
                                 val pivotX = 0.5f + resolvedT.offsetX
                                 val pivotY = 0.5f + resolvedT.offsetY
@@ -316,11 +399,11 @@ fun InteractiveAnimationCanvas(
                                 }
                             }
 
-                            if (!draggingRigPivot && !isPalmPanOnly && tool == DrawingTool.TEXT) {
+                            if (draggingGuideMode == 0 && !draggingRigPivot && !isPalmPanOnly && tool == DrawingTool.TEXT) {
                                 if (currentOnTextTap(startNorm.x, startNorm.y)) {
                                     draggingTextElement = true
                                 }
-                            } else if (!draggingRigPivot && !isPalmPanOnly && tool == DrawingTool.SELECT) {
+                            } else if (draggingGuideMode == 0 && !draggingRigPivot && !isPalmPanOnly && tool == DrawingTool.SELECT) {
                                 val frame = currentProject.layers.getOrNull(currentLayerIdx)?.frames?.getOrNull(currentFrameIdx)
                                 val activeSelIds = buildSet {
                                     currentSelectedId?.let { add(it) }
@@ -390,7 +473,7 @@ fun InteractiveAnimationCanvas(
                                 }
                             }
 
-                            if (!draggingRigPivot && !isPalmPanOnly && (tool == DrawingTool.DRAW || tool == DrawingTool.ERASER)) {
+                            if (draggingGuideMode == 0 && !draggingRigPivot && !isPalmPanOnly && (tool == DrawingTool.DRAW || tool == DrawingTool.ERASER)) {
                                 if (tool == DrawingTool.DRAW && (currentStyle == BrushStyle.SMUDGE || currentStyle == BrushStyle.BLUR_BRUSH)) {
                                     onSmudgeStart(rawStart.x.coerceIn(0f, 1f), rawStart.y.coerceIn(0f, 1f))
                                 }
@@ -403,8 +486,9 @@ fun InteractiveAnimationCanvas(
                                     isEraser = tool == DrawingTool.ERASER,
                                     tapered = currentStyle == BrushStyle.INK,
                                     brushTuning = currentTuning?.takeIf { !it.isDefault },
+                                    blurStrength = currentBlurStrength.coerceIn(0.1f, 1f),
                                 )
-                            } else if (!isPalmPanOnly && tool == DrawingTool.SHAPES) {
+                            } else if (draggingGuideMode == 0 && !isPalmPanOnly && tool == DrawingTool.SHAPES) {
                                 activeStroke = StrokeElement(
                                     points = listOf(startNorm, startNorm),
                                     colorArgb = currentColor,
@@ -429,7 +513,17 @@ fun InteractiveAnimationCanvas(
                                     lassoPolygon = emptyList()
                                     val zoomChange = event.calculateZoom()
                                     val panChange = event.calculatePan()
-                                    totalMultiMove += hypot(panChange.x, panChange.y) + kotlin.math.abs(zoomChange - 1f) * 80f
+                                    val rotChange = event.calculateRotation()
+                                    totalMultiMove += hypot(panChange.x, panChange.y) + kotlin.math.abs(zoomChange - 1f) * 80f + kotlin.math.abs(rotChange) * 2f
+                                    if (currentShowGuides && (currentProject.guideConfig.mode == GuideMode.RULER || currentProject.guideConfig.mode == GuideMode.ELLIPSE) && kotlin.math.abs(rotChange) > 0.35f) {
+                                        val g = currentProject.guideConfig
+                                        var nextDeg = g.angleDeg + rotChange
+                                        while (nextDeg > 90f) nextDeg -= 180f
+                                        while (nextDeg < -90f) nextDeg += 180f
+                                        val clamped = nextDeg.coerceIn(-90f, 90f)
+                                        currentOnGuideGesture(g.copy(angleDeg = clamped))
+                                        currentOnRulerGesture(g.centerX, g.centerY, clamped)
+                                    }
                                     if (zoomChange != 1f || panChange != Offset.Zero) {
                                         val nextZoom = (currentZoom * zoomChange).coerceIn(0.85f, 4f)
                                         val maxPan = (nextZoom - 0.8f) * canvasW * 0.6f
@@ -475,6 +569,57 @@ fun InteractiveAnimationCanvas(
                                     val rawX = (pos.x / canvasW).coerceIn(-0.08f, 1.08f)
                                     val rawY = (pos.y / canvasH).coerceIn(-0.08f, 1.08f)
                                     val norm = NormalizedPoint(x = rawX, y = rawY, pressure = pressure)
+                                    if (draggingGuideMode != 0) {
+                                        val g = currentProject.guideConfig
+                                        val nextGuide = when (draggingGuideMode) {
+                                            1 -> g.copy(
+                                                centerX = (rawX - guideGrabOffsetX).coerceIn(0.05f, 0.95f),
+                                                centerY = (rawY - guideGrabOffsetY).coerceIn(0.05f, 0.95f),
+                                            )
+                                            2 -> g.copy(
+                                                angleDeg = CanvasRenderer.computeRulerAngleDeg(
+                                                    g.centerX, g.centerY, rawX, rawY, canvasW, canvasH,
+                                                ),
+                                            )
+                                            3 -> g.copy(
+                                                centerX = (rawX - guideGrabOffsetX).coerceIn(0.05f, 0.95f),
+                                                centerY = (rawY - guideGrabOffsetY).coerceIn(0.05f, 0.95f),
+                                            )
+                                            4 -> {
+                                                val (rx, ry) = CanvasRenderer.computeEllipseRadii(g, rawX, rawY, canvasW, canvasH, axis = 1)
+                                                g.copy(radiusX = rx, radiusY = ry)
+                                            }
+                                            5 -> {
+                                                val (rx, ry) = CanvasRenderer.computeEllipseRadii(g, rawX, rawY, canvasW, canvasH, axis = 2)
+                                                g.copy(radiusX = rx, radiusY = ry)
+                                            }
+                                            6 -> g.copy(
+                                                angleDeg = CanvasRenderer.computeEllipseAngleDeg(
+                                                    g.centerX, g.centerY, rawX, rawY, canvasW, canvasH,
+                                                ),
+                                            )
+                                            7 -> g.copy(
+                                                vp1X = (rawX - guideGrabOffsetX).coerceIn(0.02f, 0.98f),
+                                                horizonY = (rawY - guideGrabOffsetY).coerceIn(0.05f, 0.95f),
+                                            )
+                                            8 -> g.copy(
+                                                vp2X = (rawX - guideGrabOffsetX).coerceIn(0.02f, 0.98f),
+                                                horizonY = (rawY - guideGrabOffsetY).coerceIn(0.05f, 0.95f),
+                                            )
+                                            9 -> g.copy(
+                                                horizonY = (rawY - guideGrabOffsetY).coerceIn(0.05f, 0.95f),
+                                            )
+                                            else -> g
+                                        }
+                                        currentOnGuideGesture(nextGuide)
+                                        if (draggingGuideMode == 1 || draggingGuideMode == 2) {
+                                            currentOnRulerGesture(nextGuide.centerX, nextGuide.centerY, nextGuide.angleDeg)
+                                        }
+                                        lastPos = pos
+                                        dragged = true
+                                        change.consume()
+                                        continue
+                                    }
                                     if (draggingRigPivot) {
                                         val dx = (pos.x - lastPos.x) / canvasW
                                         val dy = (pos.y - lastPos.y) / canvasH
@@ -631,8 +776,11 @@ fun InteractiveAnimationCanvas(
                                 lastTapTimeMs = 0L
                                 lastTapWasDrawDot = false
                             } else if (!isPalmPanOnly) {
-                                val doubleTappedText = isDoubleTap && currentOnTextDoubleTap(startNorm.x, startNorm.y)
-                                if (doubleTappedText) {
+                                val doubleTappedText = draggingGuideMode == 0 && isDoubleTap && currentOnTextDoubleTap(startNorm.x, startNorm.y)
+                                if (draggingGuideMode != 0) {
+                                    lastTapTimeMs = 0L
+                                    lastTapWasDrawDot = false
+                                } else if (doubleTappedText) {
                                     if (lastTapWasDrawDot) {
                                         onTwoFingerUndo()
                                     }

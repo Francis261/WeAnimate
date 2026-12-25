@@ -401,6 +401,7 @@ data class StrokeElement(
     val tapered: Boolean = false,
     val alphaClipped: Boolean = false,
     val brushTuning: BrushTuning? = null,
+    val blurStrength: Float = 0.65f,
     val groupId: String? = null,
     val isLocked: Boolean = false,
 )
@@ -608,6 +609,7 @@ data class SymbolItem(
     val createdAt: Long = System.currentTimeMillis(),
     val folder: String = "",
     val tags: String = "",
+    val isPinned: Boolean = false,
 )
 
 enum class ScreenOverlayMode(val label: String) {

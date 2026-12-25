@@ -23,7 +23,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ControlPointDuplicate
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -244,7 +244,7 @@ fun StoryboardDialog(
                                     }
                                     IconButton(onClick = { onDuplicateFrame(idx) }) {
                                         Icon(
-                                            Icons.Rounded.ContentCopy,
+                                            Icons.Rounded.ControlPointDuplicate,
                                             contentDescription = "Duplicate shot",
                                             tint = TextSecondary,
                                             modifier = Modifier.size(16.dp),

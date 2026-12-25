@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixNormal
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.CropSquare
@@ -81,6 +82,8 @@ import com.example.data.model.SceneTransition
 import com.example.data.model.ShapeKind
 import com.example.ui.theme.BrandPink
 import com.example.ui.theme.MonoFontFamily
+import androidx.compose.ui.res.vectorResource
+import com.example.R
 import com.example.ui.theme.OnionPrevBlue
 import com.example.ui.theme.StudioError
 import com.example.ui.theme.StudioOutline
@@ -101,10 +104,14 @@ fun WideLeftToolSidebar(
     activeShape: ShapeKind,
     showRigOverlay: Boolean,
     showCrossSceneOnion: Boolean,
+    rulerActive: Boolean = false,
+    blurActive: Boolean = false,
     drawingControllerActive: Boolean = false,
     isFullscreen: Boolean = false,
     dockedOnRight: Boolean = false,
     onSelectTool: (DrawingTool) -> Unit,
+    onToggleRuler: () -> Unit = {},
+    onSelectBlur: () -> Unit = {},
     onQuickShape: (ShapeKind) -> Unit,
     onToggleRig: () -> Unit,
     onToggleCrossSceneOnion: () -> Unit,
@@ -151,6 +158,8 @@ fun WideLeftToolSidebar(
             WideRailToolItem(Icons.Rounded.FormatColorFill, "Fill", activeTool == DrawingTool.FILL, labeled, "wide_tool_fill") { onSelectTool(DrawingTool.FILL) }
             WideRailToolItem(Icons.Rounded.NearMe, "Select / Nodes", activeTool == DrawingTool.SELECT, labeled, "wide_tool_select") { onSelectTool(DrawingTool.SELECT) }
             WideRailToolItem(Icons.Rounded.Colorize, "Eyedropper", activeTool == DrawingTool.EYEDROPPER, labeled, "wide_tool_pick") { onSelectTool(DrawingTool.EYEDROPPER) }
+            WideRailToolItem(Icons.Rounded.Straighten, "Ruler", rulerActive, labeled, "wide_tool_ruler") { onToggleRuler() }
+            WideRailToolItem(Icons.Rounded.BlurOn, "Blur", blurActive, labeled, "wide_tool_blur") { onSelectBlur() }
             WideRailToolItem(Icons.Rounded.CropSquare, "Shapes", activeTool == DrawingTool.SHAPES, labeled, "wide_tool_shapes") { onSelectTool(DrawingTool.SHAPES) }
             WideRailToolItem(Icons.Rounded.Title, "Text", activeTool == DrawingTool.TEXT, labeled, "wide_tool_text") { onSelectTool(DrawingTool.TEXT) }
             WideRailToolItem(Icons.Rounded.Videocam, "Camera", activeTool == DrawingTool.CAMERA, labeled, "wide_tool_camera") { onSelectTool(DrawingTool.CAMERA) }
@@ -194,7 +203,7 @@ fun WideLeftToolSidebar(
                 onClick = onToggleRig,
             )
             WideRailToolItem(
-                icon = Icons.Rounded.Layers,
+                icon = ImageVector.vectorResource(R.drawable.ic_onion_skin),
                 label = "Scene Ghost",
                 active = showCrossSceneOnion,
                 labeled = labeled,

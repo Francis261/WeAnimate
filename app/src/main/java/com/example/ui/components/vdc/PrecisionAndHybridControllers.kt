@@ -85,7 +85,7 @@ fun PrecisionControlPad(
                 .clickable {
                     val inc = latestCfg.movementIncrementNorm.coerceIn(0.0005f, 0.025f) *
                         latestCfg.fineSensitivity.coerceIn(0.1f, 2f)
-                    manager.moveCursorByCanvasDelta(dx * inc, dy * inc, canvasRelative = true)
+                    manager.moveCursorByCanvasDelta(dx * inc, dy * inc, canvasRelative = true, discreteStep = true)
                 }
                 .testTag("vdc_precision_${dx.roundToInt()}_${dy.roundToInt()}"),
         ) {
@@ -181,7 +181,7 @@ fun PrecisionControlPad(
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
                                     var prev = down.position
-                                    manager.markInteraction()
+                                    manager.beginLiveMoveGesture()
                                     do {
                                         val ev = awaitPointerEvent()
                                         val ptr = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
@@ -199,6 +199,7 @@ fun PrecisionControlPad(
                                         )
                                         ptr.consume()
                                     } while (true)
+                                    manager.endLiveMoveGesture()
                                 }
                             }
                             .testTag("vdc_precision_glide_pad"),

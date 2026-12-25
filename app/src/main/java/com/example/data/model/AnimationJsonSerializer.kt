@@ -594,6 +594,7 @@ object AnimationJsonSerializer {
                 put("createdAt", sym.createdAt)
                 if (sym.folder.isNotBlank()) put("folder", sym.folder)
                 if (sym.tags.isNotBlank()) put("tags", sym.tags)
+                if (sym.isPinned) put("pin", true)
                 put("elements", elArr)
             })
         }
@@ -615,6 +616,7 @@ object AnimationJsonSerializer {
                         createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
                         folder = obj.optString("folder", ""),
                         tags = obj.optString("tags", ""),
+                        isPinned = obj.optBoolean("pin", false),
                     )
                 )
             }
@@ -734,6 +736,9 @@ object AnimationJsonSerializer {
         if (el.gradientEndColorArgb != null) eObj.put("gec", el.gradientEndColorArgb)
         if (el.groupId != null) eObj.put("gid", el.groupId)
         if (el.isLocked) eObj.put("lk", true)
+        if (el.brushStyle == BrushStyle.BLUR_BRUSH || kotlin.math.abs(el.blurStrength - 0.65f) > 0.01f) {
+            eObj.put("blr", round4(el.blurStrength.coerceIn(0.1f, 1f)))
+        }
         el.brushTuning?.let { bt ->
             if (!bt.isDefault) {
                 val t = bt.clamped()
@@ -823,6 +828,7 @@ object AnimationJsonSerializer {
                     flow = bt.optDouble("fl", 1.0).toFloat(),
                 ).clamped()
             },
+            blurStrength = eObj.optDouble("blr", 0.65).toFloat().coerceIn(0.1f, 1f),
             groupId = if (eObj.has("gid")) eObj.optString("gid").takeIf { it.isNotBlank() } else null,
             isLocked = eObj.optBoolean("lk", false),
         )

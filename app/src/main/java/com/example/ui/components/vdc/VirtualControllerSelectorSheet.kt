@@ -22,7 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ControlPointDuplicate
 import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -402,7 +402,7 @@ private fun PresetsTabContent(
                     Text("${preset.controllerType.shortName} · ${preset.description}", fontSize = 11.sp, color = TextSecondary, lineHeight = 14.sp)
                 }
                 IconButton(onClick = { manager.duplicatePreset(preset) }) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Duplicate Preset", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.ControlPointDuplicate, contentDescription = "Duplicate Preset", tint = TextSecondary, modifier = Modifier.size(16.dp))
                 }
                 if (!preset.isBuiltIn) {
                     IconButton(onClick = { onOpenEdit(preset) }) {

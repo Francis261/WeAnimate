@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -140,34 +142,79 @@ fun FloatingControllerShell(
 
     if (!universal.visible) return
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
         val parentW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val parentH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
         val savedPos = store.positionFor(type)
+        val scale = universal.scale.coerceIn(0.7f, 1.35f)
         var panelW by remember { mutableFloatStateOf(240f) }
         var panelH by remember { mutableFloatStateOf(160f) }
+        var chipW by remember { mutableFloatStateOf(110f) }
+        var chipH by remember { mutableFloatStateOf(40f) }
+        var isDraggingPanel by remember { mutableStateOf(false) }
+
+        val safePad = 12f
+        val scaledExtraW = panelW * (scale - 1f) * 0.5f
+        val scaledExtraH = panelH * (scale - 1f) * 0.5f
+        val minX = (safePad + scaledExtraW).coerceAtLeast(4f)
+        val maxX = (parentW - panelW - safePad - scaledExtraW).coerceAtLeast(minX)
+        val minY = (safePad + scaledExtraH).coerceAtLeast(4f)
+        val maxY = (parentH - panelH - safePad - scaledExtraH).coerceAtLeast(minY)
 
         val effectiveX = if (universal.dockedMode) {
-            if (universal.leftHanded) 16f else (parentW - panelW - 16f).coerceAtLeast(8f)
+            if (universal.leftHanded) minX else maxX
         } else {
-            (savedPos.xFrac * parentW - panelW * 0.5f).coerceIn(8f, (parentW - panelW - 8f).coerceAtLeast(8f))
+            (savedPos.xFrac * parentW - panelW * 0.5f).coerceIn(minX, maxX)
         }
         val effectiveY = if (universal.dockedMode) {
-            (parentH - panelH - 12f).coerceAtLeast(8f)
+            maxY
         } else {
-            (savedPos.yFrac * parentH - panelH * 0.5f).coerceIn(8f, (parentH - panelH - 8f).coerceAtLeast(8f))
+            (savedPos.yFrac * parentH - panelH * 0.5f).coerceIn(minY, maxY)
         }
 
         if (manager.isMinimized) {
+            val chipMinX = safePad
+            val chipMaxX = (parentW - chipW - safePad).coerceAtLeast(chipMinX)
+            val chipMinY = safePad
+            val chipMaxY = (parentH - chipH - safePad).coerceAtLeast(chipMinY)
+            val chipX = (savedPos.xFrac * parentW - chipW * 0.5f).coerceIn(chipMinX, chipMaxX)
+            val chipY = (savedPos.yFrac * parentH - chipH * 0.5f).coerceIn(chipMinY, chipMaxY)
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = surfaceBg,
                 border = BorderStroke(1.5.dp, accent),
                 shadowElevation = 8.dp,
                 modifier = Modifier
-                    .align(if (universal.leftHanded) Alignment.BottomStart else Alignment.BottomEnd)
-                    .padding(12.dp)
+                    .offset { IntOffset(chipX.roundToInt(), chipY.roundToInt()) }
+                    .onSizeChanged {
+                        chipW = it.width.toFloat().coerceAtLeast(48f)
+                        chipH = it.height.toFloat().coerceAtLeast(36f)
+                    }
+                    .pointerInput(type) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            manager.markInteraction()
+                            if (universal.dockedMode) {
+                                manager.updateUniversal { it.copy(dockedMode = false) }
+                            }
+                            val cur = manager.store.value.positionFor(type)
+                            val nx = ((cur.xFrac * parentW + dragAmount.x) / parentW).coerceIn(
+                                (chipMinX + chipW * 0.5f) / parentW,
+                                (chipMaxX + chipW * 0.5f) / parentW,
+                            )
+                            val ny = ((cur.yFrac * parentH + dragAmount.y) / parentH).coerceIn(
+                                (chipMinY + chipH * 0.5f) / parentH,
+                                (chipMaxY + chipH * 0.5f) / parentH,
+                            )
+                            manager.updatePosition(type, ControllerPosition(nx, ny))
+                        }
+                    }
                     .clickable { manager.toggleMinimized() }
                     .testTag("vdc_minimized_chip"),
             ) {
@@ -186,8 +233,8 @@ fun FloatingControllerShell(
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = surfaceBg,
-            border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
-            shadowElevation = 10.dp,
+            border = BorderStroke(if (isDraggingPanel) 1.75.dp else 1.dp, accent.copy(alpha = if (isDraggingPanel) 0.95f else 0.55f)),
+            shadowElevation = if (isDraggingPanel) 16.dp else 10.dp,
             modifier = Modifier
                 .offset { IntOffset(effectiveX.roundToInt(), effectiveY.roundToInt()) }
                 .onSizeChanged {
@@ -195,9 +242,8 @@ fun FloatingControllerShell(
                     panelH = it.height.toFloat().coerceAtLeast(60f)
                 }
                 .graphicsLayer {
-                    val s = universal.scale.coerceIn(0.7f, 1.35f)
-                    scaleX = s
-                    scaleY = s
+                    scaleX = scale
+                    scaleY = scale
                 }
                 .alpha(smoothAlpha)
                 .testTag("vdc_floating_panel_${type.name.lowercase()}"),
@@ -207,31 +253,46 @@ fun FloatingControllerShell(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                // Header / Drag bar
+                // Header / Drag bar (always draggable to any safe area)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.05f))
-                        .pointerInput(type, universal.dockedMode) {
-                            if (!universal.dockedMode) {
-                                detectDragGestures { change, dragAmount ->
+                        .background(if (isDraggingPanel) accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.05f))
+                        .pointerInput(type) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    isDraggingPanel = true
+                                    manager.markInteraction()
+                                    if (manager.store.value.universal.dockedMode) {
+                                        manager.updateUniversal { it.copy(dockedMode = false) }
+                                    }
+                                },
+                                onDragEnd = { isDraggingPanel = false },
+                                onDragCancel = { isDraggingPanel = false },
+                                onDrag = { change, dragAmount ->
                                     change.consume()
                                     manager.markInteraction()
-                                    val cur = store.positionFor(type)
-                                    val nx = cur.xFrac + dragAmount.x / parentW
-                                    val ny = cur.yFrac + dragAmount.y / parentH
+                                    val cur = manager.store.value.positionFor(type)
+                                    val nx = ((cur.xFrac * parentW + dragAmount.x * scale) / parentW).coerceIn(
+                                        (minX + panelW * 0.5f) / parentW,
+                                        (maxX + panelW * 0.5f) / parentW,
+                                    )
+                                    val ny = ((cur.yFrac * parentH + dragAmount.y * scale) / parentH).coerceIn(
+                                        (minY + panelH * 0.5f) / parentH,
+                                        (maxY + panelH * 0.5f) / parentH,
+                                    )
                                     manager.updatePosition(type, ControllerPosition(nx, ny))
-                                }
-                            }
+                                },
+                            )
                         }
-                        .padding(horizontal = 4.dp),
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                 ) {
                     Icon(
                         Icons.Rounded.DragIndicator,
-                        contentDescription = "Drag Controller",
-                        tint = accent.copy(alpha = 0.85f),
+                        contentDescription = "Drag Controller to any safe area",
+                        tint = if (isDraggingPanel) Color.White else accent.copy(alpha = 0.9f),
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
@@ -287,21 +348,34 @@ fun FloatingControllerShell(
                                 ControllerAction.PRECISION_TOGGLE -> manager.isPrecisionActive
                                 else -> false
                             }
+                            val isEnabled = when (action) {
+                                ControllerAction.UNDO -> manager.canUndoLiveMove
+                                ControllerAction.REDO -> manager.canRedoLiveMove
+                                else -> true
+                            }
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (isActive) accent.copy(alpha = 0.28f) else StudioSurfaceHigh.copy(alpha = 0.8f),
-                                border = BorderStroke(0.75.dp, if (isActive) accent else StudioOutline),
+                                color = if (isActive) accent.copy(alpha = 0.28f) else StudioSurfaceHigh.copy(alpha = if (isEnabled) 0.8f else 0.42f),
+                                border = BorderStroke(0.75.dp, if (isActive) accent else StudioOutline.copy(alpha = if (isEnabled) 1f else 0.5f)),
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onAction(action) }
+                                    .clickable(enabled = isEnabled) { onAction(action) }
                                     .testTag("vdc_action_${action.name.lowercase()}"),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         controllerActionIcon(action),
-                                        contentDescription = action.label,
-                                        tint = if (isActive) accent else TextPrimary,
+                                        contentDescription = when (action) {
+                                            ControllerAction.UNDO -> "Undo last live controller move"
+                                            ControllerAction.REDO -> "Redo last live controller move"
+                                            else -> action.label
+                                        },
+                                        tint = when {
+                                            !isEnabled -> TextSecondary.copy(alpha = 0.35f)
+                                            isActive -> accent
+                                            else -> TextPrimary
+                                        },
                                         modifier = Modifier.size(16.dp),
                                     )
                                 }

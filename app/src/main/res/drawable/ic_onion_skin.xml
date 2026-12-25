@@ -1,0 +1,45 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Top sprout stem -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M12,6.2 L12,3.4 C12,2.6 12.8,2.1 13.7,2.2 M12,4.4 C11.4,3.5 10.6,3.1 9.8,3.2" />
+    <!-- Outer onion bulb silhouette -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M12,6.2 C10.4,8.2 5.2,10.2 5.2,14.6 C5.2,18.4 8.2,21.0 12,21.0 C15.8,21.0 18.8,18.4 18.8,14.6 C18.8,10.2 13.6,8.2 12,6.2 Z" />
+    <!-- Inner onion skin layer arcs -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.4"
+        android:strokeLineCap="round"
+        android:strokeAlpha="0.88"
+        android:pathData="M12,7.5 C10.8,9.8 8.3,11.6 8.3,14.7 C8.3,17.4 9.9,19.7 12,20.6" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.4"
+        android:strokeLineCap="round"
+        android:strokeAlpha="0.88"
+        android:pathData="M12,7.5 C13.2,9.8 15.7,11.6 15.7,14.7 C15.7,17.4 14.1,19.7 12,20.6" />
+    <!-- Center onion vein -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round"
+        android:strokeAlpha="0.7"
+        android:pathData="M12,7.6 L12,20.4" />
+</vector>

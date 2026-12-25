@@ -18,6 +18,7 @@ import com.example.data.model.FrameData
 import com.example.data.model.FrameTag
 import com.example.data.model.GradientStyle
 import com.example.data.model.GuideConfig
+import com.example.data.model.GuideMode
 import com.example.data.model.KeyframeEasing
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -138,6 +139,7 @@ data class EditorUiState(
     val brushColorArgb: Long = 0xFF16161D,
     val brushSizeNorm: Float = 0.016f,
     val brushOpacity: Float = 1f,
+    val blurStrength: Float = 0.65f,
     val brushStyle: BrushStyle = BrushStyle.PEN,
     val brushStabilizer: Float = 0.25f,
     val shapeKind: ShapeKind = ShapeKind.OVAL,
@@ -183,6 +185,11 @@ data class EditorUiState(
     val pressureCurve: Float = 1f,
     val audioScrubEnabled: Boolean = false,
     val symbols: List<SymbolItem> = emptyList(),
+    val lastLinkedAssetId: String? = null,
+    val lastLinkedSelectionIds: Set<String> = emptySet(),
+    val lastSavedNewAssetId: String? = null,
+    val pendingAssetUndoSnapshot: List<SymbolItem>? = null,
+    val pendingAssetUndoLabel: String? = null,
     val showSymbolDialog: Boolean = false,
     val showStoryboardDialog: Boolean = false,
     val showLayerFxMode: Boolean = false,
@@ -521,6 +528,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setBrushSize(sizeNorm: Float) = _uiState.update { it.copy(brushSizeNorm = sizeNorm.coerceIn(0.004f, 0.08f)) }
     fun setBrushOpacity(opacity: Float) = _uiState.update { it.copy(brushOpacity = opacity.coerceIn(0.1f, 1f)) }
+    fun setBlurStrength(strength: Float) = _uiState.update { it.copy(blurStrength = strength.coerceIn(0.1f, 1f)) }
     fun setBrushStyle(style: BrushStyle) {
         val nextRecent = (listOf(style) + _uiState.value.recentBrushes).distinct().take(16)
         repository.saveRecentBrushes(nextRecent)
@@ -2391,6 +2399,28 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         showStatus("Added frame ${targetFrame + 1} on $activeLayerName")
     }
 
+    fun addBlankFrameAtEndOnLayer(layerIndex: Int) {
+        stopPlayback()
+        val state = _uiState.value
+        val p0 = state.project ?: return
+        if (layerIndex !in p0.layers.indices) return
+        val layerName = p0.layers[layerIndex].name
+        var targetFrame = p0.frameCount
+        commitMutation(recordUndo = true, historyLabel = "Add Frame ($layerName)") { p ->
+            val (updated, idx) = TimelineCellEngine.addBlankFrameOnLayer(p, layerIndex, p.frameCount - 1)
+            targetFrame = idx
+            updated
+        }
+        _uiState.update {
+            it.copy(
+                activeLayerIndex = layerIndex,
+                currentFrameIndex = targetFrame,
+                selectedElementId = null,
+            )
+        }
+        showStatus("Added frame ${targetFrame + 1} on $layerName")
+    }
+
     fun duplicateCurrentFrame() {
         stopPlayback()
         val state = _uiState.value
@@ -2459,6 +2489,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             p.copy(layers = p.layers + newLayer)
         }
         _uiState.update { it.copy(activeLayerIndex = ((it.project?.layers?.size ?: 1) - 1).coerceAtLeast(0)) }
+    }
+
+    fun addNamedLayer(prefix: String) {
+        val cleanPrefix = prefix.trim().ifBlank { "Layer" }.take(16)
+        commitMutation(recordUndo = true, historyLabel = "Add $cleanPrefix Layer") { p ->
+            val count = p.layers.count { it.name.startsWith(cleanPrefix, ignoreCase = true) }
+            val name = if (count == 0) cleanPrefix else "$cleanPrefix ${count + 1}"
+            val newLayer = LayerData(name = name, frames = List(p.frameCount) { FrameData() })
+            p.copy(layers = p.layers + newLayer)
+        }
+        _uiState.update { it.copy(activeLayerIndex = ((it.project?.layers?.size ?: 1) - 1).coerceAtLeast(0)) }
+        showStatus("Added $cleanPrefix layer")
     }
 
     fun toggleLayerVisibility(index: Int) {
@@ -2895,6 +2937,35 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun resetGuideConfig() {
         commitMutation(recordUndo = false) { p -> p.copy(guideConfig = GuideConfig(mode = p.guideConfig.mode)) }
         showStatus("Guide reset")
+    }
+
+    fun toggleRuler() {
+        val current = _uiState.value.project ?: return
+        val turningOn = current.guideConfig.mode != GuideMode.RULER
+        commitMutation(recordUndo = false) { p ->
+            p.copy(
+                guideConfig = if (turningOn) {
+                    p.guideConfig.copy(mode = GuideMode.RULER, snapEnabled = true)
+                } else {
+                    p.guideConfig.copy(mode = GuideMode.OFF)
+                }
+            )
+        }
+        if (turningOn) {
+            val active = _uiState.value.activeTool
+            if (active != DrawingTool.DRAW && active != DrawingTool.ERASER && active != DrawingTool.SHAPES) {
+                _uiState.update { it.copy(activeTool = DrawingTool.DRAW, inspectorExpanded = true) }
+            }
+            showStatus("Ruler ON — draw along the guide")
+        } else {
+            showStatus("Ruler OFF")
+        }
+    }
+
+    fun selectBlurBrush() {
+        setBrushStyle(BrushStyle.BLUR_BRUSH)
+        _uiState.update { it.copy(activeTool = DrawingTool.DRAW) }
+        showStatus("Blur Brush selected")
     }
 
     // Wave 4: Loop In/Out Range Markers
@@ -3400,7 +3471,189 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         showStatus("Saved symbol \"${sym.name}\"")
     }
 
+    /**
+     * Saves the currently selected single element or single grouped selection directly to
+     * My Assets. Multi-item selections must be grouped first; exact already-saved copies
+     * are skipped so the toolbar Save button stays inactive until something changes.
+     */
+    fun saveSelectedDrawingToMyAssets() {
+        val state = _uiState.value
+        val project = state.project ?: return
+        val frame = project.layers.getOrNull(state.activeLayerIndex)?.frames?.getOrNull(state.currentFrameIndex) ?: return
+        val selIds = currentSelectionIds(state)
+        val selectedEls = frame.elements.filter { it.id in selIds }
+        if (selectedEls.isEmpty()) {
+            showStatus("Select a drawing or grouped items first")
+            return
+        }
+        val distinctGroups = selectedEls.mapNotNull { it.groupId }.distinct()
+        val isSingleGroup = selectedEls.size > 1 && distinctGroups.size == 1 && selectedEls.all { it.groupId == distinctGroups.first() }
+        if (selectedEls.size > 1 && !isSingleGroup) {
+            showStatus("Group selected items first to save as an asset")
+            return
+        }
+        if (com.example.engine.AssetSignature.isAlreadySaved(selectedEls, state.symbols.map { it.elements })) {
+            showStatus("Already saved to My Assets")
+            return
+        }
+        val nextNum = state.symbols.size + 1
+        val autoName = if (isSingleGroup) {
+            "Group (${selectedEls.size}) #$nextNum"
+        } else {
+            val base = com.example.engine.AssetSignature.describeElement(selectedEls.first())
+                .substringBefore(" (")
+                .take(16)
+            "$base #$nextNum"
+        }.take(24)
+        val symGroupId = if (isSingleGroup) "grp_${UUID.randomUUID().toString().take(8)}" else null
+        val sym = SymbolItem(
+            name = autoName,
+            elements = selectedEls.map {
+                it.copy(
+                    id = UUID.randomUUID().toString(),
+                    groupId = symGroupId,
+                    isLocked = false,
+                )
+            },
+        )
+        val updated = listOf(sym) + state.symbols
+        repository.saveSymbols(updated)
+        _uiState.update {
+            it.copy(
+                symbols = updated,
+                lastLinkedAssetId = sym.id,
+                lastLinkedSelectionIds = selectedEls.map { el -> el.id }.toSet(),
+                lastSavedNewAssetId = sym.id,
+            )
+        }
+        showStatus("Saved \"$autoName\" to My Assets")
+    }
+
+    fun clearLastSavedNewAssetId() {
+        _uiState.update { it.copy(lastSavedNewAssetId = null) }
+    }
+
+    fun renameAndMoveSymbol(symbolId: String, newName: String, folder: String) {
+        val cleanName = newName.trim().ifBlank { return }.take(28)
+        val cleanFolder = folder.trim().take(24)
+        val updated = _uiState.value.symbols.map {
+            if (it.id == symbolId) it.copy(name = cleanName, folder = cleanFolder) else it
+        }
+        repository.saveSymbols(updated)
+        _uiState.update { it.copy(symbols = updated, lastSavedNewAssetId = null) }
+        showStatus(if (cleanFolder.isEmpty()) "Saved as \"$cleanName\"" else "Saved \"$cleanName\" in $cleanFolder")
+    }
+
+    fun updateSymbolElementsFromSelection(symbolId: String) {
+        val state = _uiState.value
+        val project = state.project ?: return
+        val existing = state.symbols.firstOrNull { it.id == symbolId } ?: run {
+            saveSelectedDrawingToMyAssets()
+            return
+        }
+        val frame = project.layers.getOrNull(state.activeLayerIndex)?.frames?.getOrNull(state.currentFrameIndex) ?: return
+        val selIds = currentSelectionIds(state)
+        val selectedEls = frame.elements.filter { it.id in selIds }
+        if (selectedEls.isEmpty()) return
+        val distinctGroups = selectedEls.mapNotNull { it.groupId }.distinct()
+        val isSingleGroup = selectedEls.size > 1 && distinctGroups.size == 1 && selectedEls.all { it.groupId == distinctGroups.first() }
+        if (selectedEls.size > 1 && !isSingleGroup) {
+            showStatus("Group selected items first to update asset")
+            return
+        }
+        val symGroupId = if (isSingleGroup) "grp_${UUID.randomUUID().toString().take(8)}" else null
+        val updatedSym = existing.copy(
+            elements = selectedEls.map {
+                it.copy(
+                    id = UUID.randomUUID().toString(),
+                    groupId = symGroupId,
+                    isLocked = false,
+                )
+            },
+        )
+        val updatedList = state.symbols.map { if (it.id == symbolId) updatedSym else it }
+        repository.saveSymbols(updatedList)
+        _uiState.update {
+            it.copy(
+                symbols = updatedList,
+                lastLinkedAssetId = updatedSym.id,
+                lastLinkedSelectionIds = selectedEls.map { el -> el.id }.toSet(),
+            )
+        }
+        showStatus("Updated \"${updatedSym.name}\" in My Assets")
+    }
+
+    fun reorderElementInSymbol(symbolId: String, fromIndex: Int, toIndex: Int) {
+        val state = _uiState.value
+        val target = state.symbols.firstOrNull { it.id == symbolId } ?: return
+        if (fromIndex !in target.elements.indices || toIndex !in target.elements.indices || fromIndex == toIndex) return
+        val mutable = target.elements.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        val updated = state.symbols.map { if (it.id == symbolId) it.copy(elements = mutable) else it }
+        repository.saveSymbols(updated)
+        _uiState.update { it.copy(symbols = updated) }
+    }
+
+    fun removeElementFromSymbol(symbolId: String, elementIndex: Int) {
+        val state = _uiState.value
+        val target = state.symbols.firstOrNull { it.id == symbolId } ?: return
+        if (elementIndex !in target.elements.indices) return
+        val remaining = target.elements.toMutableList().apply { removeAt(elementIndex) }
+        val updated = if (remaining.isEmpty()) {
+            state.symbols.filterNot { it.id == symbolId }
+        } else {
+            val singleGroupId = if (remaining.size == 1) null else remaining.firstNotNullOfOrNull { it.groupId }
+            val normalized = if (remaining.size == 1) remaining.map { it.copy(groupId = null) }
+            else remaining.map { it.copy(groupId = singleGroupId ?: it.groupId) }
+            state.symbols.map { if (it.id == symbolId) it.copy(elements = normalized) else it }
+        }
+        repository.saveSymbols(updated)
+        val msg = if (remaining.isEmpty()) "Deleted empty asset \"${target.name}\"" else "Removed item from \"${target.name}\""
+        _uiState.update {
+            it.copy(
+                symbols = updated,
+                pendingAssetUndoSnapshot = state.symbols,
+                pendingAssetUndoLabel = msg,
+            )
+        }
+        showStatus(msg)
+    }
+
+    fun extractElementAsNewSymbol(symbolId: String, elementIndex: Int) {
+        val state = _uiState.value
+        val target = state.symbols.firstOrNull { it.id == symbolId } ?: return
+        val el = target.elements.getOrNull(elementIndex) ?: return
+        val nextNum = state.symbols.size + 1
+        val base = com.example.engine.AssetSignature.describeElement(el).substringBefore(" (").take(14)
+        val name = "$base #$nextNum".take(24)
+        val extracted = SymbolItem(
+            name = name,
+            elements = listOf(el.copy(id = UUID.randomUUID().toString(), groupId = null, isLocked = false)),
+            folder = target.folder,
+        )
+        val updated = listOf(extracted) + state.symbols
+        repository.saveSymbols(updated)
+        _uiState.update { it.copy(symbols = updated) }
+        showStatus("Saved \"$name\" as a single asset")
+    }
+
     fun insertSymbol(symbol: SymbolItem) {
+        insertElementsToCanvas(
+            elements = symbol.elements,
+            label = symbol.name,
+            closeSheets = true,
+            sourceSymbolId = symbol.id,
+        )
+    }
+
+    fun insertElementsToCanvas(
+        elements: List<StrokeElement>,
+        label: String,
+        closeSheets: Boolean = true,
+        sourceSymbolId: String? = null,
+    ) {
+        if (elements.isEmpty()) return
         val state = _uiState.value
         val project = state.project ?: return
         val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
@@ -3408,8 +3661,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             showStatus("Layer \"${layer.name}\" is locked")
             return
         }
-        val assetGroupId = if (symbol.elements.size > 1) "grp_${UUID.randomUUID().toString().take(8)}" else null
-        val stamped = symbol.elements.map {
+        val assetGroupId = if (elements.size > 1) "grp_${UUID.randomUUID().toString().take(8)}" else null
+        val stamped = elements.map {
             it.copy(
                 id = UUID.randomUUID().toString(),
                 groupId = assetGroupId,
@@ -3425,26 +3678,85 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             updated[state.activeLayerIndex] = target.copy(frames = frames)
             p.copy(layers = updated)
         }
+        val stampedIds = stamped.map { el -> el.id }.toSet()
         _uiState.update {
             it.copy(
                 activeTool = DrawingTool.SELECT,
                 selectMode = if (it.selectMode == SelectMode.LAYER) SelectMode.STROKE else it.selectMode,
                 selectedElementId = if (stamped.size == 1) stamped.first().id else null,
-                selectedElementIds = if (stamped.size > 1) stamped.map { el -> el.id }.toSet() else emptySet(),
-                showSymbolDialog = false,
-                showAssetLibrarySheet = false,
+                selectedElementIds = if (stamped.size > 1) stampedIds else emptySet(),
+                lastLinkedAssetId = sourceSymbolId,
+                lastLinkedSelectionIds = if (sourceSymbolId != null) stampedIds else emptySet(),
+                showSymbolDialog = if (closeSheets) false else it.showSymbolDialog,
+                showAssetLibrarySheet = if (closeSheets) false else it.showAssetLibrarySheet,
             )
         }
         showStatus(
-            if (stamped.size > 1) "Inserted \"${symbol.name}\" (grouped — drag to move)"
-            else "Inserted \"${symbol.name}\""
+            if (stamped.size > 1) "Inserted \"$label\" (grouped — drag to move)"
+            else "Inserted \"$label\""
         )
     }
 
     fun deleteSymbol(symbolId: String) {
-        val updated = _uiState.value.symbols.filterNot { it.id == symbolId }
+        val prev = _uiState.value.symbols
+        val removed = prev.firstOrNull { it.id == symbolId } ?: return
+        val updated = prev.filterNot { it.id == symbolId }
+        repository.saveSymbols(updated)
+        val msg = "Deleted \"${removed.name}\""
+        _uiState.update {
+            it.copy(
+                symbols = updated,
+                pendingAssetUndoSnapshot = prev,
+                pendingAssetUndoLabel = msg,
+            )
+        }
+        showStatus(msg)
+    }
+
+    fun undoLastAssetMutation() {
+        val snapshot = _uiState.value.pendingAssetUndoSnapshot ?: return
+        repository.saveSymbols(snapshot)
+        _uiState.update {
+            it.copy(
+                symbols = snapshot,
+                pendingAssetUndoSnapshot = null,
+                pendingAssetUndoLabel = null,
+            )
+        }
+        showStatus("Restored asset")
+    }
+
+    fun clearPendingAssetUndo() {
+        _uiState.update {
+            it.copy(
+                pendingAssetUndoSnapshot = null,
+                pendingAssetUndoLabel = null,
+            )
+        }
+    }
+
+    fun togglePinSymbol(symbolId: String) {
+        val target = _uiState.value.symbols.firstOrNull { it.id == symbolId } ?: return
+        val nextPinned = !target.isPinned
+        val updated = _uiState.value.symbols.map {
+            if (it.id == symbolId) it.copy(isPinned = nextPinned) else it
+        }
         repository.saveSymbols(updated)
         _uiState.update { it.copy(symbols = updated) }
+        showStatus(if (nextPinned) "Pinned \"${target.name}\"" else "Unpinned \"${target.name}\"")
+    }
+
+    fun mergeSelectedSymbols(symbolIds: Set<String>, name: String, folder: String = "") {
+        val state = _uiState.value
+        val toMerge = state.symbols.filter { it.id in symbolIds }
+        val merged = com.example.engine.AssetSignature.mergeSymbols(toMerge, name, folder) ?: run {
+            showStatus("Select at least 2 assets to merge")
+            return
+        }
+        val updated = listOf(merged) + state.symbols
+        repository.saveSymbols(updated)
+        _uiState.update { it.copy(symbols = updated) }
+        showStatus("Merged ${toMerge.size} assets into \"${merged.name}\"")
     }
 
     fun renameSymbol(symbolId: String, newName: String) {

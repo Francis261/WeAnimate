@@ -29,6 +29,7 @@ class DrawingInputDispatcher {
         val gradientStyle: GradientStyle,
         val gradientEndColorArgb: Long?,
         val guideConfig: GuideConfig,
+        val blurStrength: Float = 0.65f,
     )
 
     private var strokeActive = false
@@ -40,10 +41,111 @@ class DrawingInputDispatcher {
     val rawPoints: MutableList<NormalizedPoint> = mutableListOf()
     val processedPoints: MutableList<NormalizedPoint> = mutableListOf()
 
+    private val rawCheckpoints: MutableList<Int> = mutableListOf()
+    private val processedCheckpoints: MutableList<Int> = mutableListOf()
+    private val liveRedoRaw: MutableList<List<NormalizedPoint>> = mutableListOf()
+    private val liveRedoProcessed: MutableList<List<NormalizedPoint>> = mutableListOf()
+
     var currentStrokePreview: StrokeElement? = null
         private set
 
     val isStrokeActive: Boolean get() = strokeActive
+    val canUndoLiveMove: Boolean
+        get() = strokeActive && processedPoints.size > 1
+    val canRedoLiveMove: Boolean
+        get() = strokeActive && liveRedoProcessed.isNotEmpty()
+
+    private fun clearLiveHistory() {
+        rawCheckpoints.clear()
+        processedCheckpoints.clear()
+        liveRedoRaw.clear()
+        liveRedoProcessed.clear()
+    }
+
+    /**
+     * Records a move boundary inside the active live stroke so controller Undo/Redo
+     * steps backward and forward one user move at a time.
+     */
+    fun markLiveMoveCheckpoint() {
+        if (!strokeActive) return
+        val rSize = rawPoints.size
+        val pSize = processedPoints.size
+        if (pSize <= 0) return
+        val lastR = rawCheckpoints.lastOrNull() ?: -1
+        val lastP = processedCheckpoints.lastOrNull() ?: -1
+        if (rSize > lastR || pSize > lastP) {
+            rawCheckpoints.add(rSize)
+            processedCheckpoints.add(pSize)
+        }
+    }
+
+    /**
+     * Undoes the most recent move segment from the active live controller stroke.
+     * Returns the new tip point (to sync the controller cursor), or null if nothing was undone.
+     */
+    fun undoLiveMove(onPreviewChanged: (StrokeElement?) -> Unit): NormalizedPoint? {
+        if (!strokeActive || processedPoints.size <= 1) return null
+
+        val curRawSize = rawPoints.size
+        val curProcSize = processedPoints.size
+
+        // Discard any trailing checkpoint equal to current tip size
+        while (processedCheckpoints.isNotEmpty() && processedCheckpoints.last() >= curProcSize) {
+            processedCheckpoints.removeAt(processedCheckpoints.lastIndex)
+            if (rawCheckpoints.isNotEmpty()) rawCheckpoints.removeAt(rawCheckpoints.lastIndex)
+        }
+
+        val targetProc = (processedCheckpoints.lastOrNull() ?: 1).coerceIn(1, curProcSize - 1)
+        val targetRaw = (rawCheckpoints.lastOrNull() ?: 1).coerceIn(1, curRawSize)
+
+        val poppedRaw = rawPoints.subList(targetRaw.coerceAtMost(curRawSize), curRawSize).toList()
+        val poppedProc = processedPoints.subList(targetProc, curProcSize).toList()
+        if (poppedProc.isEmpty()) return null
+
+        liveRedoRaw.add(poppedRaw)
+        liveRedoProcessed.add(poppedProc)
+
+        rawPoints.subList(targetRaw.coerceAtMost(curRawSize), curRawSize).clear()
+        processedPoints.subList(targetProc, curProcSize).clear()
+
+        val updated = currentStrokePreview?.let { prev ->
+            if (!forceEraseMode && activeBrush?.tool == DrawingTool.SHAPES) {
+                prev.copy(points = listOf(startPoint ?: processedPoints.first(), processedPoints.last()))
+            } else {
+                prev.copy(points = processedPoints.toList())
+            }
+        }
+        currentStrokePreview = updated
+        onPreviewChanged(updated)
+        return processedPoints.lastOrNull()
+    }
+
+    /**
+     * Redoes the most recently undone move segment on the active live controller stroke.
+     * Returns the restored tip point (to sync the controller cursor), or null if nothing was redone.
+     */
+    fun redoLiveMove(onPreviewChanged: (StrokeElement?) -> Unit): NormalizedPoint? {
+        if (!strokeActive || liveRedoProcessed.isEmpty()) return null
+
+        val restoredRaw = if (liveRedoRaw.isNotEmpty()) liveRedoRaw.removeAt(liveRedoRaw.lastIndex) else emptyList()
+        val restoredProc = liveRedoProcessed.removeAt(liveRedoProcessed.lastIndex)
+        if (restoredProc.isEmpty()) return null
+
+        rawPoints.addAll(restoredRaw)
+        processedPoints.addAll(restoredProc)
+        markLiveMoveCheckpoint()
+
+        val updated = currentStrokePreview?.let { prev ->
+            if (!forceEraseMode && activeBrush?.tool == DrawingTool.SHAPES) {
+                prev.copy(points = listOf(startPoint ?: processedPoints.first(), processedPoints.last()))
+            } else {
+                prev.copy(points = processedPoints.toList())
+            }
+        }
+        currentStrokePreview = updated
+        onPreviewChanged(updated)
+        return processedPoints.lastOrNull()
+    }
 
     fun beginStroke(
         normX: Float,
@@ -83,8 +185,11 @@ class DrawingInputDispatcher {
         startPoint = snapped
         rawPoints.clear()
         processedPoints.clear()
+        clearLiveHistory()
         rawPoints.add(raw)
         processedPoints.add(processed)
+        rawCheckpoints.add(rawPoints.size)
+        processedCheckpoints.add(processedPoints.size)
 
         val effectiveErase = forceErase || brush.tool == DrawingTool.ERASER
         if (!effectiveErase && brush.tool == DrawingTool.DRAW && brush.style == BrushStyle.SMUDGE) {
@@ -112,6 +217,7 @@ class DrawingInputDispatcher {
                 brushStyle = if (effectiveErase) BrushStyle.PEN else brush.style,
                 isEraser = effectiveErase,
                 tapered = !effectiveErase && brush.style == BrushStyle.INK,
+                blurStrength = brush.blurStrength.coerceIn(0.1f, 1f),
             )
         }
         currentStrokePreview = element
@@ -148,6 +254,11 @@ class DrawingInputDispatcher {
         val effectiveErase = forceEraseMode || brush.tool == DrawingTool.ERASER
         if (!effectiveErase && brush.tool == DrawingTool.SHAPES) {
             val snappedEnd = GuideSnapEngine.snapPointToGuide(raw, sPt, brush.guideConfig)
+            if (liveRedoProcessed.isNotEmpty()) {
+                liveRedoRaw.clear()
+                liveRedoProcessed.clear()
+            }
+            processedPoints.add(snappedEnd)
             val updated = currentStrokePreview?.copy(points = listOf(sPt, snappedEnd))
             currentStrokePreview = updated
             lastEventTimeMs = nowMs
@@ -167,6 +278,10 @@ class DrawingInputDispatcher {
             extraStabilization = extraStabilization,
         ) ?: return
 
+        if (liveRedoProcessed.isNotEmpty()) {
+            liveRedoRaw.clear()
+            liveRedoProcessed.clear()
+        }
         processedPoints.add(processed)
         lastEventTimeMs = nowMs
         val updated = currentStrokePreview?.copy(points = processedPoints.toList())
@@ -204,6 +319,7 @@ class DrawingInputDispatcher {
         currentStrokePreview = null
         rawPoints.clear()
         processedPoints.clear()
+        clearLiveHistory()
         onPreviewChanged(null)
 
         if (finalized != null && finalized.points.isNotEmpty()) {
@@ -222,6 +338,7 @@ class DrawingInputDispatcher {
         currentStrokePreview = null
         rawPoints.clear()
         processedPoints.clear()
+        clearLiveHistory()
         onPreviewChanged(null)
     }
 
@@ -243,6 +360,7 @@ class DrawingInputDispatcher {
             opacity = brush.opacity,
             brushStyle = if (forceErase) BrushStyle.PEN else brush.style,
             isEraser = forceErase || brush.tool == DrawingTool.ERASER,
+            blurStrength = brush.blurStrength.coerceIn(0.1f, 1f),
         )
         onCommit(el)
     }
