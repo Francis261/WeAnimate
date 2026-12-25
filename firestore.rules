@@ -1,0 +1,120 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidCloudProject(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        data.fps is int && data.fps >= 1 && data.fps <= 60 &&
+        data.frameCount is int && data.frameCount >= 1 && data.frameCount <= 2000 &&
+        data.aspectRatio is number && data.aspectRatio > 0 && data.aspectRatio <= 10 &&
+        data.layerCount is int && data.layerCount >= 0 && data.layerCount <= 200 &&
+        data.payload is map &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCloudAsset(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 64 &&
+        data.folder is string && data.folder.size() <= 40 &&
+        data.tags is string && data.tags.size() <= 120 &&
+        data.elementCount is int && data.elementCount >= 0 && data.elementCount <= 2000 &&
+        data.elements is list && data.elements.size() <= 2000 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCloudStudioPrefs(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.favoriteBrushes is list && data.favoriteBrushes.size() <= 120 &&
+        (data.favoriteBrushes.size() == 0 || data.favoriteBrushes[0] is string) &&
+        data.recentBrushes is list && data.recentBrushes.size() <= 32 &&
+        (data.recentBrushes.size() == 0 || data.recentBrushes[0] is string) &&
+        data.brushPresets is list && data.brushPresets.size() <= 48 &&
+        (data.brushPresets.size() == 0 || data.brushPresets[0] is map) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    match /users/{userId}/projects/{projectId} {
+      allow get: if isOwner(userId) && isValidId(projectId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+        isValidId(projectId) &&
+        incoming().keys().hasAll(['userId', 'title', 'fps', 'frameCount', 'aspectRatio', 'layerCount', 'payload', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'title', 'fps', 'frameCount', 'aspectRatio', 'layerCount', 'payload', 'createdAt', 'updatedAt']) &&
+        isValidCloudProject(incoming(), userId);
+      allow update: if isOwner(userId) &&
+        isValidId(projectId) &&
+        isValidCloudProject(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'fps', 'frameCount', 'aspectRatio', 'layerCount', 'payload', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(projectId);
+    }
+
+    match /users/{userId}/assets/{assetId} {
+      allow get: if isOwner(userId) && isValidId(assetId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+        isValidId(assetId) &&
+        incoming().keys().hasAll(['userId', 'name', 'folder', 'tags', 'elementCount', 'elements', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'name', 'folder', 'tags', 'elementCount', 'elements', 'createdAt', 'updatedAt']) &&
+        isValidCloudAsset(incoming(), userId);
+      allow update: if isOwner(userId) &&
+        isValidId(assetId) &&
+        isValidCloudAsset(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'folder', 'tags', 'elementCount', 'elements', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(assetId);
+    }
+
+    match /users/{userId}/preferences/{prefId} {
+      allow get: if isOwner(userId) && isValidId(prefId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+        isValidId(prefId) &&
+        incoming().keys().hasAll(['userId', 'favoriteBrushes', 'recentBrushes', 'brushPresets', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'favoriteBrushes', 'recentBrushes', 'brushPresets', 'createdAt', 'updatedAt']) &&
+        isValidCloudStudioPrefs(incoming(), userId);
+      allow update: if isOwner(userId) &&
+        isValidId(prefId) &&
+        isValidCloudStudioPrefs(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['favoriteBrushes', 'recentBrushes', 'brushPresets', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(prefId);
+    }
+  }
+}

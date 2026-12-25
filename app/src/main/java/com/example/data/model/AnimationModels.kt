@@ -18,15 +18,145 @@ enum class DrawingTool(val label: String) {
     MEDIA("Media"),
 }
 
-enum class BrushStyle(val label: String) {
-    PEN("Pen"),
-    INK("Ink"),
-    MARKER("Marker"),
-    PENCIL("Pencil"),
-    AIRBRUSH("Airbrush"),
-    CRAYON("Crayon"),
-    GLOW("Glow"),
-    SMUDGE("Smudge"),
+enum class BrushCategory(val label: String) {
+    BASIC("Basic & Pens"),
+    CALLIGRAPHY("Felt Tip & Callig"),
+    PENCILS("Pencils & Sketch"),
+    MARKERS("Markers & Crayons"),
+    AIRBRUSH("Airbrush & Blend"),
+    WATERCOLOR("Watercolor"),
+    PAINT("Paint & Oil"),
+    PIXEL("Pixel & Screentone"),
+    TEXTURE("Texture & Grain"),
+    LIGHT("Light & Glow"),
+    FX("FX & Nature"),
+    PATTERN("Pattern & Stamp"),
+}
+
+enum class BrushStyle(
+    val label: String,
+    val category: BrushCategory = BrushCategory.BASIC,
+    val summary: String = "Versatile drawing brush",
+) {
+    // Basic & Pens
+    PEN("Pen", BrushCategory.BASIC, "Smooth universal round pen"),
+    INK("Ink", BrushCategory.BASIC, "Pressure-tapered line art pen"),
+    DIP_PEN_HARD("Dip Pen (Hard)", BrushCategory.BASIC, "Crisp manga ink nib"),
+    DIP_PEN_SOFT("Dip Pen (Soft)", BrushCategory.BASIC, "Soft-edge responsive nib"),
+    DIGITAL_PEN("Digital Pen", BrushCategory.BASIC, "Solid pixel-sharp vector line"),
+    G_PEN("G-Pen", BrushCategory.BASIC, "Classic comic thick-thin nib"),
+    MAPPING_PEN("Mapping Pen", BrushCategory.BASIC, "Fine delicate detail pen"),
+    TECHNICAL_PEN("Technical Pen", BrushCategory.BASIC, "Uniform drafting line"),
+    GENIUS_PEN("Genius Pen", BrushCategory.BASIC, "Balanced expressive line art"),
+    FADE_PEN("Fade Pen", BrushCategory.BASIC, "Softly tapering start & end"),
+    FOUNTAIN_PEN("Fountain Pen", BrushCategory.BASIC, "Elegant angled ink nib"),
+    BRUSH_PEN("Brush Pen", BrushCategory.BASIC, "Dynamic fluid ink brush"),
+    GLASS_PEN("Glass Pen", BrushCategory.BASIC, "Delicate translucent nib"),
+
+    // Felt Tip & Calligraphy
+    FELT_TIP_HARD("Felt Tip (Hard)", BrushCategory.CALLIGRAPHY, "Opaque clean flat outline"),
+    FELT_TIP_SOFT("Felt Tip (Soft)", BrushCategory.CALLIGRAPHY, "Gentle rounded felt stroke"),
+    BALLPOINT_PEN("Ballpoint Pen", BrushCategory.CALLIGRAPHY, "Thin grainy everyday pen"),
+    CALLIGRAPHY("Calligraphy", BrushCategory.CALLIGRAPHY, "Slanted ribbon nib lettering"),
+    CHISEL_NIB("Chisel Nib", BrushCategory.CALLIGRAPHY, "Broad angular edge marker"),
+    ITALIC_PEN("Italic Pen", BrushCategory.CALLIGRAPHY, "Classic italic stroke contrast"),
+    SCRIPT_BRUSH("Script Brush", BrushCategory.CALLIGRAPHY, "Bouncy hand-lettering brush"),
+
+    // Pencils & Sketch
+    PENCIL("Pencil", BrushCategory.PENCILS, "Everyday graphite sketch"),
+    MECHANICAL_PENCIL("Mechanical Pencil", BrushCategory.PENCILS, "Fine crisp draft lines"),
+    GRAPHITE_SOFT("Graphite (Soft)", BrushCategory.PENCILS, "Dark velvety 6B shading"),
+    COLOR_PENCIL("Color Pencil", BrushCategory.PENCILS, "Soft layered pigment grain"),
+    ROUGH_SKETCH("Rough Sketch", BrushCategory.PENCILS, "Loose multi-strand gesture"),
+    CHARCOAL("Charcoal", BrushCategory.PENCILS, "Rich gritty dry shading"),
+    CHALK("Chalk", BrushCategory.PENCILS, "Dusty textured board stroke"),
+    PASTEL_SOFT("Soft Pastel", BrushCategory.PENCILS, "Powdery matte blend tooth"),
+
+    // Markers & Crayons
+    MARKER("Marker", BrushCategory.MARKERS, "Broad translucent Copic marker"),
+    ALCOHOL_MARKER("Alcohol Marker", BrushCategory.MARKERS, "Silky layered studio ink"),
+    FLAT_MARKER("Flat Marker", BrushCategory.MARKERS, "Wide squared poster edge"),
+    HIGHLIGHTER("Highlighter", BrushCategory.MARKERS, "Translucent chisel accent"),
+    CRAYON("Crayon", BrushCategory.MARKERS, "Waxy toothy paper texture"),
+    OIL_PASTEL("Oil Pastel", BrushCategory.MARKERS, "Creamy thick wax pigment"),
+    WAX_CRAYON("Wax Crayon", BrushCategory.MARKERS, "Scratchy kid-art crayon"),
+
+    // Airbrush & Blend
+    AIRBRUSH("Airbrush", BrushCategory.AIRBRUSH, "Soft gradient spray tool"),
+    AIRBRUSH_SOFT("Airbrush (Soft)", BrushCategory.AIRBRUSH, "Ultra-diffuse mist shading"),
+    AIRBRUSH_PARTICLE("Airbrush (Particle)", BrushCategory.AIRBRUSH, "Speckled fine spray grain"),
+    AIRBRUSH_GRAIN("Airbrush (Grain)", BrushCategory.AIRBRUSH, "Film-grain atmospheric spray"),
+    SMUDGE("Smudge", BrushCategory.AIRBRUSH, "Soft fading blend trail"),
+    BLUR_BRUSH("Blur Brush", BrushCategory.AIRBRUSH, "Gentle feathered edge softener"),
+    SOFT_SHADE("Soft Shade", BrushCategory.AIRBRUSH, "Velvet low-alpha ambient shade"),
+
+    // Watercolor
+    WATERCOLOR_ROUND("Watercolor (Round)", BrushCategory.WATERCOLOR, "Fluid translucent wash"),
+    WATERCOLOR_MIX("Watercolor (Mix)", BrushCategory.WATERCOLOR, "Blended multi-pass pigment"),
+    WATERCOLOR_EDGE("Watercolor (Edge)", BrushCategory.WATERCOLOR, "Dark drying rim halo"),
+    WATERCOLOR_BLEED("Watercolor (Bleed)", BrushCategory.WATERCOLOR, "Feathered wet paper bleed"),
+    WATERCOLOR_WASH("Watercolor (Wash)", BrushCategory.WATERCOLOR, "Wide airy background glaze"),
+    SUMI_INK("Sumi Ink", BrushCategory.WATERCOLOR, "Traditional wet bristle wash"),
+
+    // Paint & Oil
+    ROUND_PAINT("Round Brush", BrushCategory.PAINT, "Classic opaque studio brush"),
+    FLAT_PAINT("Flat Brush", BrushCategory.PAINT, "Wide architectural paint edge"),
+    OIL_ROUGH("Oil (Rough)", BrushCategory.PAINT, "Heavy textured bristle sweep"),
+    OIL_HAIR("Oil (Hair)", BrushCategory.PAINT, "Fine multi-fiber portrait brush"),
+    ACRYLIC_BRUSH("Acrylic", BrushCategory.PAINT, "Thick opaque layered paint"),
+    PALETTE_KNIFE("Palette Knife", BrushCategory.PAINT, "Sharp scraped paint ridge"),
+    GOUACHE("Gouache", BrushCategory.PAINT, "Smooth matte opaque fill"),
+    DRY_BRUSH("Dry Brush", BrushCategory.PAINT, "Broken streaky bristle trail"),
+    IMPASTO("Impasto", BrushCategory.PAINT, "Raised lit paint stroke"),
+
+    // Pixel & Screentone
+    PIXEL_1PX("Pixel (Sharp)", BrushCategory.PIXEL, "Crisp blocky retro squares"),
+    PIXEL_DOT("Pixel (Dot)", BrushCategory.PIXEL, "Grid-snapped circular dots"),
+    PIXEL_BLOCK("Pixel (Chunky)", BrushCategory.PIXEL, "Thick mosaic pixel tiles"),
+    HALFTONE_DOT("Halftone Dot", BrushCategory.PIXEL, "Comic Ben-Day dot shade"),
+    SCREENTONE_LINE("Screentone Line", BrushCategory.PIXEL, "Manga parallel line tone"),
+    DITHER_BRUSH("Dither Checker", BrushCategory.PIXEL, "Retro checkerboard shade"),
+
+    // Texture & Grain
+    NOISE_BRUSH("Noise Grain", BrushCategory.TEXTURE, "Organic speckled surface grit"),
+    SPLATTER("Splatter", BrushCategory.TEXTURE, "Expressive flung ink drops"),
+    SPECKLE("Speckle", BrushCategory.TEXTURE, "Delicate dust & freckle spray"),
+    SAND_BRUSH("Sand Texture", BrushCategory.TEXTURE, "Fine granular coastal grit"),
+    SPONGE("Sponge Dab", BrushCategory.TEXTURE, "Soft organic dabbed patches"),
+    SCRATCH_BRUSH("Scratch Hatch", BrushCategory.TEXTURE, "Rough dry etched streaks"),
+
+    // Light & Glow
+    GLOW("Glow", BrushCategory.LIGHT, "Neon tube with bright core"),
+    NEON_TUBE("Neon Tube", BrushCategory.LIGHT, "Vivid double-halo sign light"),
+    SOFT_GLOW("Soft Glow", BrushCategory.LIGHT, "Dreamy ambient bloom light"),
+    SPARKLE_GLOW("Sparkle Glow", BrushCategory.LIGHT, "Glowing path with twinkles"),
+    LIGHT_RAY("Light Ray", BrushCategory.LIGHT, "Soft directional beam streak"),
+    STAR_FLARE("Star Flare", BrushCategory.LIGHT, "Glowing star burst accents"),
+
+    // FX & Nature
+    GRASS_BLADE("Grass Blades", BrushCategory.FX, "Swept organic meadow tufts"),
+    LEAF_SCATTER("Leaves", BrushCategory.FX, "Scattered angled foliage"),
+    CLOUD_PUFF("Cloud Puff", BrushCategory.FX, "Soft fluffy sky clusters"),
+    SMOKE_WISP("Smoke Wisp", BrushCategory.FX, "Drifting airy vapor trail"),
+    BUBBLES("Bubbles", BrushCategory.FX, "Translucent glossy spheres"),
+    RAIN_STREAK("Rain Streaks", BrushCategory.FX, "Slanted crisp rainfall drops"),
+    FLAME_LICK("Flame Trail", BrushCategory.FX, "Layered glowing ember licks"),
+    GLITTER("Glitter", BrushCategory.FX, "Shimmering gem confetti dots"),
+    CONFETTI("Confetti", BrushCategory.FX, "Festive tumbling ribbons"),
+
+    // Pattern & Stamp
+    DASHED_LINE("Dashed Line", BrushCategory.PATTERN, "Clean technical dash stroke"),
+    DOTTED_LINE("Dotted Line", BrushCategory.PATTERN, "Evenly spaced bead trail"),
+    DOUBLE_LINE("Double Line", BrushCategory.PATTERN, "Parallel outline rail stroke"),
+    CHAIN_LINK("Chain Link", BrushCategory.PATTERN, "Connected oval metal links"),
+    STITCH_SEAM("Stitch Seam", BrushCategory.PATTERN, "Tailor cross-stitch thread"),
+    HEART_STAMP("Hearts", BrushCategory.PATTERN, "Repeating cute heart trail"),
+    STAR_STAMP("Stars", BrushCategory.PATTERN, "Twinkling five-point stars"),
+    DIAMOND_STAMP("Diamonds", BrushCategory.PATTERN, "Sharp sparkling gem shapes"),
+    MUSIC_STAMP("Music Notes", BrushCategory.PATTERN, "Playful eighth-note melody"),
+    FLOWER_STAMP("Flowers", BrushCategory.PATTERN, "Blooming five-petal trail"),
+    SNOWFLAKE_STAMP("Snowflakes", BrushCategory.PATTERN, "Crisp winter crystal stamps"),
+    CROSSHATCH("Crosshatch", BrushCategory.PATTERN, "Classic comic shading weave"),
 }
 
 enum class GuideMode(val label: String) {
@@ -109,6 +239,22 @@ enum class TextFontFamily(val label: String) {
     ROUNDED("Rounded"),
     CONDENSED("Condensed"),
     CURSIVE("Script"),
+    BANGERS("Comic"),
+    LUCKIEST_GUY("Bubble"),
+    FREDOKA("Cartoon"),
+    BEBAS_NEUE("Poster"),
+    ANTON("Impact"),
+    PERMANENT_MARKER("Marker"),
+    PACIFICO("Brush"),
+    LOBSTER("Retro"),
+    RIGHTEOUS("Groovy"),
+    ORBITRON("Sci-Fi"),
+    PRESS_START_2P("Pixel"),
+    VT323("Terminal"),
+    CREEPSTER("Horror"),
+    CAVEAT("Handwrite"),
+    PLAYFAIR_DISPLAY("Editorial"),
+    CINZEL("Epic"),
 }
 
 enum class TextStylePreset(val label: String) {
@@ -119,16 +265,31 @@ enum class TextStylePreset(val label: String) {
     OUTLINE("Outline"),
     BOXED("Boxed"),
     NEON("Neon"),
+    UPPER_CAPS("CAPS"),
+    UNDERLINE("Underline"),
+    STRIKETHROUGH("Strike"),
+    HIGHLIGHT("Marker"),
+    PILL_TAG("Pill Tag"),
+    SHADOW_BOX("Comic Box"),
 }
 
 enum class TextEffectKind(val label: String) {
     NONE("None"),
     SHADOW("Shadow"),
+    LONG_SHADOW("3D Depth"),
     GLOW("Glow"),
     OUTLINE("Stroke"),
+    DOUBLE_OUTLINE("Double Line"),
     GRADIENT("Gradient"),
+    FIRE("Fire"),
+    ICE("Ice"),
+    GOLD("Gold"),
     CHROME("Chrome"),
+    RAINBOW("Rainbow"),
+    RETRO_WAVE("Synthwave"),
     COMIC_POP("Comic Pop"),
+    GLITCH("Glitch"),
+    ECHO("Echo"),
 }
 
 enum class TextAnimationKind(val label: String, val summary: String) {
@@ -137,8 +298,18 @@ enum class TextAnimationKind(val label: String, val summary: String) {
     TYPEWRITER("Typewriter", "Types letter by letter"),
     BOUNCE("Bounce", "Elastic vertical drop-in"),
     SLIDE_UP("Slide Up", "Glides upward smoothly"),
+    SLIDE_DOWN("Slide Down", "Drops in from above"),
+    SLIDE_LEFT("Slide Left", "Sweeps in from right"),
+    SLIDE_RIGHT("Slide Right", "Sweeps in from left"),
     ZOOM_POP("Zoom Pop", "Scales in with overshoot"),
+    DROP_SLAM("Drop Slam", "Heavy impact slam down"),
+    SPIN_IN("Spin In", "Rotates & scales cleanly"),
     WAVE("Wave", "Playful sway & bob"),
+    SWING("Swing", "Pendulum tilt to rest"),
+    SHAKE("Shake", "Comic vibration tremor"),
+    PULSE("Pulse", "Rhythmic heartbeat pop"),
+    ELASTIC("Elastic", "Springy stretch & snap"),
+    FLICKER("Flicker", "Neon sign power-on blink"),
 }
 
 enum class SelectMode(val label: String) {
@@ -229,6 +400,40 @@ data class StrokeElement(
     val gradientEndColorArgb: Long? = null,
     val tapered: Boolean = false,
     val alphaClipped: Boolean = false,
+    val brushTuning: BrushTuning? = null,
+    val groupId: String? = null,
+    val isLocked: Boolean = false,
+)
+
+data class BrushTuning(
+    val spacing: Float = 1.0f,
+    val jitter: Float = 0.0f,
+    val taper: Float = 0.35f,
+    val pressureResponse: Float = 1.0f,
+    val flow: Float = 1.0f,
+) {
+    val isDefault: Boolean
+        get() = kotlin.math.abs(spacing - 1f) < 0.01f &&
+            jitter < 0.01f &&
+            kotlin.math.abs(taper - 0.35f) < 0.01f &&
+            kotlin.math.abs(pressureResponse - 1f) < 0.01f &&
+            kotlin.math.abs(flow - 1f) < 0.01f
+
+    fun clamped(): BrushTuning = BrushTuning(
+        spacing = spacing.coerceIn(0.35f, 2.5f),
+        jitter = jitter.coerceIn(0f, 1.0f),
+        taper = taper.coerceIn(0f, 1.0f),
+        pressureResponse = pressureResponse.coerceIn(0.3f, 2.2f),
+        flow = flow.coerceIn(0.2f, 1.0f),
+    )
+}
+
+data class CustomBrushPreset(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val baseStyle: BrushStyle,
+    val tuning: BrushTuning = BrushTuning(),
+    val createdAt: Long = System.currentTimeMillis(),
 )
 
 data class LayerTransform(
@@ -401,6 +606,8 @@ data class SymbolItem(
     val name: String,
     val elements: List<StrokeElement>,
     val createdAt: Long = System.currentTimeMillis(),
+    val folder: String = "",
+    val tags: String = "",
 )
 
 enum class ScreenOverlayMode(val label: String) {

@@ -90,12 +90,14 @@ import androidx.compose.material.icons.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Whatshot
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -127,6 +129,7 @@ enum class BottomBarCategory(val label: String) {
     SELECT("Select"),
     TEXT("Text"),
     COLOR("Color"),
+    ASSET("Asset"),
     STAGE("Stage"),
     TIMELINE("Timeline"),
     MEDIA("Media"),
@@ -157,12 +160,17 @@ fun StudioBottomBar(
     showReferenceOverlay: Boolean,
     onSelectTool: (DrawingTool) -> Unit,
     onSelectBrushStyle: (BrushStyle) -> Unit,
+    onOpenBrushes: () -> Unit = {},
+    quickBrushes: List<BrushStyle> = emptyList(),
     onOpenColorPicker: () -> Unit,
     onSelectShapeKind: (ShapeKind) -> Unit,
     onToggleShapeFilled: () -> Unit,
     onCycleGradient: () -> Unit,
     onSelectMode: (SelectMode) -> Unit,
     onOpenSymbols: () -> Unit,
+    onOpenMyAssets: () -> Unit = {},
+    onOpenAssetLibrary: () -> Unit = {},
+    onOpenAiAssetGenerator: () -> Unit = {},
     onOpenText: () -> Unit,
     onOpenLayerFx: () -> Unit,
     onOpenLayers: () -> Unit,
@@ -199,9 +207,12 @@ fun StudioBottomBar(
     onOpenTransitions: () -> Unit = {},
     onOpenAiStudio: () -> Unit = {},
     onOpenScenes: () -> Unit = {},
+    activeTextSubTab: TextSubTab = TextSubTab.FONTS,
+    openTextCategoryNonce: Int = 0,
     onOpenTextFonts: () -> Unit = {},
     onOpenTextStyles: () -> Unit = {},
     onOpenTextEffects: () -> Unit = {},
+    onOpenTextMotion: () -> Unit = {},
     onOpenTextAnimation: () -> Unit = {},
     onOpenTextToAudio: () -> Unit = {},
     onOpenAiTextFx: () -> Unit = {},
@@ -210,6 +221,11 @@ fun StudioBottomBar(
     modifier: Modifier = Modifier,
 ) {
     var activeCategory by remember { mutableStateOf<BottomBarCategory?>(null) }
+    LaunchedEffect(openTextCategoryNonce) {
+        if (openTextCategoryNonce > 0) {
+            activeCategory = BottomBarCategory.TEXT
+        }
+    }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -275,6 +291,13 @@ fun StudioBottomBar(
                             onClick = { activeCategory = BottomBarCategory.COLOR },
                         )
                         RootCategoryButton(
+                            label = "Asset",
+                            icon = Icons.Rounded.Widgets,
+                            selected = false,
+                            testTag = "cat_asset",
+                            onClick = { activeCategory = BottomBarCategory.ASSET },
+                        )
+                        RootCategoryButton(
                             label = "Stage",
                             icon = Icons.Rounded.Layers,
                             selected = activeTool == DrawingTool.LAYERS ||
@@ -324,12 +347,17 @@ fun StudioBottomBar(
                     showReferenceOverlay = showReferenceOverlay,
                     onSelectTool = onSelectTool,
                     onSelectBrushStyle = onSelectBrushStyle,
+                    onOpenBrushes = onOpenBrushes,
+                    quickBrushes = quickBrushes,
                     onOpenColorPicker = onOpenColorPicker,
                     onSelectShapeKind = onSelectShapeKind,
                     onToggleShapeFilled = onToggleShapeFilled,
                     onCycleGradient = onCycleGradient,
                     onSelectMode = onSelectMode,
                     onOpenSymbols = onOpenSymbols,
+                    onOpenMyAssets = onOpenMyAssets,
+                    onOpenAssetLibrary = onOpenAssetLibrary,
+                    onOpenAiAssetGenerator = onOpenAiAssetGenerator,
                     onOpenText = onOpenText,
                     onOpenLayerFx = onOpenLayerFx,
                     onOpenLayers = onOpenLayers,
@@ -366,9 +394,11 @@ fun StudioBottomBar(
                     onOpenTransitions = onOpenTransitions,
                     onOpenAiStudio = onOpenAiStudio,
                     onOpenScenes = onOpenScenes,
+                    activeTextSubTab = activeTextSubTab,
                     onOpenTextFonts = onOpenTextFonts,
                     onOpenTextStyles = onOpenTextStyles,
                     onOpenTextEffects = onOpenTextEffects,
+                    onOpenTextMotion = onOpenTextMotion,
                     onOpenTextAnimation = onOpenTextAnimation,
                     onOpenTextToAudio = onOpenTextToAudio,
                     onOpenAiTextFx = onOpenAiTextFx,
@@ -410,12 +440,17 @@ private fun buildSubActions(
     showReferenceOverlay: Boolean,
     onSelectTool: (DrawingTool) -> Unit,
     onSelectBrushStyle: (BrushStyle) -> Unit,
+    onOpenBrushes: () -> Unit,
+    quickBrushes: List<BrushStyle>,
     onOpenColorPicker: () -> Unit,
     onSelectShapeKind: (ShapeKind) -> Unit,
     onToggleShapeFilled: () -> Unit,
     onCycleGradient: () -> Unit,
     onSelectMode: (SelectMode) -> Unit,
     onOpenSymbols: () -> Unit,
+    onOpenMyAssets: () -> Unit,
+    onOpenAssetLibrary: () -> Unit,
+    onOpenAiAssetGenerator: () -> Unit,
     onOpenText: () -> Unit,
     onOpenLayerFx: () -> Unit,
     onOpenLayers: () -> Unit,
@@ -452,53 +487,70 @@ private fun buildSubActions(
     onOpenTransitions: () -> Unit,
     onOpenAiStudio: () -> Unit,
     onOpenScenes: () -> Unit,
+    activeTextSubTab: TextSubTab,
     onOpenTextFonts: () -> Unit,
     onOpenTextStyles: () -> Unit,
     onOpenTextEffects: () -> Unit,
+    onOpenTextMotion: () -> Unit,
     onOpenTextAnimation: () -> Unit,
     onOpenTextToAudio: () -> Unit,
     onOpenAiTextFx: () -> Unit,
     onRotateSelectedText: () -> Unit,
     onDuplicateSelectedText: () -> Unit,
 ): List<SubBarAction> = when (category) {
-    BottomBarCategory.DRAW -> listOf(
-        SubBarAction("brush_pen", "Pen", Icons.Rounded.Edit, activeTool == DrawingTool.DRAW && brushStyle == BrushStyle.PEN) {
-            onSelectTool(DrawingTool.DRAW); onSelectBrushStyle(BrushStyle.PEN)
-        },
-        SubBarAction("brush_ink", "Ink", Icons.Rounded.Create, activeTool == DrawingTool.DRAW && brushStyle == BrushStyle.INK) {
-            onSelectTool(DrawingTool.DRAW); onSelectBrushStyle(BrushStyle.INK)
-        },
-        SubBarAction("brush_marker", "Marker", Icons.Rounded.Brush, activeTool == DrawingTool.DRAW && brushStyle == BrushStyle.MARKER) {
-            onSelectTool(DrawingTool.DRAW); onSelectBrushStyle(BrushStyle.MARKER)
-        },
-        SubBarAction("brush_pencil", "Pencil", Icons.Rounded.Gesture, activeTool == DrawingTool.DRAW && brushStyle == BrushStyle.PENCIL) {
-            onSelectTool(DrawingTool.DRAW); onSelectBrushStyle(BrushStyle.PENCIL)
-        },
-        SubBarAction("brush_air", "Airbrush", Icons.Rounded.BlurOn, activeTool == DrawingTool.DRAW && brushStyle == BrushStyle.AIRBRUSH) {
-            onSelectTool(DrawingTool.DRAW); onSelectBrushStyle(BrushStyle.AIRBRUSH)
-        },
-        SubBarAction("brush_crayon", "Crayon", Icons.Rounded.AutoAwesome, activeTool == DrawingTool.DRAW && brushStyle == BrushStyle.CRAYON) {
-            onSelectTool(DrawingTool.DRAW); onSelectBrushStyle(BrushStyle.CRAYON)
-        },
-        SubBarAction("brush_glow", "Glow", Icons.Rounded.Flare, activeTool == DrawingTool.DRAW && brushStyle == BrushStyle.GLOW) {
-            onSelectTool(DrawingTool.DRAW); onSelectBrushStyle(BrushStyle.GLOW)
-        },
-        SubBarAction("brush_smudge", "Smudge", Icons.Rounded.AutoFixHigh, activeTool == DrawingTool.DRAW && brushStyle == BrushStyle.SMUDGE) {
-            onSelectTool(DrawingTool.DRAW); onSelectBrushStyle(BrushStyle.SMUDGE)
-        },
-        SubBarAction("draw_color", "Color", Icons.Rounded.Palette, false, swatchColor = Color(brushColorArgb)) {
-            onOpenColorPicker()
-        },
-        SubBarAction("draw_eraser", "Eraser", Icons.Rounded.AutoFixHigh, activeTool == DrawingTool.ERASER) {
-            onSelectTool(DrawingTool.ERASER)
-        },
-        SubBarAction("draw_polish", "Polish", Icons.Rounded.AutoFixNormal, false) {
-            onOpenStrokeCleanup()
-        },
-        SubBarAction("draw_radial", "Wheel", Icons.Rounded.TouchApp, false) {
-            onToggleRadialMenu()
-        },
-    )
+    BottomBarCategory.DRAW -> buildList {
+        add(
+            SubBarAction("draw_brushes", "Brushes", Icons.Rounded.Brush, false, accentTint = BrandPink) {
+                onOpenBrushes()
+            }
+        )
+        val shownBrushes = (listOf(brushStyle) + quickBrushes).distinct().ifEmpty {
+            listOf(BrushStyle.PEN, BrushStyle.INK, BrushStyle.MARKER, BrushStyle.PENCIL, BrushStyle.AIRBRUSH, BrushStyle.GLOW)
+        }.take(8)
+        shownBrushes.forEach { b ->
+            val icon = when (b.category) {
+                com.example.data.model.BrushCategory.BASIC -> Icons.Rounded.Edit
+                com.example.data.model.BrushCategory.CALLIGRAPHY -> Icons.Rounded.Create
+                com.example.data.model.BrushCategory.PENCILS -> Icons.Rounded.Gesture
+                com.example.data.model.BrushCategory.MARKERS -> Icons.Rounded.Brush
+                com.example.data.model.BrushCategory.AIRBRUSH -> Icons.Rounded.BlurOn
+                com.example.data.model.BrushCategory.LIGHT -> Icons.Rounded.Flare
+                com.example.data.model.BrushCategory.PIXEL -> Icons.Rounded.GridOn
+                else -> Icons.Rounded.AutoAwesome
+            }
+            add(
+                SubBarAction(
+                    id = "brush_${b.name.lowercase()}",
+                    label = b.label,
+                    icon = icon,
+                    selected = activeTool == DrawingTool.DRAW && brushStyle == b,
+                ) {
+                    onSelectTool(DrawingTool.DRAW)
+                    onSelectBrushStyle(b)
+                }
+            )
+        }
+        add(
+            SubBarAction("draw_color", "Color", Icons.Rounded.Palette, false, swatchColor = Color(brushColorArgb)) {
+                onOpenColorPicker()
+            }
+        )
+        add(
+            SubBarAction("draw_eraser", "Eraser", Icons.Rounded.AutoFixHigh, activeTool == DrawingTool.ERASER) {
+                onSelectTool(DrawingTool.ERASER)
+            }
+        )
+        add(
+            SubBarAction("draw_polish", "Polish", Icons.Rounded.AutoFixNormal, false) {
+                onOpenStrokeCleanup()
+            }
+        )
+        add(
+            SubBarAction("draw_radial", "Wheel", Icons.Rounded.TouchApp, false) {
+                onToggleRadialMenu()
+            }
+        )
+    }
     BottomBarCategory.SHAPES -> listOf(
         SubBarAction("shape_oval", "Circle", Icons.Rounded.PanoramaFishEye, activeTool == DrawingTool.SHAPES && shapeKind == ShapeKind.OVAL) {
             onSelectTool(DrawingTool.SHAPES); onSelectShapeKind(ShapeKind.OVAL)
@@ -541,16 +593,19 @@ private fun buildSubActions(
     )
     BottomBarCategory.TEXT -> listOf(
         SubBarAction("txt_add", "Add Text", Icons.Rounded.Add, false, accentTint = BrandPink) {
-            onSelectTool(DrawingTool.TEXT); onOpenText()
+            onOpenText()
         },
-        SubBarAction("txt_fonts", "Fonts", Icons.Rounded.FontDownload, activeTool == DrawingTool.TEXT) {
+        SubBarAction("txt_fonts", "Fonts", Icons.Rounded.FontDownload, activeTool == DrawingTool.TEXT && activeTextSubTab == TextSubTab.FONTS) {
             onOpenTextFonts()
         },
-        SubBarAction("txt_styles", "Styles", Icons.Rounded.FormatBold, false) {
+        SubBarAction("txt_styles", "Styles", Icons.Rounded.FormatBold, activeTool == DrawingTool.TEXT && activeTextSubTab == TextSubTab.STYLES) {
             onOpenTextStyles()
         },
-        SubBarAction("txt_effects", "Effects", Icons.Rounded.AutoFixHigh, false) {
+        SubBarAction("txt_effects", "Effects", Icons.Rounded.AutoFixHigh, activeTool == DrawingTool.TEXT && activeTextSubTab == TextSubTab.EFFECTS) {
             onOpenTextEffects()
+        },
+        SubBarAction("txt_motion", "FX & Motion", Icons.Rounded.Tune, activeTool == DrawingTool.TEXT && activeTextSubTab == TextSubTab.MOTION) {
+            onOpenTextMotion()
         },
         SubBarAction("txt_anim", "Animate", Icons.Rounded.Animation, false, accentTint = Color(0xFF00D4FF)) {
             onOpenTextAnimation()
@@ -586,6 +641,20 @@ private fun buildSubActions(
         },
         SubBarAction("col_palettes", "Palettes", Icons.Rounded.LibraryAdd, false) {
             onOpenPalettes()
+        },
+    )
+    BottomBarCategory.ASSET -> listOf(
+        SubBarAction("asset_mine", "My Assets", Icons.Rounded.LibraryAdd, false) {
+            onOpenMyAssets()
+        },
+        SubBarAction("asset_library", "Asset Library", Icons.Rounded.Widgets, false, accentTint = BrandPink) {
+            onOpenAssetLibrary()
+        },
+        SubBarAction("asset_ai", "AI Generate", Icons.Rounded.AutoAwesome, false, accentTint = Color(0xFF00D4FF)) {
+            onOpenAiAssetGenerator()
+        },
+        SubBarAction("asset_save", "Save Pose", Icons.Rounded.Add, false) {
+            onOpenSymbols()
         },
     )
     BottomBarCategory.STAGE -> listOf(

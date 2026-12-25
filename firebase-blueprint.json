@@ -1,0 +1,65 @@
+{
+  "entities": {
+    "CloudProject": {
+      "title": "CloudProject",
+      "description": "User-owned WeAnimate animation project backup stored as native Firestore maps and lists.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owning user." },
+        "title": { "type": "string", "description": "Project display title (1-100 chars)." },
+        "fps": { "type": "integer", "description": "Frames per second (1-60)." },
+        "frameCount": { "type": "integer", "description": "Total frames in the project (1-2000)." },
+        "aspectRatio": { "type": "number", "description": "Canvas width/height ratio." },
+        "layerCount": { "type": "integer", "description": "Number of layers." },
+        "payload": { "type": "object", "description": "Native map representation of ProjectData." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on last backup (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "title", "fps", "frameCount", "aspectRatio", "layerCount", "payload", "createdAt", "updatedAt"]
+    },
+    "CloudAsset": {
+      "title": "CloudAsset",
+      "description": "User-owned My Assets symbol or pose synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owning user." },
+        "name": { "type": "string", "description": "Asset name (1-64 chars)." },
+        "folder": { "type": "string", "description": "Optional folder tag (0-40 chars)." },
+        "tags": { "type": "string", "description": "Optional search tags (0-120 chars)." },
+        "elementCount": { "type": "integer", "description": "Number of vector elements." },
+        "elements": { "type": "array", "description": "Native list of StrokeElement maps." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on last update (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "name", "folder", "tags", "elementCount", "elements", "createdAt", "updatedAt"]
+    },
+    "CloudStudioPrefs": {
+      "title": "CloudStudioPrefs",
+      "description": "Synced user favorite brushes, recent brushes, and custom tuned brush presets.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owning user." },
+        "favoriteBrushes": { "type": "array", "description": "List of favorite BrushStyle names (<= 120)." },
+        "recentBrushes": { "type": "array", "description": "List of recent BrushStyle names (<= 32)." },
+        "brushPresets": { "type": "array", "description": "List of CustomBrushPreset native maps (<= 48)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on last sync (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "favoriteBrushes", "recentBrushes", "brushPresets", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/CloudProject" },
+      "description": "Private per-user cloud project backups."
+    },
+    "/users/{userId}/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/CloudAsset" },
+      "description": "Private per-user synced My Assets symbols."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/CloudStudioPrefs" },
+      "description": "Private per-user synced studio preferences and custom brush presets."
+    }
+  }
+}

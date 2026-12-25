@@ -63,6 +63,8 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Square
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AlignHorizontalCenter
+import androidx.compose.material.icons.rounded.AlignVerticalCenter
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -89,6 +91,7 @@ import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
@@ -154,6 +157,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
@@ -269,6 +273,7 @@ import com.example.ui.theme.StudioOutlineSubtle
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceHigh
 import com.example.ui.theme.StudioSurfaceHighest
+import com.example.ui.theme.StudioWarning
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
@@ -364,6 +369,12 @@ fun EditorScreen(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) viewModel.importBackgroundImage(uri)
+    }
+
+    val stickerPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) viewModel.importStickerImage(uri)
     }
 
     val audioPickerLauncher = rememberLauncherForActivityResult(
@@ -500,6 +511,7 @@ fun EditorScreen(
                 brushOpacity = state.brushOpacity,
                 brushStyle = state.brushStyle,
                 brushStabilizer = state.brushStabilizer,
+                brushTuning = state.brushTuning,
                 shapeKind = state.shapeKind,
                 shapeFilled = state.shapeFilled,
                 gradientStyle = state.gradientStyle,
@@ -531,12 +543,27 @@ fun EditorScreen(
                 onFillTap = viewModel::handleFillTap,
                 onEyedropperTap = viewModel::pickColorFromCanvas,
                 onSelectTap = viewModel::selectStrokeAt,
+                onTextTap = { x, y ->
+                    val hit = viewModel.selectTextElementAt(x, y, switchToTextTool = true, openTextSubBar = false)
+                    if (hit) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    hit
+                },
+                onTextDoubleTap = { x, y ->
+                    val hit = viewModel.selectTextElementAt(x, y, switchToTextTool = true, openTextSubBar = true)
+                    if (hit) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    hit
+                },
+                onDragStart = { viewModel.recordUndoCheckpoint(if (state.activeTool == DrawingTool.TEXT) "Move text" else "Move element") },
+                onClearSelection = viewModel::clearSelection,
                 onSmudgeStart = viewModel::sampleColorForSmudge,
                 onLassoCommit = { poly ->
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     viewModel.selectElementsInLasso(poly)
                 },
                 onEditStrokeNode = viewModel::updateSelectedStrokePoint,
+                onTransformSelectionDelta = { scale, rot, px, py ->
+                    viewModel.transformSelectionAroundPivot(scale, rot, px, py, recordUndo = false)
+                },
                 onRigPoseDrag = viewModel::nudgeActiveLayerTransform,
                 onTwoFingerUndo = {
                     if (state.canUndo) {
@@ -550,19 +577,7 @@ fun EditorScreen(
                         viewModel.redo()
                     }
                 },
-                onSelectDrag = { dx, dy ->
-                    val hasElementSel = state.selectedElementId != null || state.selectedElementIds.isNotEmpty()
-                    if (state.selectMode != SelectMode.LAYER && hasElementSel) {
-                        viewModel.moveSelectedStroke(dx, dy)
-                    } else if (state.selectMode == SelectMode.LAYER) {
-                        viewModel.updateCurrentFrameTransform { t ->
-                            t.copy(
-                                offsetX = (t.offsetX + dx).coerceIn(-0.9f, 0.9f),
-                                offsetY = (t.offsetY + dy).coerceIn(-0.9f, 0.9f),
-                            )
-                        }
-                    }
-                },
+                onSelectDrag = viewModel::dragCanvasSelection,
                 onToggleFullscreen = viewModel::toggleFullscreenPreview,
                 virtualControllerManager = vdcManager,
                 virtualControllerStore = vdcStore,
@@ -1081,6 +1096,8 @@ fun EditorScreen(
                         viewModel.selectTool(tool)
                     },
                     onSelectBrushStyle = viewModel::setBrushStyle,
+                    onOpenBrushes = { viewModel.setShowBrushesSheet(true) },
+                    quickBrushes = (state.recentBrushes + state.favoriteBrushes).distinct().take(8),
                     onOpenColorPicker = { viewModel.setShowColorPicker(true) },
                     onSelectShapeKind = viewModel::setShapeKind,
                     onToggleShapeFilled = { viewModel.setShapeFilled(!state.shapeFilled) },
@@ -1091,7 +1108,10 @@ fun EditorScreen(
                     },
                     onSelectMode = viewModel::setSelectMode,
                     onOpenSymbols = { viewModel.setShowSymbolDialog(true) },
-                    onOpenText = { viewModel.setShowTextDialog(true) },
+                    onOpenMyAssets = { viewModel.openAssetSheet(com.example.ui.components.AssetSheetTab.MY_ASSETS) },
+                    onOpenAssetLibrary = { viewModel.openAssetSheet(com.example.ui.components.AssetSheetTab.LIBRARY) },
+                    onOpenAiAssetGenerator = viewModel::openAiAssetDialog,
+                    onOpenText = viewModel::openAddTextDialog,
                     onOpenLayerFx = {
                         viewModel.setShowLayerFxMode(true)
                         viewModel.selectTool(DrawingTool.LAYERS)
@@ -1155,9 +1175,12 @@ fun EditorScreen(
                     onOpenTransitions = { viewModel.setShowTransitionsDialog(true) },
                     onOpenAiStudio = { viewModel.setShowAiStudioDialog(true) },
                     onOpenScenes = { viewModel.setShowSceneManagerDialog(true) },
+                    activeTextSubTab = state.activeTextSubTab,
+                    openTextCategoryNonce = state.openTextCategoryNonce,
                     onOpenTextFonts = { viewModel.setTextSubTab(TextSubTab.FONTS) },
                     onOpenTextStyles = { viewModel.setTextSubTab(TextSubTab.STYLES) },
                     onOpenTextEffects = { viewModel.setTextSubTab(TextSubTab.EFFECTS) },
+                    onOpenTextMotion = { viewModel.setTextSubTab(TextSubTab.MOTION) },
                     onOpenTextAnimation = { viewModel.setShowTextAnimDialog(true) },
                     onOpenTextToAudio = { viewModel.setShowTextToAudioDialog(true) },
                     onOpenAiTextFx = { viewModel.setShowAiTextFxDialog(true) },
@@ -1399,14 +1422,28 @@ fun EditorScreen(
     }
 
     if (state.showTextDialog) {
+        val editingText = state.editingTextElementId?.let { editId ->
+            project?.layers?.getOrNull(state.activeLayerIndex)
+                ?.frames?.getOrNull(state.currentFrameIndex)
+                ?.elements?.firstOrNull { it.id == editId }
+                ?.textContent
+        } ?: ""
         AddTextElementDialog(
+            initialText = editingText,
+            isEditing = state.editingTextElementId != null,
             onDismiss = { viewModel.setShowTextDialog(false) },
             onAdd = viewModel::addTextElement,
         )
     }
     if (state.showTextAnimDialog && project != null) {
+        val selTxt = viewModel.getSelectedTextElement()
         TextAnimationDialog(
-            selectedTextPreview = viewModel.getSelectedTextElement()?.textContent,
+            selectedTextPreview = selTxt?.textContent,
+            font = selTxt?.textFont ?: state.textFont,
+            style = selTxt?.textStyle ?: state.textStyle,
+            effect = selTxt?.textEffect ?: state.textEffect,
+            colorArgb = selTxt?.colorArgb ?: state.brushColorArgb,
+            effectColorArgb = selTxt?.textEffectColorArgb ?: state.textEffectColorArgb,
             onDismiss = { viewModel.setShowTextAnimDialog(false) },
             onApply = viewModel::applyTextAnimation,
         )
@@ -1425,6 +1462,60 @@ fun EditorScreen(
             isBusy = state.isGeneratingAiTextFx,
             onDismiss = { viewModel.setShowAiTextFxDialog(false) },
             onGenerate = viewModel::generateAiTextFx,
+        )
+    }
+    if (state.showBrushesSheet && project != null) {
+        com.example.ui.components.BrushesBottomSheet(
+            activeBrush = state.brushStyle,
+            activeTuning = state.brushTuning,
+            favoriteBrushes = state.favoriteBrushes,
+            recentBrushes = state.recentBrushes,
+            customPresets = state.customBrushPresets,
+            onSelectBrush = { style ->
+                viewModel.selectTool(DrawingTool.DRAW)
+                viewModel.setBrushStyle(style)
+            },
+            onToggleFavorite = viewModel::toggleFavoriteBrush,
+            onApplyTuning = viewModel::setBrushTuning,
+            onSaveCustomPreset = viewModel::saveCustomBrushPreset,
+            onApplyCustomPreset = viewModel::applyCustomBrushPreset,
+            onDeleteCustomPreset = viewModel::deleteCustomBrushPreset,
+            onDismiss = { viewModel.setShowBrushesSheet(false) },
+        )
+    }
+    if (state.showAssetLibrarySheet && project != null) {
+        com.example.ui.components.AssetLibraryBottomSheet(
+            initialTab = state.assetSheetInitialTab,
+            myAssets = state.symbols,
+            hasSelection = state.selectedElementId != null || state.selectedElementIds.isNotEmpty(),
+            onInsertLibraryAsset = viewModel::insertLibraryAsset,
+            onSaveLibraryAssetToMine = viewModel::saveLibraryAssetToMyAssets,
+            onSaveSelectionToMyAssets = viewModel::saveSelectionAsSymbol,
+            onInsertMyAsset = { sym ->
+                viewModel.insertSymbol(sym)
+                viewModel.closeAssetSheet()
+            },
+            onDeleteMyAsset = viewModel::deleteSymbol,
+            onRenameMyAsset = viewModel::renameSymbol,
+            onSetMyAssetFolder = viewModel::updateSymbolFolder,
+            onDuplicateMyAsset = viewModel::duplicateSymbol,
+            onExportMyAssetPng = viewModel::exportSymbolAsPng,
+            onImportPhotoSticker = {
+                stickerPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onOpenAiGenerator = viewModel::openAiAssetDialog,
+            onDismiss = viewModel::closeAssetSheet,
+        )
+    }
+    if (state.showAiAssetDialog && project != null) {
+        com.example.ui.components.AiAssetGeneratorDialog(
+            uiState = state.aiAssetUiState,
+            onGenerate = viewModel::generateAiAsset,
+            onAddToCanvas = viewModel::insertLibraryAsset,
+            onSaveToMyAssets = viewModel::saveLibraryAssetToMyAssets,
+            onDismiss = viewModel::closeAiAssetDialog,
         )
     }
     if (state.showColorPicker && project != null) {
@@ -2116,13 +2207,12 @@ private fun InspectorBodyContent(
         DrawingTool.EYEDROPPER -> EyedropperInspectorContent(state)
         DrawingTool.SELECT -> TransformInspectorContent(state, project, viewModel)
         DrawingTool.TEXT -> {
-            val activeTxt = project.layers.getOrNull(state.activeLayerIndex)
-                ?.frames?.getOrNull(state.currentFrameIndex)
-                ?.elements
-                ?.let { els ->
-                    state.selectedElementId?.let { id -> els.firstOrNull { it.id == id && it.textContent != null } }
-                        ?: els.lastOrNull { it.textContent != null }
-                }
+            val activeTxt = state.selectedElementId?.let { selId ->
+                project.layers.getOrNull(state.activeLayerIndex)
+                    ?.frames?.getOrNull(state.currentFrameIndex)
+                    ?.elements
+                    ?.firstOrNull { it.id == selId && it.textContent != null }
+            }
             TextInspectorContent(
                 selectedText = activeTxt?.textContent,
                 activeSubTab = state.activeTextSubTab,
@@ -2135,7 +2225,6 @@ private fun InspectorBodyContent(
                 opacity = activeTxt?.opacity ?: state.brushOpacity,
                 letterSpacing = activeTxt?.textLetterSpacing ?: state.textLetterSpacing,
                 rotationDeg = activeTxt?.textRotationDeg ?: state.textRotationDeg,
-                onSelectSubTab = viewModel::setTextSubTab,
                 onSelectFont = viewModel::setTextFont,
                 onSelectStyle = viewModel::setTextStyle,
                 onSelectEffect = viewModel::setTextEffect,
@@ -2145,11 +2234,9 @@ private fun InspectorBodyContent(
                 onOpacityChange = viewModel::setTextOpacity,
                 onSpacingChange = viewModel::setTextLetterSpacing,
                 onRotationChange = viewModel::setTextRotationDeg,
-                onOpenAddText = { viewModel.setShowTextDialog(true) },
                 onOpenColorPicker = { viewModel.setShowColorPicker(true) },
-                onOpenAnimation = { viewModel.setShowTextAnimDialog(true) },
-                onOpenTextToAudio = { viewModel.setShowTextToAudioDialog(true) },
-                onOpenAiTextFx = { viewModel.setShowAiTextFxDialog(true) },
+                onEditSelectedText = viewModel::openEditSelectedTextDialog,
+                onClearSelection = viewModel::clearSelection,
             )
         }
         DrawingTool.ONION -> OnionSkinProInspectorContent(project.onionSkin, viewModel::updateOnionSkin)
@@ -2214,7 +2301,14 @@ private fun BrushInspectorContent(state: EditorUiState, project: ProjectData, vi
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BrushStyle.entries.forEach { style ->
+            val quickBrushList = (listOf(state.brushStyle) + state.recentBrushes + state.favoriteBrushes).distinct()
+            CompactPill(
+                label = "Brushes",
+                active = false,
+                accent = BrandPink,
+                onClick = { viewModel.setShowBrushesSheet(true) },
+            )
+            quickBrushList.forEach { style ->
                 val active = state.brushStyle == style
                 CompactPill(
                     label = style.label,
@@ -2423,26 +2517,145 @@ private fun TransformInspectorContent(state: EditorUiState, project: ProjectData
                 }
             }
         } else {
+            val activeFrame = project.layers.getOrNull(state.activeLayerIndex)
+                ?.frames?.getOrNull(state.currentFrameIndex)
+            val selectedEls = activeFrame?.elements?.filter {
+                it.id == state.selectedElementId || it.id in state.selectedElementIds
+            }.orEmpty()
+            val selectedEl = selectedEls.firstOrNull()
+            val isLocked = selectedEls.any { it.isLocked }
+            val hasAnyGroup = selectedEls.any { !it.groupId.isNullOrBlank() }
+            val distinctGroups = selectedEls.mapNotNull { it.groupId }.distinct()
+            val isSingleGroup = selectedEls.size > 1 && distinctGroups.size == 1 && selectedEls.all { it.groupId == distinctGroups.first() }
+
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "$selCount sel",
+                    when {
+                        isLocked -> "Locked"
+                        isSingleGroup -> "Group (${selectedEls.size})"
+                        else -> "$selCount sel"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = MonoFontFamily,
-                    color = BrandPinkSoft,
+                    color = when {
+                        isLocked -> StudioWarning
+                        isSingleGroup -> OnionPrevBlue
+                        else -> BrandPinkSoft
+                    },
                     modifier = Modifier.padding(end = 4.dp),
                 )
-                IconButton(onClick = { viewModel.transformSelectedStroke(scaleFactor = 1.15f) }) {
-                    Icon(Icons.Rounded.ZoomIn, contentDescription = "Scale Up", tint = TextPrimary, modifier = Modifier.size(19.dp))
+                IconButton(
+                    onClick = viewModel::toggleLockSelectedElements,
+                    modifier = Modifier.testTag("select_lock_toggle_button"),
+                ) {
+                    Icon(
+                        if (isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                        contentDescription = if (isLocked) "Unlock Selection" else "Lock Selection",
+                        tint = if (isLocked) StudioWarning else TextPrimary,
+                        modifier = Modifier.size(19.dp),
+                    )
                 }
-                IconButton(onClick = { viewModel.transformSelectedStroke(scaleFactor = 0.87f) }) {
-                    Icon(Icons.Rounded.ZoomOut, contentDescription = "Scale Down", tint = TextPrimary, modifier = Modifier.size(19.dp))
+                if (isSingleGroup || (hasAnyGroup && selectedEls.size >= 1)) {
+                    IconButton(
+                        onClick = viewModel::ungroupSelectedElements,
+                        enabled = !isLocked,
+                        modifier = Modifier.testTag("select_ungroup_button"),
+                    ) {
+                        Icon(
+                            Icons.Rounded.LinkOff,
+                            contentDescription = "Ungroup Selection",
+                            tint = if (isLocked) TextTertiary else OnionPrevBlue,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                 }
-                IconButton(onClick = { viewModel.transformSelectedStroke(rotateDeg = 15f) }) {
-                    Icon(Icons.Rounded.RotateRight, contentDescription = "Rotate 15°", tint = TextPrimary, modifier = Modifier.size(19.dp))
+                if (selectedEls.size >= 2 && !isSingleGroup) {
+                    IconButton(
+                        onClick = viewModel::groupSelectedElements,
+                        enabled = !isLocked,
+                        modifier = Modifier.testTag("select_group_button"),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Link,
+                            contentDescription = "Group Selection",
+                            tint = if (isLocked) TextTertiary else OnionPrevBlue,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
+                IconButton(onClick = { viewModel.transformSelectedStroke(scaleFactor = 1.15f) }, enabled = !isLocked) {
+                    Icon(Icons.Rounded.ZoomIn, contentDescription = "Scale Up", tint = if (isLocked) TextTertiary else TextPrimary, modifier = Modifier.size(19.dp))
+                }
+                IconButton(onClick = { viewModel.transformSelectedStroke(scaleFactor = 0.87f) }, enabled = !isLocked) {
+                    Icon(Icons.Rounded.ZoomOut, contentDescription = "Scale Down", tint = if (isLocked) TextTertiary else TextPrimary, modifier = Modifier.size(19.dp))
+                }
+                IconButton(onClick = { viewModel.transformSelectedStroke(rotateDeg = 15f) }, enabled = !isLocked) {
+                    Icon(Icons.Rounded.RotateRight, contentDescription = "Rotate 15°", tint = if (isLocked) TextTertiary else TextPrimary, modifier = Modifier.size(19.dp))
+                }
+                IconButton(
+                    onClick = viewModel::tweenSelectedGroupAcrossFrames,
+                    enabled = !isLocked,
+                    modifier = Modifier.testTag("select_tween_group_button"),
+                ) {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        contentDescription = "Tween Group Across Frames",
+                        tint = if (isLocked) TextTertiary else BrandPink,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                IconButton(
+                    onClick = viewModel::bringSelectedForward,
+                    enabled = !isLocked,
+                    modifier = Modifier.testTag("select_bring_forward_button"),
+                ) {
+                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "Bring Forward", tint = if (isLocked) TextTertiary else TextPrimary, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = viewModel::sendSelectedBackward,
+                    enabled = !isLocked,
+                    modifier = Modifier.testTag("select_send_backward_button"),
+                ) {
+                    Icon(Icons.Rounded.ArrowDownward, contentDescription = "Send Backward", tint = if (isLocked) TextTertiary else TextPrimary, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = { viewModel.alignSelectedToCenter(horizontal = true, vertical = false) },
+                    enabled = !isLocked,
+                    modifier = Modifier.testTag("select_center_h_button"),
+                ) {
+                    Icon(Icons.Rounded.AlignHorizontalCenter, contentDescription = "Center Horizontally", tint = if (isLocked) TextTertiary else OnionPrevBlue, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = { viewModel.alignSelectedToCenter(horizontal = false, vertical = true) },
+                    enabled = !isLocked,
+                    modifier = Modifier.testTag("select_center_v_button"),
+                ) {
+                    Icon(Icons.Rounded.AlignVerticalCenter, contentDescription = "Center Vertically", tint = if (isLocked) TextTertiary else OnionPrevBlue, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = { viewModel.flipSelectedElements(horizontal = true) },
+                    enabled = !isLocked,
+                    modifier = Modifier.testTag("select_flip_h_button"),
+                ) {
+                    Icon(Icons.Rounded.Flip, contentDescription = "Flip Horizontally", tint = if (isLocked) TextTertiary else TextPrimary, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = { viewModel.flipSelectedElements(horizontal = false) },
+                    enabled = !isLocked,
+                    modifier = Modifier.testTag("select_flip_v_button"),
+                ) {
+                    Icon(
+                        Icons.Rounded.Flip,
+                        contentDescription = "Flip Vertically",
+                        tint = if (isLocked) TextTertiary else TextPrimary,
+                        modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = 90f },
+                    )
                 }
                 IconButton(onClick = viewModel::copySelectedElements) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Selected", tint = OnionPrevBlue, modifier = Modifier.size(18.dp))
@@ -2450,19 +2663,22 @@ private fun TransformInspectorContent(state: EditorUiState, project: ProjectData
                 IconButton(onClick = viewModel::duplicateSelectedStroke) {
                     Icon(Icons.Rounded.FilterNone, contentDescription = "Duplicate Selected", tint = TextPrimary, modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = { viewModel.setShowColorPicker(true) }) {
-                    Icon(Icons.Rounded.ColorLens, contentDescription = "Recolor Stroke", tint = BrandPink)
+                IconButton(onClick = { viewModel.setShowColorPicker(true) }, enabled = !isLocked) {
+                    Icon(Icons.Rounded.ColorLens, contentDescription = "Recolor Stroke", tint = if (isLocked) TextTertiary else BrandPink)
                 }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = viewModel::deleteSelectedStroke) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete Stroke", tint = StudioError)
+                IconButton(onClick = viewModel::deleteSelectedStroke, enabled = !isLocked) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete Stroke", tint = if (isLocked) TextTertiary else StudioError)
                 }
             }
-            // Wave 11: Post-draw restyle sliders for selected stroke/shape
-            val selectedEl = project.layers.getOrNull(state.activeLayerIndex)
-                ?.frames?.getOrNull(state.currentFrameIndex)
-                ?.elements?.firstOrNull { it.id == state.selectedElementId || it.id in state.selectedElementIds }
-            if (selectedEl != null) {
+            if (isLocked) {
+                Text(
+                    "Selection is locked. Tap the lock icon to unlock and move or edit.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            } else if (selectedEl != null) {
+                // Wave 11: Post-draw restyle sliders for selected stroke/shape
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Width", style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.width(46.dp))
@@ -2473,7 +2689,7 @@ private fun TransformInspectorContent(state: EditorUiState, project: ProjectData
                             modifier = Modifier.weight(1f).height(20.dp),
                             colors = SliderDefaults.colors(thumbColor = OnionPrevBlue, activeTrackColor = OnionPrevBlue),
                         )
-                        if (selectedEl.shapeKind != null) {
+                        if (selectedEl.shapeKind != null && selectedEls.size == 1) {
                             Spacer(Modifier.width(6.dp))
                             CompactPill(
                                 label = if (selectedEl.shapeFilled) "Filled" else "Outline",

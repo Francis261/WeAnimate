@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileOpen
@@ -109,6 +110,7 @@ import com.example.data.model.ExportedMovie
 import com.example.data.model.ProjectSummary
 import com.example.data.sample.StarterProjects
 import com.example.engine.ProjectBackupManager
+import com.example.ui.components.CloudBackupSheet
 import com.example.ui.components.MoviePlayerDialog
 import com.example.ui.components.NewProjectDialog
 import com.example.ui.components.ProjectPosterCanvas
@@ -151,6 +153,7 @@ fun HomeScreen(
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
+    var showCloudSheet by remember { mutableStateOf(false) }
 
     val importBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -254,6 +257,12 @@ fun HomeScreen(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { showCloudSheet = true },
+                        modifier = Modifier.testTag("home_cloud_backup_button"),
+                    ) {
+                        Icon(Icons.Rounded.CloudDone, contentDescription = "Cloud Backup", tint = OnionPrevBlue)
+                    }
                     IconButton(
                         onClick = { importBackupLauncher.launch(arrayOf("application/octet-stream", "*/*")) },
                         modifier = Modifier.testTag("home_import_backup_button"),
@@ -647,6 +656,17 @@ fun HomeScreen(
                     Text("Cancel", color = TextSecondary)
                 }
             },
+        )
+    }
+
+    if (showCloudSheet) {
+        CloudBackupSheet(
+            localProjects = state.projects,
+            onRestoredProject = { id ->
+                showCloudSheet = false
+                onOpenProject(id)
+            },
+            onDismiss = { showCloudSheet = false },
         )
     }
 }

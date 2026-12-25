@@ -6,7 +6,9 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.BrushStyle
+import com.example.data.model.BrushTuning
 import com.example.data.model.CameraKeyframe
+import com.example.data.model.CustomBrushPreset
 import com.example.data.model.DrawingTool
 import com.example.data.model.ExportFormat
 import com.example.data.model.ExportResolution
@@ -250,6 +252,19 @@ data class EditorUiState(
     val showAiTextFxDialog: Boolean = false,
     val isGeneratingAiTextFx: Boolean = false,
     val isSynthesizingTts: Boolean = false,
+    val editingTextElementId: String? = null,
+    val openTextCategoryNonce: Int = 0,
+    // Brush Library fields
+    val showBrushesSheet: Boolean = false,
+    val favoriteBrushes: List<BrushStyle> = com.example.engine.BrushEngine.defaultFavoriteBrushes,
+    val recentBrushes: List<BrushStyle> = com.example.engine.BrushEngine.defaultRecentBrushes,
+    val brushTuning: BrushTuning = BrushTuning(),
+    val customBrushPresets: List<CustomBrushPreset> = emptyList(),
+    // Asset Library & AI Asset Generator fields
+    val showAssetLibrarySheet: Boolean = false,
+    val assetSheetInitialTab: com.example.ui.components.AssetSheetTab = com.example.ui.components.AssetSheetTab.LIBRARY,
+    val showAiAssetDialog: Boolean = false,
+    val aiAssetUiState: com.example.ui.components.AiAssetUiState = com.example.ui.components.AiAssetUiState.Idle,
 )
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
@@ -268,6 +283,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             audioScrubEnabled = repository.isAudioScrubEnabled(),
             symbols = repository.loadSymbols(),
             paletteSets = ColorHarmonyEngine.builtInPalettes + repository.loadPaletteSets(),
+            favoriteBrushes = repository.getFavoriteBrushes(),
+            recentBrushes = repository.getRecentBrushes(),
+            customBrushPresets = repository.getCustomBrushPresets(),
         )
     )
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
@@ -291,6 +309,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.value = EditorUiState(
             isLoading = true,
             savedPalette = repository.getCustomPalette(),
+            favoriteBrushes = repository.getFavoriteBrushes(),
+            recentBrushes = repository.getRecentBrushes(),
             hasCopiedFrame = copiedFrame != null,
         )
 
@@ -309,6 +329,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     pressureCurve = repository.getPressureCurve(),
                     audioScrubEnabled = repository.isAudioScrubEnabled(),
                     symbols = repository.loadSymbols(),
+                    favoriteBrushes = repository.getFavoriteBrushes(),
+                    recentBrushes = repository.getRecentBrushes(),
                     hasCopiedFrame = copiedFrame != null,
                 )
             } else {
@@ -316,6 +338,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     isLoading = false,
                     statusMessage = "Could not open project",
                     savedPalette = repository.getCustomPalette(),
+                    favoriteBrushes = repository.getFavoriteBrushes(),
+                    recentBrushes = repository.getRecentBrushes(),
                 )
             }
         }
@@ -446,15 +470,35 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // Tool controls
     fun selectTool(tool: DrawingTool) {
-        if (tool == DrawingTool.TEXT) {
-            _uiState.update { it.copy(activeTool = tool, showTextDialog = true) }
-            return
-        }
+        val state = _uiState.value
+        val activeFrame = state.project?.layers?.getOrNull(state.activeLayerIndex)
+            ?.frames?.getOrNull(state.currentFrameIndex)
+        val existingSelectedText = if (tool == DrawingTool.TEXT && state.selectedElementId != null) {
+            activeFrame?.elements?.firstOrNull { it.id == state.selectedElementId && it.textContent != null }
+        } else null
+
         _uiState.update {
             it.copy(
                 activeTool = tool,
                 inspectorExpanded = true,
-                selectedElementId = if (tool == DrawingTool.SELECT) it.selectedElementId else null,
+                selectedElementId = when (tool) {
+                    DrawingTool.SELECT -> it.selectedElementId
+                    DrawingTool.TEXT -> existingSelectedText?.id
+                    else -> null
+                },
+                selectedElementIds = when (tool) {
+                    DrawingTool.SELECT -> it.selectedElementIds
+                    else -> emptySet()
+                },
+                brushColorArgb = existingSelectedText?.colorArgb ?: it.brushColorArgb,
+                brushOpacity = existingSelectedText?.opacity ?: it.brushOpacity,
+                textFont = existingSelectedText?.textFont ?: it.textFont,
+                textStyle = existingSelectedText?.textStyle ?: it.textStyle,
+                textEffect = existingSelectedText?.textEffect ?: it.textEffect,
+                textEffectColorArgb = existingSelectedText?.textEffectColorArgb ?: it.textEffectColorArgb,
+                textSizeNorm = existingSelectedText?.textSizeNorm ?: it.textSizeNorm,
+                textLetterSpacing = existingSelectedText?.textLetterSpacing ?: it.textLetterSpacing,
+                textRotationDeg = existingSelectedText?.textRotationDeg ?: it.textRotationDeg,
             )
         }
     }
@@ -477,7 +521,66 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setBrushSize(sizeNorm: Float) = _uiState.update { it.copy(brushSizeNorm = sizeNorm.coerceIn(0.004f, 0.08f)) }
     fun setBrushOpacity(opacity: Float) = _uiState.update { it.copy(brushOpacity = opacity.coerceIn(0.1f, 1f)) }
-    fun setBrushStyle(style: BrushStyle) = _uiState.update { it.copy(brushStyle = style) }
+    fun setBrushStyle(style: BrushStyle) {
+        val nextRecent = (listOf(style) + _uiState.value.recentBrushes).distinct().take(16)
+        repository.saveRecentBrushes(nextRecent)
+        _uiState.update { it.copy(brushStyle = style, recentBrushes = nextRecent) }
+    }
+
+    fun setShowBrushesSheet(show: Boolean) = _uiState.update { it.copy(showBrushesSheet = show) }
+
+    fun toggleFavoriteBrush(style: BrushStyle) {
+        val current = _uiState.value.favoriteBrushes
+        val next = if (style in current) current.filterNot { it == style } else (listOf(style) + current).distinct()
+        repository.saveFavoriteBrushes(next)
+        _uiState.update { it.copy(favoriteBrushes = next) }
+        showStatus(if (style in next) "Added ${style.label} to Favourites" else "Removed ${style.label} from Favourites")
+    }
+
+    fun setBrushTuning(tuning: BrushTuning) {
+        _uiState.update { it.copy(brushTuning = tuning.clamped()) }
+    }
+
+    fun saveCustomBrushPreset(name: String, baseStyle: BrushStyle, tuning: BrushTuning) {
+        val preset = CustomBrushPreset(
+            name = name.trim().ifBlank { "${baseStyle.label} Custom" }.take(28),
+            baseStyle = baseStyle,
+            tuning = tuning.clamped(),
+        )
+        val updated = (listOf(preset) + _uiState.value.customBrushPresets).take(48)
+        repository.saveCustomBrushPresets(updated)
+        val nextFavs = (listOf(baseStyle) + _uiState.value.favoriteBrushes).distinct()
+        repository.saveFavoriteBrushes(nextFavs)
+        _uiState.update {
+            it.copy(
+                customBrushPresets = updated,
+                favoriteBrushes = nextFavs,
+                brushStyle = baseStyle,
+                brushTuning = preset.tuning,
+            )
+        }
+        showStatus("Saved custom brush \"${preset.name}\"")
+    }
+
+    fun applyCustomBrushPreset(preset: CustomBrushPreset) {
+        val nextRecent = (listOf(preset.baseStyle) + _uiState.value.recentBrushes).distinct().take(16)
+        repository.saveRecentBrushes(nextRecent)
+        _uiState.update {
+            it.copy(
+                activeTool = DrawingTool.DRAW,
+                brushStyle = preset.baseStyle,
+                brushTuning = preset.tuning.clamped(),
+                recentBrushes = nextRecent,
+            )
+        }
+        showStatus("Using \"${preset.name}\"")
+    }
+
+    fun deleteCustomBrushPreset(presetId: String) {
+        val updated = _uiState.value.customBrushPresets.filterNot { it.id == presetId }
+        repository.saveCustomBrushPresets(updated)
+        _uiState.update { it.copy(customBrushPresets = updated) }
+    }
     fun setShapeKind(kind: ShapeKind) = _uiState.update { it.copy(shapeKind = kind) }
     fun setShapeFilled(filled: Boolean) = _uiState.update { it.copy(shapeFilled = filled) }
     fun setGradientStyle(style: GradientStyle) = _uiState.update { it.copy(gradientStyle = style) }
@@ -673,10 +776,37 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun addTextElement(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) {
-            _uiState.update { it.copy(showTextDialog = false) }
+            _uiState.update { it.copy(showTextDialog = false, editingTextElementId = null) }
             return
         }
         val state = _uiState.value
+        val editingId = state.editingTextElementId
+        if (editingId != null) {
+            commitMutation(recordUndo = true, historyLabel = "Edit text") { proj ->
+                val layers = proj.layers.toMutableList()
+                val layer = layers.getOrNull(state.activeLayerIndex) ?: return@commitMutation proj
+                val frames = ensureFrameListSize(layer.frames, proj.frameCount)
+                val frame = frames.getOrNull(state.currentFrameIndex) ?: return@commitMutation proj
+                frames[state.currentFrameIndex] = frame.copy(
+                    elements = frame.elements.map { el ->
+                        if (el.id == editingId && el.textContent != null) el.copy(textContent = trimmed) else el
+                    },
+                )
+                layers[state.activeLayerIndex] = layer.copy(frames = frames)
+                proj.copy(layers = layers)
+            }
+            _uiState.update {
+                it.copy(
+                    showTextDialog = false,
+                    editingTextElementId = null,
+                    activeTool = DrawingTool.TEXT,
+                    selectedElementId = editingId,
+                    selectedElementIds = emptySet(),
+                    inspectorExpanded = true,
+                )
+            }
+            return
+        }
         val el = StrokeElement(
             points = listOf(NormalizedPoint(0.5f, 0.5f)),
             colorArgb = state.brushColorArgb,
@@ -693,9 +823,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 showTextDialog = false,
+                editingTextElementId = null,
                 activeTool = DrawingTool.TEXT,
                 selectedElementId = el.id,
-                selectedElementIds = setOf(el.id),
+                selectedElementIds = emptySet(),
                 inspectorExpanded = true,
             )
         }
@@ -703,6 +834,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // ---- Text Studio Actions ----
+    fun openAddTextDialog() = _uiState.update {
+        it.copy(showTextDialog = true, editingTextElementId = null, activeTool = DrawingTool.TEXT, inspectorExpanded = true)
+    }
+
+    fun openEditSelectedTextDialog() {
+        val selected = getSelectedTextElement() ?: return
+        _uiState.update {
+            it.copy(showTextDialog = true, editingTextElementId = selected.id, activeTool = DrawingTool.TEXT, inspectorExpanded = true)
+        }
+    }
+
     fun setTextSubTab(tab: TextSubTab) = _uiState.update {
         it.copy(activeTextSubTab = tab, activeTool = DrawingTool.TEXT, inspectorExpanded = true)
     }
@@ -715,11 +857,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val proj = state.project ?: return null
         val frame = proj.layers.getOrNull(state.activeLayerIndex)?.frames?.getOrNull(state.currentFrameIndex) ?: return null
-        val selId = state.selectedElementId
-        if (selId != null) {
-            frame.elements.firstOrNull { it.id == selId && it.textContent != null }?.let { return it }
-        }
-        return frame.elements.lastOrNull { it.textContent != null }
+        val selId = state.selectedElementId ?: return null
+        return frame.elements.firstOrNull { it.id == selId && it.textContent != null }
     }
 
     private fun updateActiveTextElement(
@@ -979,13 +1118,213 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun syncUiFromTextElement(state: EditorUiState, el: StrokeElement): EditorUiState = state.copy(
+        brushColorArgb = el.colorArgb,
+        brushOpacity = el.opacity,
+        textFont = el.textFont,
+        textStyle = el.textStyle,
+        textEffect = el.textEffect,
+        textEffectColorArgb = el.textEffectColorArgb ?: state.textEffectColorArgb,
+        textSizeNorm = el.textSizeNorm,
+        textLetterSpacing = el.textLetterSpacing,
+        textRotationDeg = el.textRotationDeg,
+    )
+
+    fun selectTextElementAt(
+        normX: Float,
+        normY: Float,
+        switchToTextTool: Boolean = true,
+        openTextSubBar: Boolean = false,
+    ): Boolean {
+        val state = _uiState.value
+        val project = state.project ?: return false
+        val activeLayer = project.layers.getOrNull(state.activeLayerIndex)
+        val activeFrame = activeLayer?.frames?.getOrNull(state.currentFrameIndex)
+        val activeHit = if (activeLayer != null && activeLayer.isVisible && !activeLayer.isLocked && activeFrame != null) {
+            CanvasRenderer.findTextElementAt(activeFrame, normX, normY)
+        } else null
+
+        val match: Pair<Int, StrokeElement>? = if (activeHit != null) {
+            state.activeLayerIndex to activeHit
+        } else {
+            var found: Pair<Int, StrokeElement>? = null
+            for (lIdx in project.layers.indices.reversed()) {
+                if (lIdx == state.activeLayerIndex) continue
+                val layer = project.layers[lIdx]
+                if (!layer.isVisible || layer.isLocked) continue
+                val frame = layer.frames.getOrNull(state.currentFrameIndex) ?: continue
+                val hit = CanvasRenderer.findTextElementAt(frame, normX, normY)
+                if (hit != null) {
+                    found = lIdx to hit
+                    break
+                }
+            }
+            found
+        }
+
+        if (match == null) return false
+        val (targetLayerIdx, hit) = match
+        _uiState.update { cur ->
+            val synced = syncUiFromTextElement(cur, hit)
+            synced.copy(
+                activeLayerIndex = targetLayerIdx,
+                selectedElementId = hit.id,
+                selectedElementIds = emptySet(),
+                activeTool = if (switchToTextTool) DrawingTool.TEXT else synced.activeTool,
+                inspectorExpanded = if (switchToTextTool) true else synced.inspectorExpanded,
+                openTextCategoryNonce = if (openTextSubBar) synced.openTextCategoryNonce + 1 else synced.openTextCategoryNonce,
+            )
+        }
+        return true
+    }
+
+    private fun expandToGroupIds(frame: FrameData, ids: Set<String>): Set<String> {
+        if (ids.isEmpty()) return emptySet()
+        val groupIds = frame.elements.asSequence()
+            .filter { it.id in ids && !it.groupId.isNullOrBlank() }
+            .mapNotNull { it.groupId }
+            .toSet()
+        if (groupIds.isEmpty()) return ids
+        return buildSet {
+            addAll(ids)
+            for (el in frame.elements) {
+                if (el.groupId in groupIds) add(el.id)
+            }
+        }
+    }
+
+    private fun isSelectionLocked(state: EditorUiState): Boolean {
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) return false
+        val frame = state.project?.layers?.getOrNull(state.activeLayerIndex)
+            ?.frames?.getOrNull(state.currentFrameIndex) ?: return false
+        return frame.elements.any { it.id in selIds && it.isLocked }
+    }
+
+    fun groupSelectedElements() {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.size < 2) {
+            showStatus("Select 2 or more items to group")
+            return
+        }
+        val project = state.project ?: return
+        val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
+        if (layer.isLocked) {
+            showStatus("Layer \"${layer.name}\" is locked")
+            return
+        }
+        if (isSelectionLocked(state)) {
+            showStatus("Unlock items before grouping")
+            return
+        }
+        val newGroupId = "grp_${UUID.randomUUID().toString().take(8)}"
+        commitMutation(recordUndo = true, historyLabel = "Group") { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val target = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
+            val frames = ensureFrameListSize(target.frames, p.frameCount)
+            val frame = frames[state.currentFrameIndex]
+            frames[state.currentFrameIndex] = frame.copy(
+                elements = frame.elements.map { el ->
+                    if (el.id in selIds) el.copy(groupId = newGroupId) else el
+                }
+            )
+            updatedLayers[state.activeLayerIndex] = target.copy(frames = frames)
+            p.copy(layers = updatedLayers)
+        }
+        _uiState.update { it.copy(selectedElementId = null, selectedElementIds = selIds) }
+        showStatus("Grouped ${selIds.size} items")
+    }
+
+    fun ungroupSelectedElements() {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) return
+        val project = state.project ?: return
+        val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
+        if (layer.isLocked) {
+            showStatus("Layer \"${layer.name}\" is locked")
+            return
+        }
+        if (isSelectionLocked(state)) {
+            showStatus("Unlock group before ungrouping")
+            return
+        }
+        commitMutation(recordUndo = true, historyLabel = "Ungroup") { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val target = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
+            val frames = ensureFrameListSize(target.frames, p.frameCount)
+            val frame = frames[state.currentFrameIndex]
+            val expanded = expandToGroupIds(frame, selIds)
+            frames[state.currentFrameIndex] = frame.copy(
+                elements = frame.elements.map { el ->
+                    if (el.id in expanded) el.copy(groupId = null) else el
+                }
+            )
+            updatedLayers[state.activeLayerIndex] = target.copy(frames = frames)
+            p.copy(layers = updatedLayers)
+        }
+        showStatus("Ungrouped items")
+    }
+
+    fun toggleLockSelectedElements() {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) return
+        val project = state.project ?: return
+        val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
+        if (layer.isLocked) {
+            showStatus("Layer \"${layer.name}\" is locked")
+            return
+        }
+        val frameNow = layer.frames.getOrNull(state.currentFrameIndex) ?: return
+        val expanded = expandToGroupIds(frameNow, selIds)
+        val shouldLock = frameNow.elements.filter { it.id in expanded }.any { !it.isLocked }
+        commitMutation(recordUndo = true, historyLabel = if (shouldLock) "Lock" else "Unlock") { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val target = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
+            val frames = ensureFrameListSize(target.frames, p.frameCount)
+            val frame = frames[state.currentFrameIndex]
+            frames[state.currentFrameIndex] = frame.copy(
+                elements = frame.elements.map { el ->
+                    if (el.id in expanded) el.copy(isLocked = shouldLock) else el
+                }
+            )
+            updatedLayers[state.activeLayerIndex] = target.copy(frames = frames)
+            p.copy(layers = updatedLayers)
+        }
+        showStatus(
+            if (shouldLock) {
+                if (expanded.size > 1) "Locked group (${expanded.size} items)" else "Locked item"
+            } else {
+                if (expanded.size > 1) "Unlocked group" else "Unlocked item"
+            }
+        )
+    }
+
     fun selectStrokeAt(normX: Float, normY: Float) {
         val state = _uiState.value
         val project = state.project ?: return
         val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
         val frame = layer.frames.getOrNull(state.currentFrameIndex) ?: return
         val hit = CanvasRenderer.findElementAt(frame, normX, normY)
-        _uiState.update { it.copy(selectedElementId = hit?.id, selectedElementIds = emptySet()) }
+        val expanded = if (hit != null) expandToGroupIds(frame, setOf(hit.id)) else emptySet()
+        _uiState.update { cur ->
+            val base = if (expanded.size > 1) {
+                cur.copy(selectedElementId = null, selectedElementIds = expanded)
+            } else {
+                cur.copy(selectedElementId = hit?.id, selectedElementIds = emptySet())
+            }
+            if (hit?.textContent != null && expanded.size <= 1) syncUiFromTextElement(base, hit) else base
+        }
+        if (hit != null) {
+            when {
+                frame.elements.any { it.id in expanded && it.isLocked } ->
+                    showStatus("Locked — tap Unlock to move or edit")
+                expanded.size > 1 ->
+                    showStatus("Selected group (${expanded.size} items)")
+            }
+        }
     }
 
     fun selectElementsInLasso(polygon: List<NormalizedPoint>) {
@@ -993,7 +1332,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val project = state.project ?: return
         val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
         val frame = layer.frames.getOrNull(state.currentFrameIndex) ?: return
-        val hits = CanvasRenderer.findElementsInPolygon(frame, polygon)
+        val rawHits = CanvasRenderer.findElementsInPolygon(frame, polygon)
+        val hits = expandToGroupIds(frame, rawHits)
         _uiState.update {
             it.copy(
                 selectedElementId = null,
@@ -1001,7 +1341,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         if (hits.isNotEmpty()) {
-            showStatus("Selected ${hits.size} stroke${if (hits.size == 1) "" else "s"}")
+            showStatus("Selected ${hits.size} item${if (hits.size == 1) "" else "s"}")
         }
     }
 
@@ -1015,9 +1355,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (selIds.isEmpty()) return
         val project = state.project ?: return
         val frame = project.layers.getOrNull(state.activeLayerIndex)?.frames?.getOrNull(state.currentFrameIndex) ?: return
-        copiedElements = frame.elements.filter { it.id in selIds }.map { it.copy(id = UUID.randomUUID().toString()) }
+        val expanded = expandToGroupIds(frame, selIds)
+        val groupRemap = mutableMapOf<String, String>()
+        copiedElements = frame.elements.filter { it.id in expanded }.map { el ->
+            val remappedGroup = el.groupId?.let { old -> groupRemap.getOrPut(old) { "grp_${UUID.randomUUID().toString().take(8)}" } }
+            el.copy(id = UUID.randomUUID().toString(), groupId = remappedGroup, isLocked = false)
+        }
         _uiState.update { it.copy(hasCopiedElements = copiedElements.isNotEmpty()) }
-        showStatus("Copied ${copiedElements.size} stroke${if (copiedElements.size == 1) "" else "s"}")
+        showStatus("Copied ${copiedElements.size} item${if (copiedElements.size == 1) "" else "s"}")
     }
 
     fun pasteSelectedElements() {
@@ -1032,9 +1377,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             showStatus("Layer \"${layer.name}\" is locked")
             return
         }
+        val groupRemap = mutableMapOf<String, String>()
         val pasted = copiedElements.map { el ->
+            val remappedGroup = el.groupId?.let { old -> groupRemap.getOrPut(old) { "grp_${UUID.randomUUID().toString().take(8)}" } }
             el.copy(
                 id = UUID.randomUUID().toString(),
+                groupId = remappedGroup,
+                isLocked = false,
                 points = el.points.map { NormalizedPoint(it.x + 0.03f, it.y + 0.03f, it.pressure) },
             )
         }
@@ -1048,21 +1397,108 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             p.copy(layers = updatedLayers)
         }
         _uiState.update { it.copy(selectedElementId = null, selectedElementIds = pasted.map { e -> e.id }.toSet()) }
-        showStatus("Pasted ${pasted.size} stroke${if (pasted.size == 1) "" else "s"}")
+        showStatus("Pasted ${pasted.size} item${if (pasted.size == 1) "" else "s"}")
+    }
+
+    fun recordUndoCheckpoint(label: String = "Move element") {
+        val current = _uiState.value.project ?: return
+        undoStack.addLast(current)
+        undoLabelStack.addLast(label)
+        if (undoStack.size > 35) {
+            undoStack.removeFirst()
+            undoLabelStack.removeFirstOrNull()
+        }
+        redoStack.clear()
+        redoLabelStack.clear()
+        _uiState.update {
+            it.copy(
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = false,
+                undoLabels = undoLabelStack.toList(),
+                redoLabels = emptyList(),
+            )
+        }
     }
 
     fun moveSelectedStroke(dxNorm: Float, dyNorm: Float) {
         val state = _uiState.value
         val selIds = currentSelectionIds(state)
-        if (selIds.isEmpty()) return
+        if (selIds.isEmpty() || isSelectionLocked(state)) return
         commitMutation(recordUndo = false) { p ->
             val updatedLayers = p.layers.toMutableList()
             val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
             val frames = ensureFrameListSize(layer.frames, p.frameCount)
             val frame = frames[state.currentFrameIndex]
+            val expanded = expandToGroupIds(frame, selIds)
             val newEls = frame.elements.map { el ->
-                if (el.id in selIds) {
-                    el.copy(points = el.points.map { NormalizedPoint(it.x + dxNorm, it.y + dyNorm, it.pressure) })
+                if (el.id in expanded && !el.isLocked) {
+                    el.copy(
+                        points = el.points.map { pt ->
+                            val nx = if (el.textContent != null) (pt.x + dxNorm).coerceIn(0.0f, 1.0f) else pt.x + dxNorm
+                            val ny = if (el.textContent != null) (pt.y + dyNorm).coerceIn(0.0f, 1.0f) else pt.y + dyNorm
+                            NormalizedPoint(nx, ny, pt.pressure)
+                        },
+                    )
+                } else el
+            }
+            frames[state.currentFrameIndex] = frame.copy(elements = newEls)
+            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
+            p.copy(layers = updatedLayers)
+        }
+    }
+
+    fun dragCanvasSelection(dxNorm: Float, dyNorm: Float) {
+        val state = _uiState.value
+        val hasElementSel = state.selectedElementId != null || state.selectedElementIds.isNotEmpty()
+        if ((state.activeTool == DrawingTool.TEXT || state.selectMode != SelectMode.LAYER) && hasElementSel) {
+            moveSelectedStroke(dxNorm, dyNorm)
+        } else if (state.activeTool == DrawingTool.SELECT && state.selectMode == SelectMode.LAYER) {
+            updateCurrentFrameTransform { t ->
+                t.copy(
+                    offsetX = (t.offsetX + dxNorm).coerceIn(-0.9f, 0.9f),
+                    offsetY = (t.offsetY + dyNorm).coerceIn(-0.9f, 0.9f),
+                )
+            }
+        }
+    }
+
+    fun transformSelectionAroundPivot(
+        scaleFactor: Float,
+        rotateDeg: Float,
+        pivotX: Float,
+        pivotY: Float,
+        recordUndo: Boolean = false,
+    ) {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty() || isSelectionLocked(state)) return
+        val rad = Math.toRadians(rotateDeg.toDouble())
+        val cosA = cos(rad).toFloat()
+        val sinA = sin(rad).toFloat()
+        val safeScale = scaleFactor.coerceIn(0.5f, 2.0f)
+        commitMutation(recordUndo = recordUndo, historyLabel = "Transform") { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
+            val frames = ensureFrameListSize(layer.frames, p.frameCount)
+            val frame = frames[state.currentFrameIndex]
+            val expanded = expandToGroupIds(frame, selIds)
+            val newEls = frame.elements.map { el ->
+                if (el.id in expanded && !el.isLocked && el.points.isNotEmpty()) {
+                    val transformedPts = el.points.map { pt ->
+                        val dx = (pt.x - pivotX) * safeScale
+                        val dy = (pt.y - pivotY) * safeScale
+                        NormalizedPoint(
+                            x = pivotX + dx * cosA - dy * sinA,
+                            y = pivotY + dx * sinA + dy * cosA,
+                            pressure = pt.pressure,
+                        )
+                    }
+                    el.copy(
+                        points = transformedPts,
+                        strokeWidthNorm = (el.strokeWidthNorm * safeScale).coerceIn(0.004f, 0.08f),
+                        textSizeNorm = if (el.textContent != null) (el.textSizeNorm * safeScale).coerceIn(0.02f, 0.35f) else el.textSizeNorm,
+                        textRotationDeg = if (el.textContent != null) el.textRotationDeg + rotateDeg else el.textRotationDeg,
+                    )
                 } else el
             }
             frames[state.currentFrameIndex] = frame.copy(elements = newEls)
@@ -1075,50 +1511,328 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val selIds = currentSelectionIds(state)
         if (selIds.isEmpty()) return
-        commitMutation(recordUndo = true) { p ->
+        if (isSelectionLocked(state)) {
+            showStatus("Locked — tap Unlock to transform")
+            return
+        }
+        val frame = state.project?.layers?.getOrNull(state.activeLayerIndex)
+            ?.frames?.getOrNull(state.currentFrameIndex) ?: return
+        val expanded = expandToGroupIds(frame, selIds)
+        val selectedPts = frame.elements.filter { it.id in expanded }.flatMap { it.points }
+        if (selectedPts.isEmpty()) return
+        val cx = selectedPts.sumOf { it.x.toDouble() }.toFloat() / selectedPts.size
+        val cy = selectedPts.sumOf { it.y.toDouble() }.toFloat() / selectedPts.size
+        transformSelectionAroundPivot(scaleFactor, rotateDeg, cx, cy, recordUndo = true)
+    }
+
+    fun bringSelectedForward() {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) return
+        if (isSelectionLocked(state)) {
+            showStatus("Locked — tap Unlock to reorder")
+            return
+        }
+        commitMutation(recordUndo = true, historyLabel = "Bring Forward") { p ->
             val updatedLayers = p.layers.toMutableList()
             val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
             val frames = ensureFrameListSize(layer.frames, p.frameCount)
             val frame = frames[state.currentFrameIndex]
-            val selectedPts = frame.elements.filter { it.id in selIds }.flatMap { it.points }
-            if (selectedPts.isEmpty()) return@commitMutation p
-            val cx = selectedPts.sumOf { it.x.toDouble() }.toFloat() / selectedPts.size
-            val cy = selectedPts.sumOf { it.y.toDouble() }.toFloat() / selectedPts.size
-            val rad = Math.toRadians(rotateDeg.toDouble())
-            val cosA = cos(rad).toFloat()
-            val sinA = sin(rad).toFloat()
+            val expanded = expandToGroupIds(frame, selIds)
+            val list = frame.elements.toMutableList()
+            for (i in list.size - 2 downTo 0) {
+                if (list[i].id in expanded && list[i + 1].id !in expanded) {
+                    val tmp = list[i]
+                    list[i] = list[i + 1]
+                    list[i + 1] = tmp
+                }
+            }
+            frames[state.currentFrameIndex] = frame.copy(elements = list)
+            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
+            p.copy(layers = updatedLayers)
+        }
+        showStatus("Brought forward")
+    }
 
+    fun sendSelectedBackward() {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) return
+        if (isSelectionLocked(state)) {
+            showStatus("Locked — tap Unlock to reorder")
+            return
+        }
+        commitMutation(recordUndo = true, historyLabel = "Send Backward") { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
+            val frames = ensureFrameListSize(layer.frames, p.frameCount)
+            val frame = frames[state.currentFrameIndex]
+            val expanded = expandToGroupIds(frame, selIds)
+            val list = frame.elements.toMutableList()
+            for (i in 1 until list.size) {
+                if (list[i].id in expanded && list[i - 1].id !in expanded) {
+                    val tmp = list[i]
+                    list[i] = list[i - 1]
+                    list[i - 1] = tmp
+                }
+            }
+            frames[state.currentFrameIndex] = frame.copy(elements = list)
+            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
+            p.copy(layers = updatedLayers)
+        }
+        showStatus("Sent backward")
+    }
+
+    fun alignSelectedToCenter(horizontal: Boolean, vertical: Boolean) {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) return
+        if (isSelectionLocked(state)) {
+            showStatus("Locked — tap Unlock to align")
+            return
+        }
+        commitMutation(recordUndo = true, historyLabel = "Align") { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
+            val frames = ensureFrameListSize(layer.frames, p.frameCount)
+            val frame = frames[state.currentFrameIndex]
+            val expanded = expandToGroupIds(frame, selIds)
+            val bounds = CanvasRenderer.computeSelectionBounds(frame, expanded) ?: return@commitMutation p
+            val dx = if (horizontal) 0.5f - bounds.centerX() else 0f
+            val dy = if (vertical) 0.5f - bounds.centerY() else 0f
             val newEls = frame.elements.map { el ->
-                if (el.id in selIds && el.points.isNotEmpty()) {
-                    val transformedPts = el.points.map { pt ->
-                        val dx = (pt.x - cx) * scaleFactor
-                        val dy = (pt.y - cy) * scaleFactor
-                        NormalizedPoint(
-                            x = cx + dx * cosA - dy * sinA,
-                            y = cy + dx * sinA + dy * cosA,
-                            pressure = pt.pressure,
-                        )
-                    }
-                    el.copy(points = transformedPts, strokeWidthNorm = (el.strokeWidthNorm * scaleFactor).coerceIn(0.004f, 0.08f))
+                if (el.id in expanded && !el.isLocked) {
+                    el.copy(points = el.points.map { pt -> NormalizedPoint(pt.x + dx, pt.y + dy, pt.pressure) })
                 } else el
             }
             frames[state.currentFrameIndex] = frame.copy(elements = newEls)
             updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
             p.copy(layers = updatedLayers)
         }
+        showStatus(
+            when {
+                horizontal && vertical -> "Centered on canvas"
+                horizontal -> "Centered horizontally"
+                else -> "Centered vertically"
+            }
+        )
+    }
+
+    fun flipSelectedElements(horizontal: Boolean) {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) return
+        if (isSelectionLocked(state)) {
+            showStatus("Locked — tap Unlock to flip")
+            return
+        }
+        commitMutation(recordUndo = true, historyLabel = if (horizontal) "Flip H" else "Flip V") { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
+            val frames = ensureFrameListSize(layer.frames, p.frameCount)
+            val frame = frames[state.currentFrameIndex]
+            val expanded = expandToGroupIds(frame, selIds)
+            val bounds = CanvasRenderer.computeSelectionBounds(frame, expanded) ?: return@commitMutation p
+            val cx = bounds.centerX()
+            val cy = bounds.centerY()
+            val newEls = frame.elements.map { el ->
+                if (el.id in expanded && !el.isLocked) {
+                    el.copy(
+                        points = el.points.map { pt ->
+                            NormalizedPoint(
+                                x = if (horizontal) (2f * cx - pt.x) else pt.x,
+                                y = if (!horizontal) (2f * cy - pt.y) else pt.y,
+                                pressure = pt.pressure,
+                            )
+                        }
+                    )
+                } else el
+            }
+            frames[state.currentFrameIndex] = frame.copy(elements = newEls)
+            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
+            p.copy(layers = updatedLayers)
+        }
+        showStatus(if (horizontal) "Flipped horizontally" else "Flipped vertically")
+    }
+
+    fun tweenSelectedGroupAcrossFrames() {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) {
+            showStatus("Select a group or asset first")
+            return
+        }
+        val project = state.project ?: return
+        val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
+        if (layer.isLocked) {
+            showStatus("Layer \"${layer.name}\" is locked")
+            return
+        }
+        if (isSelectionLocked(state)) {
+            showStatus("Unlock group before tweening")
+            return
+        }
+        val frames = ensureFrameListSize(layer.frames, project.frameCount)
+        val curIdx = state.currentFrameIndex
+        val curFrame = frames[curIdx]
+        val expanded = expandToGroupIds(curFrame, selIds)
+        val curEls = curFrame.elements.filter { it.id in expanded }
+        if (curEls.isEmpty()) return
+
+        // Ensure groupId exists so the keyframe can be matched on another frame
+        val groupId = curEls.firstOrNull { !it.groupId.isNullOrBlank() }?.groupId
+            ?: "grp_${UUID.randomUUID().toString().take(8)}"
+
+        val otherFramesWithGroup = frames.indices.filter { idx ->
+            idx != curIdx && frames[idx].elements.any { it.groupId == groupId }
+        }
+
+        if (otherFramesWithGroup.isEmpty()) {
+            // First tap: stamp a matching end keyframe a few frames ahead (or previous if at end)
+            val targetIdx = when {
+                curIdx + 4 < project.frameCount -> curIdx + 4
+                curIdx + 1 < project.frameCount -> curIdx + 1
+                curIdx > 0 -> curIdx - 1
+                else -> {
+                    showStatus("Add another frame to tween this group")
+                    return
+                }
+            }
+            val copied = curEls.map {
+                it.copy(
+                    id = UUID.randomUUID().toString(),
+                    groupId = groupId,
+                    isLocked = false,
+                )
+            }
+            val assignedIds = copied.map { it.id }.toSet()
+            commitMutation(recordUndo = true, historyLabel = "Group Keyframe") { p ->
+                val updatedLayers = p.layers.toMutableList()
+                val l = updatedLayers[state.activeLayerIndex]
+                val fs = ensureFrameListSize(l.frames, p.frameCount)
+                fs[curIdx] = fs[curIdx].copy(
+                    elements = fs[curIdx].elements.map { if (it.id in expanded) it.copy(groupId = groupId) else it }
+                )
+                fs[targetIdx] = fs[targetIdx].copy(
+                    elements = fs[targetIdx].elements + copied
+                )
+                updatedLayers[state.activeLayerIndex] = l.copy(frames = fs)
+                p.copy(layers = updatedLayers)
+            }
+            _uiState.update {
+                it.copy(
+                    currentFrameIndex = targetIdx,
+                    selectedElementId = null,
+                    selectedElementIds = assignedIds,
+                )
+            }
+            showStatus("Keyframe added on F${targetIdx + 1} — move it & tap Tween again")
+            return
+        }
+
+        // Second tap: find nearest forward keyframe (else nearest backward keyframe) and tween in-betweens
+        val partnerIdx = otherFramesWithGroup.filter { it > curIdx }.minOrNull()
+            ?: otherFramesWithGroup.filter { it < curIdx }.maxOrNull()
+            ?: return
+        val startIdx = minOf(curIdx, partnerIdx)
+        val endIdx = maxOf(curIdx, partnerIdx)
+        val span = endIdx - startIdx
+        if (span < 2) {
+            showStatus("Leave at least 1 frame between keyframes to tween")
+            return
+        }
+
+        val startEls = frames[startIdx].elements.filter { it.groupId == groupId }
+        val endEls = frames[endIdx].elements.filter { it.groupId == groupId }
+        if (startEls.isEmpty() || endEls.isEmpty()) return
+
+        val startBounds = CanvasRenderer.computeSelectionBounds(frames[startIdx], startEls.map { it.id }.toSet())
+        val endBounds = CanvasRenderer.computeSelectionBounds(frames[endIdx], endEls.map { it.id }.toSet())
+
+        commitMutation(recordUndo = true, historyLabel = "Tween Group") { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val l = updatedLayers[state.activeLayerIndex]
+            val fs = ensureFrameListSize(l.frames, p.frameCount)
+            for (fIdx in (startIdx + 1) until endIdx) {
+                val rawT = (fIdx - startIdx).toFloat() / span.toFloat()
+                val t = rawT * rawT * (3f - 2f * rawT) // smooth ease-in-out
+                val interpolated = if (startEls.size == endEls.size) {
+                    startEls.zip(endEls).map { (a, b) ->
+                        val pts = if (a.points.size == b.points.size) {
+                            a.points.zip(b.points).map { (pa, pb) ->
+                                NormalizedPoint(
+                                    x = pa.x + (pb.x - pa.x) * t,
+                                    y = pa.y + (pb.y - pa.y) * t,
+                                    pressure = pa.pressure + (pb.pressure - pa.pressure) * t,
+                                )
+                            }
+                        } else {
+                            val ax = a.points.firstOrNull()?.x ?: 0.5f
+                            val ay = a.points.firstOrNull()?.y ?: 0.5f
+                            val bx = b.points.firstOrNull()?.x ?: ax
+                            val by = b.points.firstOrNull()?.y ?: ay
+                            val dx = (bx - ax) * t
+                            val dy = (by - ay) * t
+                            a.points.map { NormalizedPoint(it.x + dx, it.y + dy, it.pressure) }
+                        }
+                        a.copy(
+                            id = UUID.randomUUID().toString(),
+                            points = pts,
+                            strokeWidthNorm = a.strokeWidthNorm + (b.strokeWidthNorm - a.strokeWidthNorm) * t,
+                            opacity = a.opacity + (b.opacity - a.opacity) * t,
+                            textSizeNorm = a.textSizeNorm + (b.textSizeNorm - a.textSizeNorm) * t,
+                            textRotationDeg = a.textRotationDeg + (b.textRotationDeg - a.textRotationDeg) * t,
+                            groupId = groupId,
+                            isLocked = false,
+                        )
+                    }
+                } else {
+                    // Fallback: translate & uniformly scale start group towards end group bounds
+                    val sCx = startBounds?.centerX() ?: 0.5f
+                    val sCy = startBounds?.centerY() ?: 0.5f
+                    val eCx = endBounds?.centerX() ?: sCx
+                    val eCy = endBounds?.centerY() ?: sCy
+                    val sW = (startBounds?.width() ?: 0.2f).coerceAtLeast(0.01f)
+                    val eW = (endBounds?.width() ?: sW).coerceAtLeast(0.01f)
+                    val scale = 1f + ((eW / sW) - 1f) * t
+                    val cx = sCx + (eCx - sCx) * t
+                    val cy = sCy + (eCy - sCy) * t
+                    startEls.map { a ->
+                        a.copy(
+                            id = UUID.randomUUID().toString(),
+                            points = a.points.map { pt ->
+                                NormalizedPoint(cx + (pt.x - sCx) * scale, cy + (pt.y - sCy) * scale, pt.pressure)
+                            },
+                            groupId = groupId,
+                            isLocked = false,
+                        )
+                    }
+                }
+                val kept = fs[fIdx].elements.filterNot { it.groupId == groupId }
+                fs[fIdx] = fs[fIdx].copy(elements = kept + interpolated)
+            }
+            updatedLayers[state.activeLayerIndex] = l.copy(frames = fs)
+            p.copy(layers = updatedLayers)
+        }
+        showStatus("Tweened group across ${span - 1} frame${if (span - 1 == 1) "" else "s"}!")
     }
 
     fun recolorSelectedStroke(colorArgb: Long) {
         val state = _uiState.value
         val selIds = currentSelectionIds(state)
         if (selIds.isEmpty()) return
+        if (isSelectionLocked(state)) {
+            showStatus("Locked — tap Unlock to recolor")
+            return
+        }
         commitMutation(recordUndo = true) { p ->
             val updatedLayers = p.layers.toMutableList()
             val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
             val frames = ensureFrameListSize(layer.frames, p.frameCount)
             val frame = frames[state.currentFrameIndex]
+            val expanded = expandToGroupIds(frame, selIds)
             frames[state.currentFrameIndex] = frame.copy(
-                elements = frame.elements.map { if (it.id in selIds) it.copy(colorArgb = colorArgb) else it }
+                elements = frame.elements.map { if (it.id in expanded && !it.isLocked) it.copy(colorArgb = colorArgb) else it }
             )
             updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
             p.copy(layers = updatedLayers)
@@ -1135,9 +1849,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
             val frames = ensureFrameListSize(layer.frames, p.frameCount)
             val frame = frames[state.currentFrameIndex]
-            val copies = frame.elements.filter { it.id in selIds }.map { target ->
+            val expanded = expandToGroupIds(frame, selIds)
+            val groupRemap = mutableMapOf<String, String>()
+            val copies = frame.elements.filter { it.id in expanded }.map { target ->
+                val remappedGroup = target.groupId?.let { old -> groupRemap.getOrPut(old) { "grp_${UUID.randomUUID().toString().take(8)}" } }
                 target.copy(
                     id = UUID.randomUUID().toString(),
+                    groupId = remappedGroup,
+                    isLocked = false,
                     points = target.points.map { NormalizedPoint(it.x + 0.04f, it.y + 0.04f, it.pressure) },
                 )
             }
@@ -1153,12 +1872,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val selIds = currentSelectionIds(state)
         if (selIds.isEmpty()) return
+        if (isSelectionLocked(state)) {
+            showStatus("Locked — tap Unlock to delete")
+            return
+        }
         commitMutation(recordUndo = true) { p ->
             val updatedLayers = p.layers.toMutableList()
             val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
             val frames = ensureFrameListSize(layer.frames, p.frameCount)
             val frame = frames[state.currentFrameIndex]
-            frames[state.currentFrameIndex] = frame.copy(elements = frame.elements.filterNot { it.id in selIds })
+            val expanded = expandToGroupIds(frame, selIds)
+            frames[state.currentFrameIndex] = frame.copy(elements = frame.elements.filterNot { it.id in expanded && !it.isLocked })
             updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
             p.copy(layers = updatedLayers)
         }
@@ -1176,7 +1900,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val frames = ensureFrameListSize(layer.frames, p.frameCount)
             val frame = frames[state.currentFrameIndex]
             val newEls = frame.elements.map { el ->
-                if (el.id == elementId && pointIndex in el.points.indices) {
+                if (el.id == elementId && !el.isLocked && el.groupId == null && pointIndex in el.points.indices) {
                     val pts = el.points.toMutableList()
                     val old = pts[pointIndex]
                     pts[pointIndex] = old.copy(x = clampedX, y = clampedY)
@@ -1192,15 +1916,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun setSelectedStrokeWidth(widthNorm: Float) {
         val state = _uiState.value
         val selIds = currentSelectionIds(state)
-        if (selIds.isEmpty()) return
+        if (selIds.isEmpty() || isSelectionLocked(state)) return
         val clamped = widthNorm.coerceIn(0.004f, 0.08f)
         commitMutation(recordUndo = false) { p ->
             val updatedLayers = p.layers.toMutableList()
             val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
             val frames = ensureFrameListSize(layer.frames, p.frameCount)
             val frame = frames[state.currentFrameIndex]
+            val expanded = expandToGroupIds(frame, selIds)
             frames[state.currentFrameIndex] = frame.copy(
-                elements = frame.elements.map { if (it.id in selIds) it.copy(strokeWidthNorm = clamped) else it }
+                elements = frame.elements.map { if (it.id in expanded && !it.isLocked) it.copy(strokeWidthNorm = clamped) else it }
             )
             updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
             p.copy(layers = updatedLayers)
@@ -1210,15 +1935,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun setSelectedStrokeOpacity(opacity: Float) {
         val state = _uiState.value
         val selIds = currentSelectionIds(state)
-        if (selIds.isEmpty()) return
+        if (selIds.isEmpty() || isSelectionLocked(state)) return
         val clamped = opacity.coerceIn(0.1f, 1f)
         commitMutation(recordUndo = false) { p ->
             val updatedLayers = p.layers.toMutableList()
             val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
             val frames = ensureFrameListSize(layer.frames, p.frameCount)
             val frame = frames[state.currentFrameIndex]
+            val expanded = expandToGroupIds(frame, selIds)
             frames[state.currentFrameIndex] = frame.copy(
-                elements = frame.elements.map { if (it.id in selIds) it.copy(opacity = clamped) else it }
+                elements = frame.elements.map { if (it.id in expanded && !it.isLocked) it.copy(opacity = clamped) else it }
             )
             updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
             p.copy(layers = updatedLayers)
@@ -1228,15 +1954,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleSelectedShapeFilled() {
         val state = _uiState.value
         val selIds = currentSelectionIds(state)
-        if (selIds.isEmpty()) return
+        if (selIds.isEmpty() || isSelectionLocked(state)) return
         commitMutation(recordUndo = true, historyLabel = "Toggle Fill") { p ->
             val updatedLayers = p.layers.toMutableList()
             val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
             val frames = ensureFrameListSize(layer.frames, p.frameCount)
             val frame = frames[state.currentFrameIndex]
+            val expanded = expandToGroupIds(frame, selIds)
             frames[state.currentFrameIndex] = frame.copy(
                 elements = frame.elements.map { el ->
-                    if (el.id in selIds && el.shapeKind != null) el.copy(shapeFilled = !el.shapeFilled) else el
+                    if (el.id in expanded && !el.isLocked && el.shapeKind != null) el.copy(shapeFilled = !el.shapeFilled) else el
                 }
             )
             updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
@@ -2681,7 +3408,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             showStatus("Layer \"${layer.name}\" is locked")
             return
         }
-        val stamped = symbol.elements.map { it.copy(id = UUID.randomUUID().toString()) }
+        val assetGroupId = if (symbol.elements.size > 1) "grp_${UUID.randomUUID().toString().take(8)}" else null
+        val stamped = symbol.elements.map {
+            it.copy(
+                id = UUID.randomUUID().toString(),
+                groupId = assetGroupId,
+                isLocked = false,
+            )
+        }
         commitMutation(recordUndo = true) { p ->
             val updated = p.layers.toMutableList()
             val target = updated[state.activeLayerIndex]
@@ -2694,18 +3428,231 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 activeTool = DrawingTool.SELECT,
-                selectedElementId = null,
-                selectedElementIds = stamped.map { el -> el.id }.toSet(),
+                selectMode = if (it.selectMode == SelectMode.LAYER) SelectMode.STROKE else it.selectMode,
+                selectedElementId = if (stamped.size == 1) stamped.first().id else null,
+                selectedElementIds = if (stamped.size > 1) stamped.map { el -> el.id }.toSet() else emptySet(),
                 showSymbolDialog = false,
+                showAssetLibrarySheet = false,
             )
         }
-        showStatus("Inserted \"${symbol.name}\"")
+        showStatus(
+            if (stamped.size > 1) "Inserted \"${symbol.name}\" (grouped — drag to move)"
+            else "Inserted \"${symbol.name}\""
+        )
     }
 
     fun deleteSymbol(symbolId: String) {
         val updated = _uiState.value.symbols.filterNot { it.id == symbolId }
         repository.saveSymbols(updated)
         _uiState.update { it.copy(symbols = updated) }
+    }
+
+    fun renameSymbol(symbolId: String, newName: String) {
+        val clean = newName.trim().ifBlank { return }.take(28)
+        val updated = _uiState.value.symbols.map { if (it.id == symbolId) it.copy(name = clean) else it }
+        repository.saveSymbols(updated)
+        _uiState.update { it.copy(symbols = updated) }
+        showStatus("Renamed asset to \"$clean\"")
+    }
+
+    fun updateSymbolFolder(symbolId: String, folder: String) {
+        val clean = folder.trim().take(24)
+        val updated = _uiState.value.symbols.map { if (it.id == symbolId) it.copy(folder = clean) else it }
+        repository.saveSymbols(updated)
+        _uiState.update { it.copy(symbols = updated) }
+        showStatus(if (clean.isEmpty()) "Removed folder tag" else "Moved to \"$clean\"")
+    }
+
+    fun duplicateSymbol(symbol: SymbolItem) {
+        val copy = symbol.copy(
+            id = UUID.randomUUID().toString(),
+            name = "${symbol.name.take(20)} Copy",
+            elements = symbol.elements.map { it.copy(id = UUID.randomUUID().toString()) },
+            createdAt = System.currentTimeMillis(),
+        )
+        val updated = listOf(copy) + _uiState.value.symbols
+        repository.saveSymbols(updated)
+        _uiState.update { it.copy(symbols = updated) }
+        showStatus("Duplicated \"${symbol.name}\"")
+    }
+
+    fun exportSymbolAsPng(symbol: SymbolItem) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val size = 512
+                val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bmp)
+                val layer = LayerData(name = symbol.name, frames = listOf(FrameData(elements = symbol.elements)))
+                CanvasRenderer.drawLayerFrame(
+                    canvas = canvas,
+                    layer = layer,
+                    frameIndex = 0,
+                    width = size.toFloat(),
+                    height = size.toFloat(),
+                    tintColorArgb = null,
+                    alphaMultiplier = 1f,
+                )
+                val safeName = symbol.name.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "asset" }
+                val outFile = java.io.File(repository.exportsDir, "${safeName}_${System.currentTimeMillis()}.png")
+                java.io.FileOutputStream(outFile).use { out ->
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                }
+                bmp.recycle()
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    ctx,
+                    "${ctx.packageName}.fileprovider",
+                    outFile,
+                )
+                val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val chooser = android.content.Intent.createChooser(share, "Share ${symbol.name} PNG").apply {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                withContext(Dispatchers.Main) {
+                    ctx.startActivity(chooser)
+                    showStatus("Exported \"${symbol.name}\" as PNG")
+                }
+            }.onFailure {
+                withContext(Dispatchers.Main) { showStatus("Could not export PNG") }
+            }
+        }
+    }
+
+    fun importStickerImage(uri: Uri) {
+        val project = _uiState.value.project ?: return
+        viewModelScope.launch {
+            val savedPath = repository.copyPickedImageToMedia(uri, "sticker_${project.id}")
+            if (savedPath == null) {
+                showStatus("Could not import photo")
+                return@launch
+            }
+            commitMutation(recordUndo = true) { p ->
+                val stickerLayer = LayerData(
+                    name = "Sticker",
+                    frames = List(p.frameCount) { FrameData() },
+                    staticImagePath = savedPath,
+                )
+                p.copy(layers = p.layers + stickerLayer)
+            }
+            _uiState.update {
+                it.copy(
+                    activeLayerIndex = (_uiState.value.project?.layers?.lastIndex ?: 0).coerceAtLeast(0),
+                    showAssetLibrarySheet = false,
+                )
+            }
+            showStatus("Imported photo sticker layer")
+        }
+    }
+
+    // Asset Library & AI Asset Generator actions
+    fun openAssetSheet(tab: com.example.ui.components.AssetSheetTab) {
+        _uiState.update { it.copy(showAssetLibrarySheet = true, assetSheetInitialTab = tab) }
+    }
+
+    fun closeAssetSheet() {
+        _uiState.update { it.copy(showAssetLibrarySheet = false) }
+    }
+
+    fun openAiAssetDialog() {
+        _uiState.update {
+            it.copy(
+                showAssetLibrarySheet = false,
+                showAiAssetDialog = true,
+                aiAssetUiState = com.example.ui.components.AiAssetUiState.Idle,
+            )
+        }
+    }
+
+    fun closeAiAssetDialog() {
+        _uiState.update { it.copy(showAiAssetDialog = false) }
+    }
+
+    fun insertLibraryAsset(asset: com.example.engine.LibraryAssetItem) {
+        val state = _uiState.value
+        val project = state.project ?: return
+        val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
+        if (layer.isLocked) {
+            showStatus("Layer \"${layer.name}\" is locked")
+            return
+        }
+        val assetGroupId = if (asset.elements.size > 1) "grp_${UUID.randomUUID().toString().take(8)}" else null
+        val stamped = asset.elements.map {
+            it.copy(
+                id = UUID.randomUUID().toString(),
+                groupId = assetGroupId,
+                isLocked = false,
+            )
+        }
+        commitMutation(recordUndo = true) { p ->
+            val updated = p.layers.toMutableList()
+            val target = updated[state.activeLayerIndex]
+            val frames = ensureFrameListSize(target.frames, p.frameCount)
+            val frame = frames[state.currentFrameIndex]
+            frames[state.currentFrameIndex] = frame.copy(elements = frame.elements + stamped)
+            updated[state.activeLayerIndex] = target.copy(frames = frames)
+            p.copy(layers = updated)
+        }
+        _uiState.update {
+            it.copy(
+                activeTool = DrawingTool.SELECT,
+                selectMode = if (it.selectMode == SelectMode.LAYER) SelectMode.STROKE else it.selectMode,
+                selectedElementId = if (stamped.size == 1) stamped.first().id else null,
+                selectedElementIds = if (stamped.size > 1) stamped.map { el -> el.id }.toSet() else emptySet(),
+                showAssetLibrarySheet = false,
+                showAiAssetDialog = false,
+            )
+        }
+        showStatus(
+            if (stamped.size > 1) "Added \"${asset.name}\" (grouped — drag to move)"
+            else "Added \"${asset.name}\""
+        )
+    }
+
+    fun saveLibraryAssetToMyAssets(asset: com.example.engine.LibraryAssetItem) {
+        val sym = SymbolItem(
+            name = asset.name.take(24),
+            elements = asset.elements.map { it.copy(id = UUID.randomUUID().toString()) },
+        )
+        val updated = listOf(sym) + _uiState.value.symbols
+        repository.saveSymbols(updated)
+        _uiState.update { it.copy(symbols = updated) }
+        showStatus("Saved \"${sym.name}\" to My Assets")
+    }
+
+    fun generateAiAsset(prompt: String, category: com.example.engine.AssetCategory) {
+        if (prompt.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(aiAssetUiState = com.example.ui.components.AiAssetUiState.Loading) }
+            try {
+                val asset = com.example.ai.AiAssetAgent.generateAsset(prompt, category)
+                _uiState.update { it.copy(aiAssetUiState = com.example.ui.components.AiAssetUiState.Success(asset)) }
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                android.util.Log.e("EditorViewModel", "AI asset generation timed out", e)
+                _uiState.update {
+                    it.copy(
+                        aiAssetUiState = com.example.ui.components.AiAssetUiState.Error(
+                            "AI asset generation timed out. Please try again."
+                        )
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("EditorViewModel", "AI asset generation failed", e)
+                _uiState.update {
+                    it.copy(
+                        aiAssetUiState = com.example.ui.components.AiAssetUiState.Error(
+                            e.localizedMessage ?: "Failed to generate asset."
+                        )
+                    )
+                }
+            }
+        }
     }
 
     // Wave 5: Storyboard Frame Reorder / Duplicate / Delete at Index
@@ -2893,7 +3840,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // Dialog toggles
-    fun setShowTextDialog(show: Boolean) = _uiState.update { it.copy(showTextDialog = show) }
+    fun setShowTextDialog(show: Boolean) = _uiState.update {
+        it.copy(showTextDialog = show, editingTextElementId = if (show) it.editingTextElementId else null)
+    }
     fun setShowSettingsDialog(show: Boolean) = _uiState.update { it.copy(showSettingsDialog = show) }
     fun setShowColorPicker(show: Boolean) = _uiState.update { it.copy(showColorPicker = show) }
     fun setShowTweenDialog(show: Boolean) = _uiState.update { it.copy(showTweenDialog = show) }

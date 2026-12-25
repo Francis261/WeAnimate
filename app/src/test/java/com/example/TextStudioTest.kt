@@ -223,4 +223,115 @@ class TextStudioTest {
         assertEquals(-20f, fallback.rotationDeg, 0.01f)
         assertEquals(1.5f, fallback.sizeScale, 0.01f)
     }
+
+    @Test
+    fun `findTextElementAt hits multiline and rotated text accurately`() {
+        val textEl = StrokeElement(
+            points = listOf(NormalizedPoint(0.5f, 0.5f)),
+            colorArgb = 0xFFFFFFFFL,
+            textContent = "HELLO\nWORLD",
+            textSizeNorm = 0.08f,
+            textStyle = TextStylePreset.BOXED,
+            textLetterSpacing = 0.05f,
+            textRotationDeg = 35f,
+        )
+        val frame = FrameData(elements = listOf(textEl))
+        val foundCenter = com.example.engine.CanvasRenderer.findTextElementAt(frame, 0.5f, 0.5f)
+        assertNotNull(foundCenter)
+        assertEquals(textEl.id, foundCenter!!.id)
+
+        // Point rotated along the text baseline should hit
+        val rad = Math.toRadians(35.0)
+        val rx = (0.5 + 0.14 * kotlin.math.cos(rad)).toFloat()
+        val ry = (0.5 + 0.14 * kotlin.math.sin(rad)).toFloat()
+        assertNotNull(com.example.engine.CanvasRenderer.findTextElementAt(frame, rx, ry))
+
+        // Far corner should miss
+        assertNull(com.example.engine.CanvasRenderer.findTextElementAt(frame, 0.1f, 0.9f))
+
+        val bounds = com.example.engine.CanvasRenderer.computeElementBounds(textEl)
+        assertNotNull(bounds)
+        assertTrue(bounds!!.height() > textEl.textSizeNorm * 1.5f)
+    }
+
+    @Test
+    fun `all bundled google fonts resolve to non-null resource ids`() {
+        val bundledFonts = listOf(
+            TextFontFamily.BANGERS,
+            TextFontFamily.LUCKIEST_GUY,
+            TextFontFamily.FREDOKA,
+            TextFontFamily.BEBAS_NEUE,
+            TextFontFamily.ANTON,
+            TextFontFamily.PERMANENT_MARKER,
+            TextFontFamily.PACIFICO,
+            TextFontFamily.LOBSTER,
+            TextFontFamily.RIGHTEOUS,
+            TextFontFamily.ORBITRON,
+            TextFontFamily.PRESS_START_2P,
+            TextFontFamily.VT323,
+            TextFontFamily.CREEPSTER,
+            TextFontFamily.CAVEAT,
+            TextFontFamily.PLAYFAIR_DISPLAY,
+            TextFontFamily.CINZEL,
+        )
+        assertTrue(TextFontFamily.entries.size >= 22)
+        assertTrue(TextStylePreset.entries.size >= 13)
+        assertTrue(TextEffectKind.entries.size >= 16)
+        assertTrue(TextAnimationKind.entries.size >= 17)
+        bundledFonts.forEach { font ->
+            assertNotNull("Expected fontResourceId for $font", TextStudioEngine.fontResourceId(font))
+        }
+    }
+
+    @Test
+    fun `json round trip preserves newly added text font style effect and animation`() {
+        val element = StrokeElement(
+            points = listOf(NormalizedPoint(0.45f, 0.55f)),
+            colorArgb = 0xFFFF9800L,
+            opacity = 0.95f,
+            textContent = "BOOM!",
+            textSizeNorm = 0.11f,
+            textFont = TextFontFamily.BANGERS,
+            textStyle = TextStylePreset.SHADOW_BOX,
+            textEffect = TextEffectKind.FIRE,
+            textEffectColorArgb = 0xFFFF3D00L,
+            textAnimation = TextAnimationKind.DROP_SLAM,
+            textLetterSpacing = 0.06f,
+            textRotationDeg = -4f,
+        )
+        val project = ProjectData(
+            title = "Expanded Presets",
+            layers = listOf(LayerData(name = "FX", frames = listOf(FrameData(elements = listOf(element))))),
+        )
+        val restored = AnimationJsonSerializer.fromJson(AnimationJsonSerializer.toJson(project))
+        assertNotNull(restored)
+        val restoredEl = restored!!.layers.first().frames.first().elements.first()
+        assertEquals(TextFontFamily.BANGERS, restoredEl.textFont)
+        assertEquals(TextStylePreset.SHADOW_BOX, restoredEl.textStyle)
+        assertEquals(TextEffectKind.FIRE, restoredEl.textEffect)
+        assertEquals(TextAnimationKind.DROP_SLAM, restoredEl.textAnimation)
+    }
+
+    @Test
+    fun `all text animation kinds produce valid bounded frames`() {
+        val base = StrokeElement(
+            points = listOf(NormalizedPoint(0.5f, 0.5f)),
+            colorArgb = 0xFFFFFFFFL,
+            opacity = 1f,
+            textContent = "Animate!",
+            textSizeNorm = 0.09f,
+        )
+        TextAnimationKind.entries.forEach { kind ->
+            (0 until 10).forEach { step ->
+                val animated = TextStudioEngine.computeAnimatedTextFrameElement(base, kind, step, 10)
+                val pt = animated.points.first()
+                assertTrue("$kind step $step opacity out of range: ${animated.opacity}", animated.opacity in 0f..1f)
+                assertTrue("$kind step $step x out of range: ${pt.x}", pt.x in -0.5f..1.5f)
+                assertTrue("$kind step $step y out of range: ${pt.y}", pt.y in -0.5f..1.5f)
+                assertTrue("$kind step $step textSizeNorm invalid: ${animated.textSizeNorm}", animated.textSizeNorm > 0f && animated.textSizeNorm.isFinite())
+                assertTrue("$kind step $step rotation invalid: ${animated.textRotationDeg}", animated.textRotationDeg.isFinite())
+            }
+        }
+    }
 }
+

@@ -485,21 +485,24 @@ fun RenameProjectDialog(
 
 @Composable
 fun AddTextElementDialog(
+    initialText: String = "",
+    isEditing: Boolean = false,
     onDismiss: () -> Unit,
     onAdd: (String) -> Unit,
 ) {
-    var text by remember { mutableStateOf("") }
+    var text by remember(initialText, isEditing) { mutableStateOf(initialText) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = StudioSurface,
-        title = { Text("Add Text to Frame", color = TextPrimary) },
+        title = { Text(if (isEditing) "Edit Text" else "Add Text to Frame", color = TextPrimary) },
         text = {
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
                 placeholder = { Text("BAM! / Zzz / Hi!") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                singleLine = false,
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth().testTag("text_dialog_input"),
                 shape = RoundedCornerShape(12.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = BrandPink,
@@ -514,7 +517,8 @@ fun AddTextElementDialog(
                 onClick = { onAdd(text) },
                 colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
                 enabled = text.isNotBlank(),
-            ) { Text("Add Text", color = Color.White) }
+                modifier = Modifier.testTag("text_dialog_confirm"),
+            ) { Text(if (isEditing) "Save Text" else "Add Text", color = Color.White) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel", color = TextSecondary) }

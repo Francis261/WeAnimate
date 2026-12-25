@@ -592,6 +592,8 @@ object AnimationJsonSerializer {
                 put("id", sym.id)
                 put("name", sym.name)
                 put("createdAt", sym.createdAt)
+                if (sym.folder.isNotBlank()) put("folder", sym.folder)
+                if (sym.tags.isNotBlank()) put("tags", sym.tags)
                 put("elements", elArr)
             })
         }
@@ -611,11 +613,63 @@ object AnimationJsonSerializer {
                         name = obj.optString("name", "Symbol"),
                         elements = els,
                         createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                        folder = obj.optString("folder", ""),
+                        tags = obj.optString("tags", ""),
                     )
                 )
             }
         }
     }
+
+    fun brushPresetsToJson(presets: List<CustomBrushPreset>): String {
+        val arr = JSONArray()
+        for (p in presets) {
+            val t = p.tuning.clamped()
+            arr.put(JSONObject().apply {
+                put("id", p.id)
+                put("name", p.name)
+                put("baseStyle", p.baseStyle.name)
+                put("createdAt", p.createdAt)
+                put("spacing", round4(t.spacing))
+                put("jitter", round4(t.jitter))
+                put("taper", round4(t.taper))
+                put("pressure", round4(t.pressureResponse))
+                put("flow", round4(t.flow))
+            })
+        }
+        return arr.toString()
+    }
+
+    fun brushPresetsFromJson(json: String): List<CustomBrushPreset> {
+        val arr = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val style = runCatching {
+                    BrushStyle.valueOf(obj.optString("baseStyle", BrushStyle.PEN.name))
+                }.getOrDefault(BrushStyle.PEN)
+                val tuning = BrushTuning(
+                    spacing = obj.optDouble("spacing", 1.0).toFloat(),
+                    jitter = obj.optDouble("jitter", 0.0).toFloat(),
+                    taper = obj.optDouble("taper", 0.35).toFloat(),
+                    pressureResponse = obj.optDouble("pressure", 1.0).toFloat(),
+                    flow = obj.optDouble("flow", 1.0).toFloat(),
+                ).clamped()
+                add(
+                    CustomBrushPreset(
+                        id = obj.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
+                        name = obj.optString("name", style.label).take(28),
+                        baseStyle = style,
+                        tuning = tuning,
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                    )
+                )
+            }
+        }
+    }
+
+    fun strokeToJsonPublic(el: StrokeElement): JSONObject = strokeToJson(el)
+    fun strokeFromJsonPublic(obj: JSONObject): StrokeElement = strokeFromJson(obj)
 
     fun paletteSetsToJson(sets: List<PaletteSet>): String {
         val arr = JSONArray()
@@ -678,6 +732,20 @@ object AnimationJsonSerializer {
         if (el.fillBitmapPath != null) eObj.put("fbp", el.fillBitmapPath)
         if (el.gradientStyle != GradientStyle.NONE) eObj.put("gs", el.gradientStyle.name)
         if (el.gradientEndColorArgb != null) eObj.put("gec", el.gradientEndColorArgb)
+        if (el.groupId != null) eObj.put("gid", el.groupId)
+        if (el.isLocked) eObj.put("lk", true)
+        el.brushTuning?.let { bt ->
+            if (!bt.isDefault) {
+                val t = bt.clamped()
+                eObj.put("bt", JSONObject().apply {
+                    put("sp", round4(t.spacing))
+                    put("jt", round4(t.jitter))
+                    put("tp", round4(t.taper))
+                    put("pr", round4(t.pressureResponse))
+                    put("fl", round4(t.flow))
+                })
+            }
+        }
 
         val ptsArr = JSONArray()
         val hasPressure = el.points.any { it.pressure != 1f }
@@ -746,6 +814,17 @@ object AnimationJsonSerializer {
             gradientEndColorArgb = if (eObj.has("gec")) eObj.optLong("gec") else null,
             tapered = eObj.optBoolean("tp", false),
             alphaClipped = eObj.optBoolean("ac", false),
+            brushTuning = eObj.optJSONObject("bt")?.let { bt ->
+                BrushTuning(
+                    spacing = bt.optDouble("sp", 1.0).toFloat(),
+                    jitter = bt.optDouble("jt", 0.0).toFloat(),
+                    taper = bt.optDouble("tp", 0.35).toFloat(),
+                    pressureResponse = bt.optDouble("pr", 1.0).toFloat(),
+                    flow = bt.optDouble("fl", 1.0).toFloat(),
+                ).clamped()
+            },
+            groupId = if (eObj.has("gid")) eObj.optString("gid").takeIf { it.isNotBlank() } else null,
+            isLocked = eObj.optBoolean("lk", false),
         )
     }
 

@@ -1,5 +1,11 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,15 +27,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.FontDownload
-import androidx.compose.material.icons.rounded.FormatBold
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RecordVoiceOver
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -37,8 +40,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -63,6 +66,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.TextAnimationKind
@@ -100,6 +104,7 @@ private val TEXT_SWATCH_COLORS = listOf(
 /**
  * Contextual Text Studio inspector rendered inside InspectorPanel and Fullscreen Tools Sheet.
  * Mirrors & edits the currently selected text element live, or sets defaults for new text.
+ * Tab switching and primary actions live in the bottom bar (no duplicated controls here).
  */
 @Composable
 fun TextInspectorContent(
@@ -114,7 +119,6 @@ fun TextInspectorContent(
     opacity: Float,
     letterSpacing: Float,
     rotationDeg: Float,
-    onSelectSubTab: (TextSubTab) -> Unit,
     onSelectFont: (TextFontFamily) -> Unit,
     onSelectStyle: (TextStylePreset) -> Unit,
     onSelectEffect: (TextEffectKind) -> Unit,
@@ -124,69 +128,108 @@ fun TextInspectorContent(
     onOpacityChange: (Float) -> Unit,
     onSpacingChange: (Float) -> Unit,
     onRotationChange: (Float) -> Unit,
-    onOpenAddText: () -> Unit,
     onOpenColorPicker: () -> Unit,
-    onOpenAnimation: () -> Unit,
-    onOpenTextToAudio: () -> Unit,
-    onOpenAiTextFx: () -> Unit,
+    onEditSelectedText: () -> Unit,
+    onClearSelection: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // Quick action row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextActionPill(Icons.Rounded.Add, if (selectedText == null) "Add Text" else "New Text", BrandPink, onOpenAddText, "text_insp_add")
-            TextActionPill(Icons.Rounded.Animation, "Animate", Color(0xFF00D4FF), onOpenAnimation, "text_insp_animate")
-            TextActionPill(Icons.Rounded.RecordVoiceOver, "Text→Audio", Color(0xFF06D6A0), onOpenTextToAudio, "text_insp_tts")
-            TextActionPill(Icons.Rounded.AutoAwesome, "AI Text FX", BrandPink, onOpenAiTextFx, "text_insp_ai_fx")
-        }
-
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Compact contextual header showing selected text status or default-style hint
         if (selectedText != null) {
-            Text(
-                text = "Editing: \"${selectedText.replace('\n', ' ').take(28)}\"",
-                style = MaterialTheme.typography.labelSmall,
-                color = BrandPink,
-                maxLines = 1,
-            )
-        } else {
-            Text(
-                text = "Default style for new text (tap Select to edit existing text)",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-                maxLines = 1,
-            )
-        }
-
-        // Sub-tab selector
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            TextSubTab.entries.forEach { tab ->
-                FilterChip(
-                    selected = activeSubTab == tab,
-                    onClick = { onSelectSubTab(tab) },
-                    label = { Text(tab.label, fontSize = 11.sp) },
-                    leadingIcon = {
-                        val icon = when (tab) {
-                            TextSubTab.FONTS -> Icons.Rounded.FontDownload
-                            TextSubTab.STYLES -> Icons.Rounded.FormatBold
-                            TextSubTab.EFFECTS -> Icons.Rounded.AutoFixHigh
-                            TextSubTab.MOTION -> Icons.Rounded.Tune
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = BrandPink.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, BrandPink.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth().testTag("text_selected_banner"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(BrandPink),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Editing: \"${selectedText.replace('\n', ' ').take(32)}\"",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.OpenWith,
+                                contentDescription = null,
+                                tint = BrandPink,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                text = "Drag on canvas to move · ${activeSubTab.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp))
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = BrandPink.copy(alpha = 0.22f),
-                        selectedLabelColor = BrandPink,
-                        selectedLeadingIconColor = BrandPink,
-                    ),
+                    }
+                    IconButton(
+                        onClick = onEditSelectedText,
+                        modifier = Modifier.testTag("text_edit_content_btn"),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Edit,
+                            contentDescription = "Edit text wording",
+                            tint = BrandPink,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onClearSelection,
+                        modifier = Modifier.testTag("text_deselect_btn"),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Deselect text",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "${activeSubTab.label} · Default style for new text",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "Tap text to select",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = BrandPink.copy(alpha = 0.85f),
+                    fontSize = 10.sp,
+                    maxLines = 1,
                 )
             }
         }
@@ -197,38 +240,15 @@ fun TextInspectorContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TextFontFamily.entries.forEach { preset ->
-                        val selected = font == preset
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) BrandPink else StudioSurfaceHigh,
-                            border = BorderStroke(1.dp, if (selected) BrandPink else StudioOutlineSubtle),
-                            modifier = Modifier
-                                .heightIn(min = 42.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSelectFont(preset) }
-                                .testTag("text_font_${preset.name.lowercase()}"),
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = preset.label,
-                                    fontFamily = when (preset) {
-                                        TextFontFamily.SANS, TextFontFamily.ROUNDED, TextFontFamily.CONDENSED -> FontFamily.SansSerif
-                                        TextFontFamily.SERIF -> FontFamily.Serif
-                                        TextFontFamily.MONO -> FontFamily.Monospace
-                                        TextFontFamily.CURSIVE -> FontFamily.Cursive
-                                    },
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) Color.White else TextPrimary,
-                                    fontSize = 13.sp,
-                                )
-                            }
-                        }
+                        FontPreviewCard(
+                            font = preset,
+                            selected = font == preset,
+                            sampleGlyph = selectedText?.replace('\n', ' ')?.trim()?.take(2)?.ifEmpty { "Aa" } ?: "Aa",
+                            onClick = { onSelectFont(preset) },
+                        )
                     }
                 }
                 TextSliderRow("Size", "${(sizeNorm * 1000).roundToInt()}pt", sizeNorm, 0.03f..0.24f, onSizeChange)
@@ -239,26 +259,16 @@ fun TextInspectorContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TextStylePreset.entries.forEach { preset ->
-                        val selected = style == preset
-                        FilterChip(
-                            selected = selected,
+                        StylePreviewCard(
+                            preset = preset,
+                            selected = style == preset,
+                            font = font,
+                            colorArgb = colorArgb,
+                            effectColorArgb = effectColorArgb,
                             onClick = { onSelectStyle(preset) },
-                            label = {
-                                Text(
-                                    preset.label,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (preset == TextStylePreset.BOLD || preset == TextStylePreset.BOLD_ITALIC) FontWeight.Bold else FontWeight.Normal,
-                                    fontStyle = if (preset == TextStylePreset.ITALIC || preset == TextStylePreset.BOLD_ITALIC) FontStyle.Italic else FontStyle.Normal,
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = BrandPink.copy(alpha = 0.22f),
-                                selectedLabelColor = BrandPink,
-                            ),
-                            modifier = Modifier.testTag("text_style_${preset.name.lowercase()}"),
                         )
                     }
                 }
@@ -267,19 +277,21 @@ fun TextInspectorContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = StudioSurfaceHigh,
-                        border = BorderStroke(1.dp, StudioOutline),
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .clickable { onOpenColorPicker() },
+                    IconButton(
+                        onClick = onOpenColorPicker,
+                        modifier = Modifier.testTag("text_style_color_picker"),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(StudioSurfaceHigh)
+                                .border(1.dp, StudioOutline, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Icon(Icons.Rounded.Palette, contentDescription = "Pick Text Color", tint = Color.White, modifier = Modifier.size(16.dp))
                         }
                     }
@@ -287,12 +299,19 @@ fun TextInspectorContent(
                         val active = (hex and 0xFFFFFFL) == (colorArgb and 0xFFFFFFL)
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(Color(hex))
-                                .border(if (active) 2.dp else 1.dp, if (active) BrandPink else StudioOutline, CircleShape)
                                 .clickable { onSelectColor(hex) },
-                        )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(hex))
+                                    .border(if (active) 2.dp else 1.dp, if (active) BrandPink else StudioOutline, CircleShape),
+                            )
+                        }
                     }
                 }
             }
@@ -302,19 +321,17 @@ fun TextInspectorContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TextEffectKind.entries.forEach { fx ->
-                        val selected = effect == fx
-                        FilterChip(
-                            selected = selected,
+                        EffectPreviewCard(
+                            effect = fx,
+                            selected = effect == fx,
+                            font = font,
+                            style = style,
+                            colorArgb = colorArgb,
+                            effectColorArgb = effectColorArgb,
                             onClick = { onSelectEffect(fx) },
-                            label = { Text(fx.label, fontSize = 11.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = BrandPink.copy(alpha = 0.22f),
-                                selectedLabelColor = BrandPink,
-                            ),
-                            modifier = Modifier.testTag("text_fx_${fx.name.lowercase()}"),
                         )
                     }
                 }
@@ -322,78 +339,38 @@ fun TextInspectorContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("FX Color", fontSize = 11.sp, color = TextSecondary)
+                    Text("FX Color", fontSize = 11.sp, color = TextSecondary, modifier = Modifier.padding(end = 6.dp))
                     TEXT_SWATCH_COLORS.forEach { hex ->
                         val active = (hex and 0xFFFFFFL) == (effectColorArgb and 0xFFFFFFL)
                         Box(
                             modifier = Modifier
-                                .size(24.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(Color(hex))
-                                .border(if (active) 2.dp else 1.dp, if (active) BrandPink else StudioOutline, CircleShape)
                                 .clickable { onSelectEffectColor(hex) },
-                        )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(hex))
+                                    .border(if (active) 2.dp else 1.dp, if (active) BrandPink else StudioOutline, CircleShape),
+                            )
+                        }
                     }
                 }
                 TextSliderRow("Opacity", "${(opacity * 100).roundToInt()}%", opacity, 0.1f..1f, onOpacityChange)
             }
 
             TextSubTab.MOTION -> {
+                TextSliderRow("Size", "${(sizeNorm * 1000).roundToInt()}pt", sizeNorm, 0.03f..0.24f, onSizeChange)
                 TextSliderRow("Spacing", String.format("%.2f", letterSpacing), letterSpacing, -0.04f..0.28f, onSpacingChange)
                 TextSliderRow("Rotate", "${rotationDeg.roundToInt()}°", rotationDeg, -45f..45f, onRotationChange)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = onOpenAnimation,
-                        border = BorderStroke(1.dp, Color(0xFF00D4FF)),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Rounded.Animation, contentDescription = null, tint = Color(0xFF00D4FF), modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Text Animation", color = TextPrimary, fontSize = 11.sp, maxLines = 1)
-                    }
-                    Button(
-                        onClick = onOpenAiTextFx,
-                        colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("AI Text FX", color = Color.White, fontSize = 11.sp, maxLines = 1)
-                    }
-                }
+                TextSliderRow("Opacity", "${(opacity * 100).roundToInt()}%", opacity, 0.1f..1f, onOpacityChange)
             }
-        }
-    }
-}
-
-@Composable
-private fun TextActionPill(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    accent: Color,
-    onClick: () -> Unit,
-    testTag: String,
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = accent.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
-        modifier = Modifier
-            .heightIn(min = 38.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable { onClick() }
-            .testTag(testTag),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(15.dp))
-            Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary, maxLines = 1)
         }
     }
 }
@@ -430,6 +407,11 @@ private fun TextSliderRow(
 @Composable
 fun TextAnimationDialog(
     selectedTextPreview: String?,
+    font: TextFontFamily = TextFontFamily.SANS,
+    style: TextStylePreset = TextStylePreset.BOLD,
+    effect: TextEffectKind = TextEffectKind.NONE,
+    colorArgb: Long = 0xFFFFFFFFL,
+    effectColorArgb: Long = 0xFF00D4FFL,
     onDismiss: () -> Unit,
     onApply: (animation: TextAnimationKind, durationFrames: Int, customText: String) -> Unit,
 ) {
@@ -437,21 +419,45 @@ fun TextAnimationDialog(
     var durationFrames by remember { mutableIntStateOf(8) }
     var textInput by remember { mutableStateOf(selectedTextPreview ?: "POW!") }
 
+    val transition = rememberInfiniteTransition(label = "text_anim_preview_clock")
+    val previewProgress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1650, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "text_anim_preview_progress",
+    )
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = StudioSurface,
         title = { Text("Text Animation", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                AnimationStagePreview(
+                    text = textInput,
+                    animation = selectedAnim,
+                    durationFrames = durationFrames,
+                    progress = previewProgress,
+                    font = font,
+                    style = style,
+                    effect = effect,
+                    colorArgb = colorArgb,
+                    effectColorArgb = effectColorArgb,
+                )
                 OutlinedTextField(
                     value = textInput,
                     onValueChange = { textInput = it },
                     label = { Text("Animated Text") },
                     singleLine = false,
-                    maxLines = 3,
+                    maxLines = 2,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = BrandPink,
@@ -461,29 +467,6 @@ fun TextAnimationDialog(
                     ),
                     modifier = Modifier.fillMaxWidth().testTag("text_anim_input"),
                 )
-                Text("Preset", fontSize = 11.sp, color = TextSecondary)
-                TextAnimationKind.entries.filter { it != TextAnimationKind.NONE }.chunked(2).forEach { pair ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        pair.forEach { anim ->
-                            val selected = selectedAnim == anim
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) BrandPink.copy(alpha = 0.22f) else StudioSurfaceHigh,
-                                border = BorderStroke(1.dp, if (selected) BrandPink else StudioOutlineSubtle),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { selectedAnim = anim }
-                                    .testTag("text_anim_${anim.name.lowercase()}"),
-                            ) {
-                                Column(modifier = Modifier.padding(8.dp)) {
-                                    Text(anim.label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (selected) BrandPink else TextPrimary)
-                                    Text(anim.summary, fontSize = 10.sp, color = TextSecondary, maxLines = 1)
-                                }
-                            }
-                        }
-                    }
-                }
                 TextSliderRow(
                     label = "Frames",
                     valueText = "${durationFrames}f",
@@ -491,6 +474,29 @@ fun TextAnimationDialog(
                     range = 3f..24f,
                     onValueChange = { durationFrames = it.roundToInt().coerceIn(3, 24) },
                 )
+                Text("Live Animation Presets", fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.SemiBold)
+                TextAnimationKind.entries.filter { it != TextAnimationKind.NONE }.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        pair.forEach { anim ->
+                            AnimationPreviewCard(
+                                animation = anim,
+                                selected = selectedAnim == anim,
+                                progress = previewProgress,
+                                sampleText = textInput,
+                                font = font,
+                                style = style,
+                                effect = effect,
+                                colorArgb = colorArgb,
+                                effectColorArgb = effectColorArgb,
+                                onClick = { selectedAnim = anim },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
             }
         },
         confirmButton = {

@@ -74,6 +74,46 @@ class AnimationRepository(private val context: Context) {
         prefs.edit().putString("custom_palette", colors.distinct().take(24).joinToString(",")).apply()
     }
 
+    fun getFavoriteBrushes(): List<com.example.data.model.BrushStyle> {
+        val raw = prefs.getString("favorite_brushes", null)
+            ?: return com.example.engine.BrushEngine.defaultFavoriteBrushes
+        if (raw.isBlank()) return emptyList()
+        return raw.split(",")
+            .mapNotNull { name -> runCatching { com.example.data.model.BrushStyle.valueOf(name) }.getOrNull() }
+            .distinct()
+    }
+
+    fun saveFavoriteBrushes(brushes: List<com.example.data.model.BrushStyle>) {
+        prefs.edit().putString("favorite_brushes", brushes.distinct().joinToString(",") { it.name }).apply()
+    }
+
+    fun getRecentBrushes(): List<com.example.data.model.BrushStyle> {
+        val raw = prefs.getString("recent_brushes", null)
+            ?: return com.example.engine.BrushEngine.defaultRecentBrushes
+        if (raw.isBlank()) return com.example.engine.BrushEngine.defaultRecentBrushes
+        val parsed = raw.split(",")
+            .mapNotNull { name -> runCatching { com.example.data.model.BrushStyle.valueOf(name) }.getOrNull() }
+            .distinct()
+            .take(16)
+        return parsed.ifEmpty { com.example.engine.BrushEngine.defaultRecentBrushes }
+    }
+
+    fun saveRecentBrushes(brushes: List<com.example.data.model.BrushStyle>) {
+        prefs.edit().putString("recent_brushes", brushes.distinct().take(16).joinToString(",") { it.name }).apply()
+    }
+
+    fun getCustomBrushPresets(): List<com.example.data.model.CustomBrushPreset> {
+        val raw = prefs.getString("custom_brush_presets", null) ?: return emptyList()
+        return AnimationJsonSerializer.brushPresetsFromJson(raw)
+    }
+
+    fun saveCustomBrushPresets(presets: List<com.example.data.model.CustomBrushPreset>) {
+        prefs.edit().putString(
+            "custom_brush_presets",
+            AnimationJsonSerializer.brushPresetsToJson(presets.take(48)),
+        ).apply()
+    }
+
     fun isStylusOnlyMode(): Boolean = prefs.getBoolean("stylus_only_mode", false)
 
     fun setStylusOnlyMode(enabled: Boolean) {
@@ -261,7 +301,13 @@ class AnimationRepository(private val context: Context) {
 
     suspend fun copyPickedImageToMedia(uri: Uri, prefix: String): String? = withContext(Dispatchers.IO) {
         runCatching {
-            val dest = File(mediaDir, "${prefix}_${UUID.randomUUID()}.jpg")
+            val mime = context.contentResolver.getType(uri)?.lowercase().orEmpty()
+            val ext = when {
+                "png" in mime -> "png"
+                "webp" in mime -> "webp"
+                else -> "jpg"
+            }
+            val dest = File(mediaDir, "${prefix}_${UUID.randomUUID()}.$ext")
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(dest).use { output -> input.copyTo(output) }
             }

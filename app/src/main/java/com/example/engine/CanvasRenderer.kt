@@ -41,6 +41,7 @@ import com.example.data.model.ScreenOverlayMode
 import com.example.data.model.ShapeKind
 import com.example.data.model.StrokeElement
 import com.example.data.model.SymmetryMode
+import com.example.data.model.TextStylePreset
 import java.io.File
 import java.util.UUID
 import kotlin.math.atan2
@@ -100,13 +101,90 @@ object CanvasRenderer {
         return out
     }
 
+    data class TextBoundsMetrics(
+        val halfWidthNorm: Float,
+        val topOffsetNorm: Float,
+        val bottomOffsetNorm: Float,
+    )
+
+    fun computeTextMetricsNorm(el: StrokeElement): TextBoundsMetrics? {
+        val raw = el.textContent ?: return null
+        val display = if (el.textStyle == TextStylePreset.UPPER_CAPS) raw.uppercase() else raw
+        val lines = display.split('\n')
+        val maxChars = (lines.maxOfOrNull { it.length } ?: 1).coerceAtLeast(1)
+        val capsSpacing = if (el.textStyle == TextStylePreset.UPPER_CAPS) 0.08f else 0f
+        val spacingExtra = (el.textLetterSpacing.coerceAtLeast(0f) + capsSpacing) * maxChars * 0.52f
+        val hasBox = el.textStyle == TextStylePreset.BOXED ||
+            el.textStyle == TextStylePreset.PILL_TAG ||
+            el.textStyle == TextStylePreset.SHADOW_BOX ||
+            el.textStyle == TextStylePreset.HIGHLIGHT
+        val stylePadX = if (hasBox) el.textSizeNorm * 0.50f else 0f
+        val stylePadY = if (hasBox) el.textSizeNorm * 0.28f else 0f
+        val halfW = (maxChars * el.textSizeNorm * 0.34f + spacingExtra * el.textSizeNorm + stylePadX)
+            .coerceIn(0.08f, 0.48f)
+        val lineHeight = el.textSizeNorm * 1.18f
+        val totalSpan = (lines.size - 1) * lineHeight
+        val topOff = totalSpan * 0.5f + el.textSizeNorm * 0.85f + stylePadY
+        val bottomOff = totalSpan * 0.5f + el.textSizeNorm * 0.30f + stylePadY
+        return TextBoundsMetrics(halfW, topOff, bottomOff)
+    }
+
+    const val ROTATE_HANDLE_OFFSET_NORM = 0.06f
+
+    fun computeSelectionBounds(frame: FrameData, selectedIds: Set<String>): RectF? {
+        if (selectedIds.isEmpty()) return null
+        var union: RectF? = null
+        for (el in frame.elements) {
+            if (el.id in selectedIds) {
+                val b = computeElementBounds(el) ?: continue
+                union = if (union == null) RectF(b) else union.also { it.union(b) }
+            }
+        }
+        return union
+    }
+
+    fun rotationHandleNorm(bounds: RectF): Pair<Float, Float> {
+        val cx = bounds.centerX().coerceIn(0.04f, 0.96f)
+        val cy = (bounds.top - ROTATE_HANDLE_OFFSET_NORM).coerceAtLeast(0.035f)
+        return cx to cy
+    }
+
     fun computeElementBounds(el: StrokeElement): RectF? {
         if (el.fillColorArgb != null || el.fillBitmapPath != null || el.points.isEmpty()) return null
         if (el.textContent != null) {
             val p = el.points.first()
-            val halfW = (el.textContent.length * el.textSizeNorm * 0.34f).coerceIn(0.08f, 0.45f)
-            val halfH = el.textSizeNorm * 0.65f
-            return RectF(p.x - halfW, p.y - halfH, p.x + halfW, p.y + halfH * 0.4f)
+            val m = computeTextMetricsNorm(el) ?: return null
+            val rawLeft = p.x - m.halfWidthNorm
+            val rawRight = p.x + m.halfWidthNorm
+            val rawTop = p.y - m.topOffsetNorm
+            val rawBottom = p.y + m.bottomOffsetNorm
+            if (el.textRotationDeg == 0f) {
+                return RectF(rawLeft, rawTop, rawRight, rawBottom)
+            }
+            val rad = Math.toRadians(el.textRotationDeg.toDouble())
+            val cosR = cos(rad).toFloat()
+            val sinR = sin(rad).toFloat()
+            val corners = arrayOf(
+                rawLeft to rawTop,
+                rawRight to rawTop,
+                rawRight to rawBottom,
+                rawLeft to rawBottom,
+            )
+            var minX = Float.MAX_VALUE
+            var maxX = -Float.MAX_VALUE
+            var minY = Float.MAX_VALUE
+            var maxY = -Float.MAX_VALUE
+            for ((cx, cy) in corners) {
+                val dx = cx - p.x
+                val dy = cy - p.y
+                val rx = p.x + dx * cosR - dy * sinR
+                val ry = p.y + dx * sinR + dy * cosR
+                if (rx < minX) minX = rx
+                if (rx > maxX) maxX = rx
+                if (ry < minY) minY = ry
+                if (ry > maxY) maxY = ry
+            }
+            return RectF(minX, minY, maxX, maxY)
         }
         var minX = Float.MAX_VALUE
         var maxX = -Float.MAX_VALUE
@@ -122,20 +200,54 @@ object CanvasRenderer {
         return RectF(minX - pad, minY - pad, maxX + pad, maxY + pad)
     }
 
-    fun findElementAt(frame: FrameData, normX: Float, normY: Float): StrokeElement? {
+    private fun frameLocalPoint(frame: FrameData, normX: Float, normY: Float): Pair<Float, Float> {
         val t = frame.transform
         val dx = normX - (0.5f + t.offsetX)
         val dy = normY - (0.5f + t.offsetY)
         val rad = -Math.toRadians(t.rotationDeg.toDouble())
         val rx = (dx * cos(rad) - dy * sin(rad)).toFloat() / t.scale.coerceAtLeast(0.1f) + 0.5f
         val ry = (dx * sin(rad) + dy * cos(rad)).toFloat() / t.scale.coerceAtLeast(0.1f) + 0.5f
+        return rx to ry
+    }
+
+    private fun hitTestTextElement(el: StrokeElement, rx: Float, ry: Float, extra: Float = 0.035f): Boolean {
+        if (el.textContent == null || el.points.isEmpty()) return false
+        val m = computeTextMetricsNorm(el) ?: return false
+        val p = el.points.first()
+        val dx = rx - p.x
+        val dy = ry - p.y
+        val rad = -Math.toRadians(el.textRotationDeg.toDouble())
+        val lx = (dx * cos(rad) - dy * sin(rad)).toFloat()
+        val ly = (dx * sin(rad) + dy * cos(rad)).toFloat()
+        return lx >= -m.halfWidthNorm - extra &&
+            lx <= m.halfWidthNorm + extra &&
+            ly >= -m.topOffsetNorm - extra &&
+            ly <= m.bottomOffsetNorm + extra
+    }
+
+    fun findTextElementAt(frame: FrameData, normX: Float, normY: Float, extra: Float = 0.04f): StrokeElement? {
+        val (rx, ry) = frameLocalPoint(frame, normX, normY)
+        for (el in frame.elements.asReversed()) {
+            if (el.textContent != null && hitTestTextElement(el, rx, ry, extra)) {
+                return el
+            }
+        }
+        return null
+    }
+
+    fun findElementAt(frame: FrameData, normX: Float, normY: Float): StrokeElement? {
+        val (rx, ry) = frameLocalPoint(frame, normX, normY)
 
         for (el in frame.elements.asReversed()) {
             if (el.isEraser || el.fillColorArgb != null || el.fillBitmapPath != null) continue
+            if (el.textContent != null) {
+                if (hitTestTextElement(el, rx, ry, extra = 0.035f)) return el
+                continue
+            }
             val b = computeElementBounds(el) ?: continue
             val extra = 0.03f
             if (rx >= b.left - extra && rx <= b.right + extra && ry >= b.top - extra && ry <= b.bottom + extra) {
-                if (el.shapeKind != null || el.textContent != null) return el
+                if (el.shapeKind != null) return el
                 if (el.points.any { hypot(it.x - rx, it.y - ry) <= (el.strokeWidthNorm + 0.055f) }) return el
             }
         }
@@ -1047,9 +1159,21 @@ object CanvasRenderer {
 
             val baseScale = min(width, height)
             var unionBounds: RectF? = null
+            var singleSelectedText: StrokeElement? = null
+            var selectedCount = 0
+            var anySelectedLocked = false
+            var anySelectedGrouped = false
             for (el in frame.elements) {
                 drawElement(canvas, el, width, height, baseScale, tintColorArgb != null)
                 if (el.id in selectedElementIds) {
+                    selectedCount++
+                    if (el.isLocked) anySelectedLocked = true
+                    if (el.groupId != null) anySelectedGrouped = true
+                    if (selectedCount == 1 && el.textContent != null) {
+                        singleSelectedText = el
+                    } else {
+                        singleSelectedText = null
+                    }
                     val b = computeElementBounds(el)
                     if (b != null) {
                         unionBounds = if (unionBounds == null) RectF(b) else unionBounds.also { it.union(b) }
@@ -1061,27 +1185,89 @@ object CanvasRenderer {
             }
 
             if (unionBounds != null && tintColorArgb == null) {
-                val rect = RectF(
-                    unionBounds.left * width,
-                    unionBounds.top * height,
-                    unionBounds.right * width,
-                    unionBounds.bottom * height,
-                )
-                val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#FF1F71")
-                    style = Paint.Style.STROKE
-                    strokeWidth = 3f
-                    pathEffect = DashPathEffect(floatArrayOf(10f, 7f), 0f)
+                val selColor = when {
+                    anySelectedLocked -> Color.parseColor("#FFB300")
+                    anySelectedGrouped -> Color.parseColor("#29B6F6")
+                    else -> Color.parseColor("#FF1F71")
                 }
-                canvas.drawRoundRect(rect, 8f, 8f, selPaint)
+                val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = selColor
+                    style = Paint.Style.STROKE
+                    strokeWidth = if (anySelectedLocked) 3.5f else 3f
+                    pathEffect = if (anySelectedLocked) null else DashPathEffect(floatArrayOf(10f, 7f), 0f)
+                }
                 val cornerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#FF1F71")
+                    color = selColor
                     style = Paint.Style.FILL
                 }
-                canvas.drawCircle(rect.left, rect.top, 6f, cornerPaint)
-                canvas.drawCircle(rect.right, rect.top, 6f, cornerPaint)
-                canvas.drawCircle(rect.left, rect.bottom, 6f, cornerPaint)
-                canvas.drawCircle(rect.right, rect.bottom, 6f, cornerPaint)
+                val txtMetrics = singleSelectedText?.let { computeTextMetricsNorm(it) }
+                if (singleSelectedText != null && txtMetrics != null && singleSelectedText.points.isNotEmpty()) {
+                    val p = singleSelectedText.points.first()
+                    val cx = p.x * width
+                    val cy = p.y * height
+                    val padPx = 8f
+                    val rect = RectF(
+                        cx - txtMetrics.halfWidthNorm * width - padPx,
+                        cy - txtMetrics.topOffsetNorm * height - padPx,
+                        cx + txtMetrics.halfWidthNorm * width + padPx,
+                        cy + txtMetrics.bottomOffsetNorm * height + padPx,
+                    )
+                    canvas.save()
+                    if (singleSelectedText.textRotationDeg != 0f) {
+                        canvas.rotate(singleSelectedText.textRotationDeg, cx, cy)
+                    }
+                    canvas.drawRoundRect(rect, 10f, 10f, selPaint)
+                    canvas.drawCircle(rect.left, rect.top, 6f, cornerPaint)
+                    canvas.drawCircle(rect.right, rect.top, 6f, cornerPaint)
+                    canvas.drawCircle(rect.left, rect.bottom, 6f, cornerPaint)
+                    canvas.drawCircle(rect.right, rect.bottom, 6f, cornerPaint)
+                    canvas.restore()
+                } else {
+                    val rect = RectF(
+                        unionBounds.left * width,
+                        unionBounds.top * height,
+                        unionBounds.right * width,
+                        unionBounds.bottom * height,
+                    )
+                    canvas.drawRoundRect(rect, 8f, 8f, selPaint)
+                    if (!anySelectedLocked) {
+                        val knobFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.WHITE
+                            style = Paint.Style.FILL
+                        }
+                        val knobStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = selColor
+                            style = Paint.Style.STROKE
+                            strokeWidth = 3f
+                        }
+                        val corners = arrayOf(
+                            rect.left to rect.top,
+                            rect.right to rect.top,
+                            rect.left to rect.bottom,
+                            rect.right to rect.bottom,
+                        )
+                        for ((cx, cy) in corners) {
+                            canvas.drawCircle(cx, cy, 8.5f, knobFill)
+                            canvas.drawCircle(cx, cy, 8.5f, knobStroke)
+                        }
+                        val (rxNorm, ryNorm) = rotationHandleNorm(unionBounds)
+                        val rx = rxNorm * width
+                        val ry = ryNorm * height
+                        val stemPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = selColor
+                            style = Paint.Style.STROKE
+                            strokeWidth = 2.6f
+                        }
+                        canvas.drawLine(rect.centerX(), rect.top, rx, ry, stemPaint)
+                        canvas.drawCircle(rx, ry, 9.5f, cornerPaint)
+                        canvas.drawCircle(rx, ry, 4.5f, knobFill)
+                    } else {
+                        canvas.drawCircle(rect.left, rect.top, 6f, cornerPaint)
+                        canvas.drawCircle(rect.right, rect.top, 6f, cornerPaint)
+                        canvas.drawCircle(rect.left, rect.bottom, 6f, cornerPaint)
+                        canvas.drawCircle(rect.right, rect.bottom, 6f, cornerPaint)
+                    }
+                }
             }
         } finally {
             canvas.restoreToCount(saveCount)
@@ -1171,40 +1357,10 @@ object CanvasRenderer {
                 strokeWidth = strokePx * 1.4f
                 color = Color.TRANSPARENT
             } else {
-                color = el.colorArgb.toInt()
-                val styleAlpha = when (el.brushStyle) {
-                    BrushStyle.PEN, BrushStyle.INK, BrushStyle.GLOW -> 1f
-                    BrushStyle.MARKER -> 0.55f
-                    BrushStyle.PENCIL -> 0.72f
-                    BrushStyle.AIRBRUSH -> 0.42f
-                    BrushStyle.CRAYON -> 0.85f
-                    BrushStyle.SMUDGE -> 0.28f
-                }
-                alpha = (el.opacity.coerceIn(0f, 1f) * styleAlpha * 255f).toInt()
                 style = if (el.shapeFilled && el.shapeKind != null && el.shapeKind != ShapeKind.LINE && el.shapeKind != ShapeKind.ARROW) {
                     Paint.Style.FILL
                 } else Paint.Style.STROKE
-                strokeWidth = when (el.brushStyle) {
-                    BrushStyle.MARKER -> strokePx * 1.9f
-                    BrushStyle.PENCIL -> strokePx * 0.85f
-                    BrushStyle.AIRBRUSH -> strokePx * 2.2f
-                    BrushStyle.CRAYON -> strokePx * 1.25f
-                    BrushStyle.SMUDGE -> strokePx * 2.9f
-                    else -> strokePx
-                }
-                if (el.brushStyle == BrushStyle.MARKER) strokeCap = Paint.Cap.SQUARE
-                if (el.brushStyle == BrushStyle.AIRBRUSH && !isOnionTint) {
-                    maskFilter = BlurMaskFilter((strokePx * 1.0f).coerceAtLeast(2f), BlurMaskFilter.Blur.NORMAL)
-                }
-                if (el.brushStyle == BrushStyle.SMUDGE && !isOnionTint) {
-                    maskFilter = BlurMaskFilter((strokePx * 1.55f).coerceAtLeast(4f), BlurMaskFilter.Blur.NORMAL)
-                }
-                if (el.brushStyle == BrushStyle.CRAYON && !isOnionTint) {
-                    pathEffect = DashPathEffect(floatArrayOf(strokePx * 0.7f, strokePx * 0.45f, strokePx * 0.25f, strokePx * 0.35f), 0f)
-                }
-                if (el.brushStyle == BrushStyle.GLOW && !isOnionTint) {
-                    maskFilter = BlurMaskFilter((strokePx * 0.85f).coerceAtLeast(2f), BlurMaskFilter.Blur.NORMAL)
-                }
+                BrushEngine.configureStrokePaint(this, el, strokePx, isOnionTint)
                 // Gradient fill shader for filled shapes
                 val endCol = el.gradientEndColorArgb
                 if (el.shapeFilled && el.shapeKind != null && el.points.size >= 2 && endCol != null && el.gradientStyle != GradientStyle.NONE && !isOnionTint) {
@@ -1237,94 +1393,28 @@ object CanvasRenderer {
             return
         }
 
-        // Progressive smudge fade trail for smooth shading/blending feel
-        if (el.brushStyle == BrushStyle.SMUDGE && !el.isEraser && !isOnionTint && el.points.size >= 2) {
-            val n = el.points.size
-            val baseAlpha = (el.opacity.coerceIn(0f, 1f) * 85f)
-            val smudgePaint = Paint(paint)
-            for (i in 0 until n - 1) {
-                val p0 = el.points[i]
-                val p1 = el.points[i + 1]
-                val t = 1f - (i.toFloat() / n.toFloat()) * 0.72f
-                smudgePaint.alpha = (baseAlpha * t).toInt().coerceIn(8, 220)
-                smudgePaint.strokeWidth = (strokePx * (2.8f - (i.toFloat() / n) * 1.1f)).coerceAtLeast(4f)
-                canvas.drawLine(p0.x * width, p0.y * height, p1.x * width, p1.y * height, smudgePaint)
+        if (el.isEraser) {
+            if (el.points.isEmpty()) return
+            if (el.points.size == 1) {
+                val pt = el.points.first()
+                val dotPaint = Paint(paint).apply { style = Paint.Style.FILL }
+                canvas.drawCircle(pt.x * width, pt.y * height, strokePx * pt.pressure * 0.7f, dotPaint)
+                return
             }
+            val path = BrushStampRenderer.buildSmoothPath(el.points, width, height)
+            canvas.drawPath(path, paint)
             return
         }
 
-        if (el.points.isEmpty()) return
-        if (el.points.size == 1) {
-            val pt = el.points.first()
-            val dotPaint = Paint(paint).apply { style = Paint.Style.FILL }
-            canvas.drawCircle(pt.x * width, pt.y * height, strokePx * pt.pressure * 0.5f, dotPaint)
-            return
-        }
-
-        if ((el.brushStyle == BrushStyle.INK || el.tapered) && !el.isEraser && el.points.size >= 2) {
-            val segPaint = Paint(paint).apply {
-                style = Paint.Style.STROKE
-                strokeCap = Paint.Cap.ROUND
-            }
-            val n = el.points.size
-            for (i in 0 until n - 1) {
-                val p0 = el.points[i]
-                val p1 = el.points[i + 1]
-                val headTaper = ((i + 1) / 3f).coerceAtMost(1f)
-                val tailTaper = ((n - 1 - i) / 3f).coerceAtMost(1f)
-                val endTaper = min(headTaper, tailTaper).coerceAtLeast(0.28f)
-                val avgPressure = ((p0.pressure + p1.pressure) * 0.5f).coerceIn(0.25f, 1.45f)
-                segPaint.strokeWidth = (strokePx * avgPressure * endTaper).coerceAtLeast(1.2f)
-                canvas.drawLine(p0.x * width, p0.y * height, p1.x * width, p1.y * height, segPaint)
-            }
-            return
-        }
-
-        val path = Path()
-        val first = el.points.first()
-        path.moveTo(first.x * width, first.y * height)
-        for (i in 1 until el.points.size - 1) {
-            val curr = el.points[i]
-            val next = el.points[i + 1]
-            val midX = (curr.x + next.x) * 0.5f * width
-            val midY = (curr.y + next.y) * 0.5f * height
-            path.quadTo(curr.x * width, curr.y * height, midX, midY)
-        }
-        val last = el.points.last()
-        path.lineTo(last.x * width, last.y * height)
-        canvas.drawPath(path, paint)
-
-        // Bright white neon core for GLOW brush
-        if (el.brushStyle == BrushStyle.GLOW && !el.isEraser && !isOnionTint) {
-            val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                alpha = (el.opacity.coerceIn(0f, 1f) * 235f).toInt()
-                style = Paint.Style.STROKE
-                strokeCap = Paint.Cap.ROUND
-                strokeJoin = Paint.Join.ROUND
-                strokeWidth = (strokePx * 0.42f).coerceAtLeast(1.2f)
-                if (el.alphaClipped) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        blendMode = BlendMode.SRC_ATOP
-                    } else {
-                        xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
-                    }
-                }
-            }
-            canvas.drawPath(path, corePaint)
-        }
-        // Subtle grain tooth secondary pass for CRAYON texture
-        if (el.brushStyle == BrushStyle.CRAYON && !el.isEraser && !isOnionTint) {
-            val toothPaint = Paint(paint).apply {
-                strokeWidth = (strokePx * 0.65f).coerceAtLeast(1.2f)
-                alpha = (paint.alpha * 0.55f).toInt()
-                pathEffect = DashPathEffect(floatArrayOf(strokePx * 0.3f, strokePx * 0.55f), strokePx * 0.4f)
-            }
-            canvas.save()
-            canvas.translate(strokePx * 0.25f, strokePx * 0.2f)
-            canvas.drawPath(path, toothPaint)
-            canvas.restore()
-        }
+        BrushEngine.drawBrushStroke(
+            canvas = canvas,
+            el = el,
+            basePaint = paint,
+            width = width,
+            height = height,
+            strokePx = strokePx,
+            isOnionTint = isOnionTint,
+        )
     }
 
     private fun drawShape(

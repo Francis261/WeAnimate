@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -71,6 +72,7 @@ import com.example.data.model.VirtualControllerStore
 import com.example.engine.DrawingControllerManager
 import com.example.engine.SceneSequenceEngine
 import com.example.ui.components.vdc.VirtualCanvasCursorLayer
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.pow
 
@@ -106,6 +108,7 @@ fun InteractiveAnimationCanvas(
     brushOpacity: Float,
     brushStyle: BrushStyle,
     brushStabilizer: Float = 0.25f,
+    brushTuning: com.example.data.model.BrushTuning? = null,
     shapeKind: ShapeKind,
     shapeFilled: Boolean,
     gradientStyle: GradientStyle = GradientStyle.NONE,
@@ -138,7 +141,12 @@ fun InteractiveAnimationCanvas(
     onEyedropperTap: (normX: Float, normY: Float) -> Unit,
     onSelectTap: (normX: Float, normY: Float) -> Unit,
     onSelectDrag: (dxNorm: Float, dyNorm: Float) -> Unit,
+    onTextTap: (normX: Float, normY: Float) -> Boolean = { _, _ -> false },
+    onTextDoubleTap: (normX: Float, normY: Float) -> Boolean = { _, _ -> false },
+    onDragStart: () -> Unit = {},
+    onClearSelection: () -> Unit = {},
     onEditStrokeNode: (elementId: String, pointIndex: Int, newX: Float, newY: Float) -> Unit = { _, _, _, _ -> },
+    onTransformSelectionDelta: (scaleFactor: Float, rotateDeg: Float, pivotX: Float, pivotY: Float) -> Unit = { _, _, _, _ -> },
     onRigPoseDrag: (dxNorm: Float, dyNorm: Float) -> Unit = { _, _ -> },
     onLassoCommit: (List<NormalizedPoint>) -> Unit = {},
     onSmudgeStart: (normX: Float, normY: Float) -> Unit = { _, _ -> },
@@ -151,6 +159,9 @@ fun InteractiveAnimationCanvas(
 ) {
     var activeStroke by remember { mutableStateOf<StrokeElement?>(null) }
     var lassoPolygon by remember { mutableStateOf<List<NormalizedPoint>>(emptyList()) }
+    var lastTapTimeMs by remember { mutableLongStateOf(0L) }
+    var lastTapPos by remember { mutableStateOf(Offset.Zero) }
+    var lastTapWasDrawDot by remember { mutableStateOf(false) }
 
     val currentTool by rememberUpdatedState(activeTool)
     val currentColor by rememberUpdatedState(brushColorArgb)
@@ -158,6 +169,7 @@ fun InteractiveAnimationCanvas(
     val currentOpacity by rememberUpdatedState(brushOpacity)
     val currentStyle by rememberUpdatedState(brushStyle)
     val currentStabilizer by rememberUpdatedState(brushStabilizer)
+    val currentTuning by rememberUpdatedState(brushTuning)
     val currentShape by rememberUpdatedState(shapeKind)
     val currentFilled by rememberUpdatedState(shapeFilled)
     val currentGradientStyle by rememberUpdatedState(gradientStyle)
@@ -175,7 +187,14 @@ fun InteractiveAnimationCanvas(
     val currentPressureCurve by rememberUpdatedState(pressureCurve)
     val currentShowRigOverlay by rememberUpdatedState(showRigOverlay)
     val currentOnEditNode by rememberUpdatedState(onEditStrokeNode)
+    val currentOnTransformDelta by rememberUpdatedState(onTransformSelectionDelta)
     val currentOnRigDrag by rememberUpdatedState(onRigPoseDrag)
+    val currentOnTextTap by rememberUpdatedState(onTextTap)
+    val currentOnTextDoubleTap by rememberUpdatedState(onTextDoubleTap)
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnClearSelection by rememberUpdatedState(onClearSelection)
+    val currentOnSelectTap by rememberUpdatedState(onSelectTap)
+    val currentOnSelectDrag by rememberUpdatedState(onSelectDrag)
 
     val outerPad = if (isFullscreen) 0.dp else 2.dp
     val cornerRadius = if (isFullscreen) 0.dp else 6.dp
@@ -279,8 +298,13 @@ fun InteractiveAnimationCanvas(
                             var lastTimeMs = System.currentTimeMillis()
                             var dragged = false
                             var draggingLassoSelection = false
+                            var draggingTextElement = false
+                            var dragCheckpointRecorded = false
                             var draggingNodeElementId: String? = null
                             var draggingNodePointIdx = -1
+                            var draggingTransformMode = 0 // 0 = none, 1 = resize corner, 2 = rotate knob
+                            var transformPivotX = 0.5f
+                            var transformPivotY = 0.5f
                             var draggingRigPivot = false
 
                             if (!isPalmPanOnly && currentShowRigOverlay) {
@@ -292,27 +316,67 @@ fun InteractiveAnimationCanvas(
                                 }
                             }
 
-                            if (!draggingRigPivot && !isPalmPanOnly && tool == DrawingTool.SELECT) {
-                                if (currentSelectMode == SelectMode.STROKE) {
-                                    val frame = currentProject.layers.getOrNull(currentLayerIdx)?.frames?.getOrNull(currentFrameIdx)
-                                    val selEl = if (frame != null && currentSelectedId != null) {
+                            if (!draggingRigPivot && !isPalmPanOnly && tool == DrawingTool.TEXT) {
+                                if (currentOnTextTap(startNorm.x, startNorm.y)) {
+                                    draggingTextElement = true
+                                }
+                            } else if (!draggingRigPivot && !isPalmPanOnly && tool == DrawingTool.SELECT) {
+                                val frame = currentProject.layers.getOrNull(currentLayerIdx)?.frames?.getOrNull(currentFrameIdx)
+                                val activeSelIds = buildSet {
+                                    currentSelectedId?.let { add(it) }
+                                    addAll(currentSelectedIds)
+                                }
+                                val selUnlocked = frame != null && activeSelIds.isNotEmpty() &&
+                                    frame.elements.none { it.id in activeSelIds && it.isLocked }
+                                // Check interactive transform handles first (top rotate knob & 4 corner resize rings)
+                                if (selUnlocked && frame != null && currentSelectMode != SelectMode.LAYER) {
+                                    val isSingleText = activeSelIds.size == 1 &&
+                                        frame.elements.firstOrNull { it.id in activeSelIds }?.textContent != null
+                                    if (!isSingleText) {
+                                        val b = CanvasRenderer.computeSelectionBounds(frame, activeSelIds)
+                                        if (b != null) {
+                                            transformPivotX = b.centerX()
+                                            transformPivotY = b.centerY()
+                                            val (rx, ry) = CanvasRenderer.rotationHandleNorm(b)
+                                            if (hypot(startNorm.x - rx, startNorm.y - ry) < 0.055f) {
+                                                draggingTransformMode = 2
+                                            } else {
+                                                val corners = arrayOf(
+                                                    b.left to b.top,
+                                                    b.right to b.top,
+                                                    b.left to b.bottom,
+                                                    b.right to b.bottom,
+                                                )
+                                                if (corners.any { (cx, cy) -> hypot(startNorm.x - cx, startNorm.y - cy) < 0.052f }) {
+                                                    draggingTransformMode = 1
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (draggingTransformMode == 0 && currentSelectMode == SelectMode.STROKE) {
+                                    val selEl = if (frame != null && currentSelectedId != null && currentSelectedIds.isEmpty()) {
                                         frame.elements.firstOrNull { it.id == currentSelectedId }
                                     } else null
-                                    if (selEl != null && selEl.points.isNotEmpty() && selEl.textContent == null) {
+                                    // Only allow single-vertex node editing on an unlocked, ungrouped single stroke
+                                    if (selEl != null && !selEl.isLocked && selEl.groupId == null && selEl.points.isNotEmpty() && selEl.textContent == null) {
                                         val hitIdx = selEl.points.indices.minByOrNull { idx ->
                                             val pt = selEl.points[idx]
                                             hypot(startNorm.x - pt.x, startNorm.y - pt.y)
                                         }
-                                        if (hitIdx != null && hypot(startNorm.x - selEl.points[hitIdx].x, startNorm.y - selEl.points[hitIdx].y) < 0.055f) {
+                                        if (hitIdx != null && hypot(startNorm.x - selEl.points[hitIdx].x, startNorm.y - selEl.points[hitIdx].y) < 0.05f) {
                                             draggingNodeElementId = selEl.id
                                             draggingNodePointIdx = hitIdx
                                         }
                                     }
                                     if (draggingNodeElementId == null) {
-                                        onSelectTap(startNorm.x, startNorm.y)
+                                        val hitEl = if (frame != null) CanvasRenderer.findElementAt(frame, startNorm.x, startNorm.y) else null
+                                        val alreadyInMultiSel = hitEl != null && currentSelectedIds.size > 1 && hitEl.id in currentSelectedIds
+                                        if (!alreadyInMultiSel) {
+                                            currentOnSelectTap(startNorm.x, startNorm.y)
+                                        }
                                     }
-                                } else if (currentSelectMode == SelectMode.LASSO) {
-                                    val frame = currentProject.layers.getOrNull(currentLayerIdx)?.frames?.getOrNull(currentFrameIdx)
+                                } else if (draggingTransformMode == 0 && currentSelectMode == SelectMode.LASSO) {
                                     val hitSel = if (frame != null && currentSelectedIds.isNotEmpty()) {
                                         val hitEl = CanvasRenderer.findElementAt(frame, startNorm.x, startNorm.y)
                                         hitEl != null && hitEl.id in currentSelectedIds
@@ -327,7 +391,7 @@ fun InteractiveAnimationCanvas(
                             }
 
                             if (!draggingRigPivot && !isPalmPanOnly && (tool == DrawingTool.DRAW || tool == DrawingTool.ERASER)) {
-                                if (tool == DrawingTool.DRAW && currentStyle == BrushStyle.SMUDGE) {
+                                if (tool == DrawingTool.DRAW && (currentStyle == BrushStyle.SMUDGE || currentStyle == BrushStyle.BLUR_BRUSH)) {
                                     onSmudgeStart(rawStart.x.coerceIn(0f, 1f), rawStart.y.coerceIn(0f, 1f))
                                 }
                                 activeStroke = StrokeElement(
@@ -338,6 +402,7 @@ fun InteractiveAnimationCanvas(
                                     brushStyle = currentStyle,
                                     isEraser = tool == DrawingTool.ERASER,
                                     tapered = currentStyle == BrushStyle.INK,
+                                    brushTuning = currentTuning?.takeIf { !it.isDefault },
                                 )
                             } else if (!isPalmPanOnly && tool == DrawingTool.SHAPES) {
                                 activeStroke = StrokeElement(
@@ -456,8 +521,62 @@ fun InteractiveAnimationCanvas(
                                             }
                                             change.consume()
                                         }
+                                        DrawingTool.TEXT -> {
+                                            if (draggingTextElement) {
+                                                val dx = (pos.x - lastPos.x) / canvasW
+                                                val dy = (pos.y - lastPos.y) / canvasH
+                                                if (kotlin.math.abs(dx) > 0.001f || kotlin.math.abs(dy) > 0.001f) {
+                                                    if (!dragCheckpointRecorded) {
+                                                        currentOnDragStart()
+                                                        dragCheckpointRecorded = true
+                                                    }
+                                                    currentOnSelectDrag(dx, dy)
+                                                    lastPos = pos
+                                                    dragged = true
+                                                }
+                                            }
+                                            change.consume()
+                                        }
                                         DrawingTool.SELECT -> {
-                                            if (draggingNodeElementId != null && draggingNodePointIdx >= 0) {
+                                            if (draggingTransformMode == 1) {
+                                                val prevX = (lastPos.x / canvasW)
+                                                val prevY = (lastPos.y / canvasH)
+                                                val prevDist = hypot(prevX - transformPivotX, prevY - transformPivotY)
+                                                val curDist = hypot(rawX - transformPivotX, rawY - transformPivotY)
+                                                if (prevDist > 0.015f && curDist > 0.015f) {
+                                                    val factor = (curDist / prevDist).coerceIn(0.8f, 1.25f)
+                                                    if (kotlin.math.abs(factor - 1f) > 0.004f) {
+                                                        if (!dragCheckpointRecorded) {
+                                                            currentOnDragStart()
+                                                            dragCheckpointRecorded = true
+                                                        }
+                                                        currentOnTransformDelta(factor, 0f, transformPivotX, transformPivotY)
+                                                        lastPos = pos
+                                                        dragged = true
+                                                    }
+                                                }
+                                            } else if (draggingTransformMode == 2) {
+                                                val prevX = (lastPos.x / canvasW)
+                                                val prevY = (lastPos.y / canvasH)
+                                                val prevAng = Math.toDegrees(atan2((prevY - transformPivotY).toDouble(), (prevX - transformPivotX).toDouble())).toFloat()
+                                                val curAng = Math.toDegrees(atan2((rawY - transformPivotY).toDouble(), (rawX - transformPivotX).toDouble())).toFloat()
+                                                var deltaDeg = curAng - prevAng
+                                                if (deltaDeg > 180f) deltaDeg -= 360f
+                                                if (deltaDeg < -180f) deltaDeg += 360f
+                                                if (kotlin.math.abs(deltaDeg) > 0.35f) {
+                                                    if (!dragCheckpointRecorded) {
+                                                        currentOnDragStart()
+                                                        dragCheckpointRecorded = true
+                                                    }
+                                                    currentOnTransformDelta(1f, deltaDeg, transformPivotX, transformPivotY)
+                                                    lastPos = pos
+                                                    dragged = true
+                                                }
+                                            } else if (draggingNodeElementId != null && draggingNodePointIdx >= 0) {
+                                                if (!dragCheckpointRecorded) {
+                                                    currentOnDragStart()
+                                                    dragCheckpointRecorded = true
+                                                }
                                                 currentOnEditNode(
                                                     draggingNodeElementId!!,
                                                     draggingNodePointIdx,
@@ -477,7 +596,11 @@ fun InteractiveAnimationCanvas(
                                                 val dx = (pos.x - lastPos.x) / canvasW
                                                 val dy = (pos.y - lastPos.y) / canvasH
                                                 if (kotlin.math.abs(dx) > 0.001f || kotlin.math.abs(dy) > 0.001f) {
-                                                    onSelectDrag(dx, dy)
+                                                    if (!dragCheckpointRecorded) {
+                                                        currentOnDragStart()
+                                                        dragCheckpointRecorded = true
+                                                    }
+                                                    currentOnSelectDrag(dx, dy)
                                                     lastPos = pos
                                                     dragged = true
                                                 }
@@ -492,33 +615,69 @@ fun InteractiveAnimationCanvas(
                                 }
                             }
 
-                            val elapsed = System.currentTimeMillis() - gestureStartMs
+                            val nowMs = System.currentTimeMillis()
+                            val elapsed = nowMs - gestureStartMs
+                            val isQuickTap = !isMultiTouch && !isPalmPanOnly && !dragged && elapsed < 280L
+                            val isDoubleTap = isQuickTap &&
+                                (gestureStartMs - lastTapTimeMs) in 1L..340L &&
+                                hypot(firstDown.position.x - lastTapPos.x, firstDown.position.y - lastTapPos.y) < 56f
+
                             if (isMultiTouch) {
                                 // Pro quick-tap gestures: 2-finger tap = Undo, 3-finger tap = Redo
                                 if (elapsed < 340L && totalMultiMove < 26f) {
                                     if (maxPointerCount >= 3) onThreeFingerRedo()
                                     else if (maxPointerCount == 2) onTwoFingerUndo()
                                 }
+                                lastTapTimeMs = 0L
+                                lastTapWasDrawDot = false
                             } else if (!isPalmPanOnly) {
-                                when (tool) {
-                                    DrawingTool.DRAW, DrawingTool.ERASER -> {
-                                        activeStroke?.let { if (it.points.isNotEmpty()) onStrokeCommit(it) }
+                                val doubleTappedText = isDoubleTap && currentOnTextDoubleTap(startNorm.x, startNorm.y)
+                                if (doubleTappedText) {
+                                    if (lastTapWasDrawDot) {
+                                        onTwoFingerUndo()
                                     }
-                                    DrawingTool.SHAPES -> {
-                                        if (dragged) activeStroke?.let { onStrokeCommit(it) }
-                                    }
-                                    DrawingTool.SELECT -> {
-                                        if (currentSelectMode == SelectMode.LASSO && !draggingLassoSelection) {
-                                            if (lassoPts.size >= 3) onLassoCommit(lassoPts.toList())
+                                    lastTapTimeMs = 0L
+                                    lastTapWasDrawDot = false
+                                } else {
+                                    when (tool) {
+                                        DrawingTool.DRAW, DrawingTool.ERASER -> {
+                                            activeStroke?.let { if (it.points.isNotEmpty()) onStrokeCommit(it) }
+                                            lastTapWasDrawDot = isQuickTap && (activeStroke?.points?.size ?: 0) <= 1
+                                        }
+                                        DrawingTool.SHAPES -> {
+                                            if (dragged) activeStroke?.let { onStrokeCommit(it) }
+                                            lastTapWasDrawDot = false
+                                        }
+                                        DrawingTool.TEXT -> {
+                                            if (!draggingTextElement && !dragged) {
+                                                currentOnClearSelection()
+                                            }
+                                            lastTapWasDrawDot = false
+                                        }
+                                        DrawingTool.SELECT -> {
+                                            if (currentSelectMode == SelectMode.LASSO && !draggingLassoSelection) {
+                                                if (lassoPts.size >= 3) onLassoCommit(lassoPts.toList())
+                                            }
+                                            lastTapWasDrawDot = false
+                                        }
+                                        DrawingTool.FILL -> {
+                                            onFillTap(startNorm.x.coerceIn(0f, 1f), startNorm.y.coerceIn(0f, 1f))
+                                            lastTapWasDrawDot = false
+                                        }
+                                        DrawingTool.EYEDROPPER -> {
+                                            onEyedropperTap(startNorm.x.coerceIn(0f, 1f), startNorm.y.coerceIn(0f, 1f))
+                                            lastTapWasDrawDot = false
+                                        }
+                                        else -> {
+                                            lastTapWasDrawDot = false
                                         }
                                     }
-                                    DrawingTool.FILL -> {
-                                        onFillTap(startNorm.x.coerceIn(0f, 1f), startNorm.y.coerceIn(0f, 1f))
+                                    if (isQuickTap) {
+                                        lastTapTimeMs = nowMs
+                                        lastTapPos = firstDown.position
+                                    } else {
+                                        lastTapTimeMs = 0L
                                     }
-                                    DrawingTool.EYEDROPPER -> {
-                                        onEyedropperTap(startNorm.x.coerceIn(0f, 1f), startNorm.y.coerceIn(0f, 1f))
-                                    }
-                                    else -> {}
                                 }
                             }
                             activeStroke = null
