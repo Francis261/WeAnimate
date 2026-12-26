@@ -84,6 +84,32 @@ val TrimAccentNotchDark = Color(0xFF1F1600)
 val SnapGuideColor = Color(0xFF00E5A3)
 val SfxLaneAccent = Color(0xFF2ED8B6)
 
+/**
+ * Computes how many pixels the timeline should auto-scroll per 16ms tick when a dragged
+ * playhead stick or trim handle enters or crosses the left/right edge zone of the viewport.
+ */
+fun computeTimelineEdgeScrollDelta(
+    localXInViewport: Float,
+    viewportWidthPx: Float,
+    currentScrollPx: Int,
+    maxScrollPx: Int,
+    edgeZonePx: Float,
+    maxSpeedPxPerTick: Float = 26f,
+): Float {
+    if (viewportWidthPx <= 0f || maxScrollPx <= 0 || edgeZonePx <= 0f) return 0f
+    return when {
+        localXInViewport > viewportWidthPx - edgeZonePx && currentScrollPx < maxScrollPx -> {
+            val depth = (localXInViewport - (viewportWidthPx - edgeZonePx)) / edgeZonePx
+            (depth.coerceIn(0.15f, 1.6f) * maxSpeedPxPerTick)
+        }
+        localXInViewport < edgeZonePx && currentScrollPx > 0 -> {
+            val depth = (edgeZonePx - localXInViewport) / edgeZonePx
+            -(depth.coerceIn(0.15f, 1.6f) * maxSpeedPxPerTick)
+        }
+        else -> 0f
+    }
+}
+
 data class SnapTarget(
     val frameIndex: Int,
     val label: String,
@@ -741,6 +767,8 @@ fun AudioTrimWaveformStrip(
     accentColor: Color = TrimAccentAmber,
     onTrimCommit: (Long, Long?) -> Unit,
     onLiveTrimChange: (TrimDragSide, Long, Long) -> Unit,
+    maxFrameOffset: Int = 120,
+    onStartFrameOffsetCommit: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -755,23 +783,88 @@ fun AudioTrimWaveformStrip(
     val safeDur = audio.durationMs.coerceAtLeast(100L)
     val latestOnCommit by rememberUpdatedState(onTrimCommit)
     val latestOnLive by rememberUpdatedState(onLiveTrimChange)
+    val latestOnOffsetCommit by rememberUpdatedState(onStartFrameOffsetCommit)
+    var isDraggingBody by remember { mutableStateOf(false) }
+    var dragAccumX by remember { mutableFloatStateOf(0f) }
+    var liveFrameOffset by remember(audio.filePath, audio.startFrameOffset) {
+        mutableStateOf(audio.effectiveStartFrameOffset)
+    }
     val resizeIcon = PointerIcon(PlatformPointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW)
 
     val displayStart = if (dragSide != TrimDragSide.NONE) liveStartMs else audio.effectiveTrimStartMs
     val displayEnd = if (dragSide != TrimDragSide.NONE) liveEndMs else audio.effectiveTrimEndMs
+    val displayOffset = if (isDraggingBody) liveFrameOffset else audio.effectiveStartFrameOffset
     val startFrac = (displayStart.toFloat() / safeDur).coerceIn(0f, 1f)
     val endFrac = (displayEnd.toFloat() / safeDur).coerceIn(startFrac, 1f)
     val leftPx = startFrac * stripWidthPx
     val rightPx = endFrac * stripWidthPx
+    val bodyShiftPx = if (maxFrameOffset > 0 && stripWidthPx > 1f) {
+        ((displayOffset.toFloat() / (maxFrameOffset + 12f)) * stripWidthPx * 0.35f)
+            .coerceIn(0f, stripWidthPx * 0.35f)
+    } else 0f
 
     Box(
         modifier = modifier
             .onSizeChanged { stripWidthPx = it.width.toFloat() }
             .clip(RoundedCornerShape(6.dp))
             .background(if (audio.isMuted) StudioSurfaceHigh else BrandPink.copy(alpha = 0.14f))
+            .pointerInput(onStartFrameOffsetCommit != null, maxFrameOffset, stripWidthPx) {
+                if (latestOnOffsetCommit == null) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val x = down.position.x
+                    val handleMargin = with(density) { 18.dp.toPx() }
+                    // Avoid competing with left/right trim handles
+                    if (kotlin.math.abs(x - leftPx) <= handleMargin || kotlin.math.abs(x - rightPx) <= handleMargin) {
+                        return@awaitEachGesture
+                    }
+                    down.consume()
+                    val baseOffset = audio.effectiveStartFrameOffset
+                    dragAccumX = 0f
+                    liveFrameOffset = baseOffset
+                    isDraggingBody = true
+                    val pointerId = down.id
+                    val frameStepPx = with(density) { 14.dp.toPx() }.coerceAtLeast(8f)
+                    try {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == pointerId } ?: break
+                            if (!ch.pressed) { ch.consume(); break }
+                            dragAccumX += ch.positionChange().x
+                            val deltaFrames = kotlin.math.round(dragAccumX / frameStepPx).toInt()
+                            liveFrameOffset = (baseOffset + deltaFrames).coerceIn(0, maxFrameOffset.coerceAtLeast(0))
+                            ch.consume()
+                        }
+                    } finally {
+                        val finalOffset = liveFrameOffset
+                        isDraggingBody = false
+                        if (finalOffset != baseOffset) {
+                            latestOnOffsetCommit?.invoke(finalOffset)
+                        }
+                    }
+                }
+            }
             .testTag("audio_trim_strip"),
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        if (displayOffset > 0 || isDraggingBody) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 6.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xCC0D0E14))
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            ) {
+                androidx.compose.material3.Text(
+                    text = "+${displayOffset}f",
+                    fontSize = androidx.compose.ui.unit.TextUnit(7.5f, androidx.compose.ui.unit.TextUnitType.Sp),
+                    fontFamily = MonoFontFamily,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    color = if (isDraggingBody) SnapGuideColor else accentColor,
+                )
+            }
+        }
+        Canvas(modifier = Modifier.fillMaxSize().offset { IntOffset(bodyShiftPx.roundToInt(), 0) }) {
             val peaks = audio.waveformPeaks
             val padX = 4.dp.toPx()
             val usableW = (size.width - padX * 2f).coerceAtLeast(1f)

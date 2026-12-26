@@ -83,6 +83,8 @@ fun GuidesInspectorContent(
     guide: GuideConfig,
     onUpdateGuide: ((GuideConfig) -> GuideConfig) -> Unit,
     onResetGuide: () -> Unit,
+    liveMirrorActive: Boolean = false,
+    onToggleLiveMirror: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
@@ -107,6 +109,14 @@ fun GuidesInspectorContent(
                 onClick = { onUpdateGuide { it.copy(snapEnabled = !it.snapEnabled) } },
             )
             Wave4Pill("Reset", false, TextSecondary, onResetGuide)
+        }
+        if (onToggleLiveMirror != null) {
+            Wave4Pill(
+                label = if (liveMirrorActive) "Mirror ON" else "Mirror",
+                active = liveMirrorActive,
+                accent = Color(0xFF00E5A3),
+                onClick = onToggleLiveMirror,
+            )
         }
     }
 

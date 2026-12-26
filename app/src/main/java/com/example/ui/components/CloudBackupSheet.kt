@@ -94,6 +94,8 @@ fun CloudBackupSheet(
     localProjects: List<ProjectSummary>,
     onRestoredProject: (String) -> Unit,
     onDismiss: () -> Unit,
+    activeProjectMediaWarning: String? = null,
+    onCloudSynced: ((Long) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
@@ -193,7 +195,9 @@ fun CloudBackupSheet(
                         displayName = user.displayName ?: user.email ?: "Signed in",
                         email = user.email.orEmpty(),
                         localProjects = localProjects,
+                        activeProjectMediaWarning = activeProjectMediaWarning,
                         onRestoredProject = onRestoredProject,
+                        onCloudSynced = onCloudSynced,
                         onSignOut = {
                             signOutFromGoogle(
                                 credentialManager = credentialManager,
@@ -280,7 +284,9 @@ private fun AuthenticatedCloudContent(
     displayName: String,
     email: String,
     localProjects: List<ProjectSummary>,
+    activeProjectMediaWarning: String? = null,
     onRestoredProject: (String) -> Unit,
+    onCloudSynced: ((Long) -> Unit)? = null,
     onSignOut: () -> Unit,
 ) {
     val cloudVm: CloudSyncViewModel = viewModel(
@@ -300,6 +306,12 @@ private fun AuthenticatedCloudContent(
     val projectsState by cloudVm.cloudProjects.collectAsStateWithLifecycle()
     val assetsState by cloudVm.cloudAssets.collectAsStateWithLifecycle()
     val actionStatus by cloudVm.status.collectAsStateWithLifecycle()
+
+    LaunchedEffect(actionStatus.isBusy, actionStatus.isError, actionStatus.message) {
+        if (!actionStatus.isBusy && !actionStatus.isError && actionStatus.message?.startsWith("Backed up") == true) {
+            onCloudSynced?.invoke(System.currentTimeMillis())
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
@@ -330,6 +342,24 @@ private fun AuthenticatedCloudContent(
                         Spacer(Modifier.width(4.dp))
                         Text("Sign Out")
                     }
+                }
+            }
+        }
+
+        if (!activeProjectMediaWarning.isNullOrBlank()) {
+            item {
+                Surface(
+                    color = TrimAccentAmber.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, TrimAccentAmber.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth().testTag("cloud_media_warning_card"),
+                ) {
+                    Text(
+                        text = activeProjectMediaWarning,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TrimAccentAmber,
+                        modifier = Modifier.padding(12.dp),
+                    )
                 }
             }
         }

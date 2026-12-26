@@ -40,10 +40,27 @@ object AnimationJsonSerializer {
             aObj.put("isMuted", audio.isMuted)
             if (audio.trimStartMs > 0L) aObj.put("trimStartMs", audio.trimStartMs)
             if (audio.trimEndMs != null) aObj.put("trimEndMs", audio.trimEndMs)
+            if (audio.startFrameOffset > 0) aObj.put("startFrameOffset", audio.startFrameOffset)
             val peaksArr = JSONArray()
             for (pk in audio.waveformPeaks) peaksArr.put(round4(pk))
             aObj.put("peaks", peaksArr)
             root.put("audioTrack", aObj)
+        }
+
+        project.voiceoverTrack?.let { vo ->
+            val vObj = JSONObject()
+            vObj.put("filePath", vo.filePath)
+            vObj.put("displayName", vo.displayName)
+            vObj.put("durationMs", vo.durationMs)
+            vObj.put("volume", vo.volume.toDouble())
+            vObj.put("isMuted", vo.isMuted)
+            if (vo.trimStartMs > 0L) vObj.put("trimStartMs", vo.trimStartMs)
+            if (vo.trimEndMs != null) vObj.put("trimEndMs", vo.trimEndMs)
+            if (vo.startFrameOffset > 0) vObj.put("startFrameOffset", vo.startFrameOffset)
+            val peaksArr = JSONArray()
+            for (pk in vo.waveformPeaks) peaksArr.put(round4(pk))
+            vObj.put("peaks", peaksArr)
+            root.put("voiceoverTrack", vObj)
         }
 
         val sfxArr = JSONArray()
@@ -180,6 +197,22 @@ object AnimationJsonSerializer {
                     put("isMuted", audio.isMuted)
                     if (audio.trimStartMs > 0L) put("trimStartMs", audio.trimStartMs)
                     if (audio.trimEndMs != null) put("trimEndMs", audio.trimEndMs)
+                    if (audio.startFrameOffset > 0) put("startFrameOffset", audio.startFrameOffset)
+                    put("peaks", peaksArr)
+                })
+            }
+            scene.voiceoverTrack?.let { vo ->
+                val peaksArr = JSONArray()
+                for (pk in vo.waveformPeaks) peaksArr.put(round4(pk))
+                put("vo", JSONObject().apply {
+                    put("filePath", vo.filePath)
+                    put("displayName", vo.displayName)
+                    put("durationMs", vo.durationMs)
+                    put("volume", vo.volume.toDouble())
+                    put("isMuted", vo.isMuted)
+                    if (vo.trimStartMs > 0L) put("trimStartMs", vo.trimStartMs)
+                    if (vo.trimEndMs != null) put("trimEndMs", vo.trimEndMs)
+                    if (vo.startFrameOffset > 0) put("startFrameOffset", vo.startFrameOffset)
                     put("peaks", peaksArr)
                 })
             }
@@ -353,6 +386,23 @@ object AnimationJsonSerializer {
                 waveformPeaks = peaks,
                 trimStartMs = aObj.optLong("trimStartMs", 0L).coerceAtLeast(0L),
                 trimEndMs = if (aObj.has("trimEndMs")) aObj.optLong("trimEndMs") else null,
+                startFrameOffset = aObj.optInt("startFrameOffset", 0).coerceAtLeast(0),
+            )
+        }
+
+        val voiceoverTrack = root.optJSONObject("voiceoverTrack")?.let { vObj ->
+            val peaksArr = vObj.optJSONArray("peaks") ?: JSONArray()
+            val peaks = List(peaksArr.length()) { i -> peaksArr.optDouble(i, 0.0).toFloat() }
+            AudioTrackData(
+                filePath = vObj.optString("filePath"),
+                displayName = vObj.optString("displayName", "Voiceover"),
+                durationMs = vObj.optLong("durationMs", 0L),
+                volume = vObj.optDouble("volume", 1.0).toFloat(),
+                isMuted = vObj.optBoolean("isMuted", false),
+                waveformPeaks = peaks,
+                trimStartMs = vObj.optLong("trimStartMs", 0L).coerceAtLeast(0L),
+                trimEndMs = if (vObj.has("trimEndMs")) vObj.optLong("trimEndMs") else null,
+                startFrameOffset = vObj.optInt("startFrameOffset", 0).coerceAtLeast(0),
             )
         }
 
@@ -395,6 +445,7 @@ object AnimationJsonSerializer {
             onionSkin = onionSkin,
             symmetryMode = symmetry,
             audioTrack = audioTrack,
+            voiceoverTrack = voiceoverTrack,
             sfxClips = sfxClips,
             cameraKeyframes = cameraKeyframes,
             loopInFrame = if (root.has("loopInFrame")) root.optInt("loopInFrame") else null,
@@ -461,6 +512,21 @@ object AnimationJsonSerializer {
                 waveformPeaks = List(peaksArr.length()) { i -> peaksArr.optDouble(i, 0.0).toFloat() },
                 trimStartMs = a.optLong("trimStartMs", 0L).coerceAtLeast(0L),
                 trimEndMs = if (a.has("trimEndMs")) a.optLong("trimEndMs") else null,
+                startFrameOffset = a.optInt("startFrameOffset", 0).coerceAtLeast(0),
+            )
+        }
+        val voTrack = sObj.optJSONObject("vo")?.let { v ->
+            val peaksArr = v.optJSONArray("peaks") ?: JSONArray()
+            AudioTrackData(
+                filePath = v.optString("filePath"),
+                displayName = v.optString("displayName", "Voiceover"),
+                durationMs = v.optLong("durationMs", 0L),
+                volume = v.optDouble("volume", 1.0).toFloat(),
+                isMuted = v.optBoolean("isMuted", false),
+                waveformPeaks = List(peaksArr.length()) { i -> peaksArr.optDouble(i, 0.0).toFloat() },
+                trimStartMs = v.optLong("trimStartMs", 0L).coerceAtLeast(0L),
+                trimEndMs = if (v.has("trimEndMs")) v.optLong("trimEndMs") else null,
+                startFrameOffset = v.optInt("startFrameOffset", 0).coerceAtLeast(0),
             )
         }
         val sfxArr = sObj.optJSONArray("sfx") ?: JSONArray()
@@ -485,6 +551,7 @@ object AnimationJsonSerializer {
             cameraKeyframes = camKfs,
             sceneMarkers = markers,
             audioTrack = audio,
+            voiceoverTrack = voTrack,
             sfxClips = sfx,
             loopInFrame = if (sObj.has("loopIn")) sObj.optInt("loopIn") else null,
             loopOutFrame = if (sObj.has("loopOut")) sObj.optInt("loopOut") else null,
@@ -611,6 +678,7 @@ object AnimationJsonSerializer {
                 if (sym.folder.isNotBlank()) put("folder", sym.folder)
                 if (sym.tags.isNotBlank()) put("tags", sym.tags)
                 if (sym.isPinned) put("pin", true)
+                if (!sym.imagePath.isNullOrBlank()) put("imagePath", sym.imagePath)
                 put("elements", elArr)
             })
         }
@@ -633,6 +701,7 @@ object AnimationJsonSerializer {
                         folder = obj.optString("folder", ""),
                         tags = obj.optString("tags", ""),
                         isPinned = obj.optBoolean("pin", false),
+                        imagePath = obj.optString("imagePath", "").takeIf { it.isNotBlank() },
                     )
                 )
             }

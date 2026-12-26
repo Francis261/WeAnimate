@@ -315,6 +315,16 @@ class AnimationRepository(private val context: Context) {
         }.getOrNull()
     }
 
+    suspend fun saveBitmapAsMediaPng(bitmap: android.graphics.Bitmap, prefix: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val dest = File(mediaDir, "${prefix}_${UUID.randomUUID()}.png")
+            FileOutputStream(dest).use { out ->
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            }
+            if (dest.exists() && dest.length() > 0) dest.absolutePath else null
+        }.getOrNull()
+    }
+
     private fun ProjectEntity.toSummary() = ProjectSummary(
         id = id,
         title = title,

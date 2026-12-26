@@ -1,11 +1,11 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
@@ -22,7 +22,6 @@ import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,11 +38,15 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
@@ -72,6 +75,7 @@ import com.example.data.model.FrameTag
 import com.example.data.model.SceneTransition
 import com.example.data.model.VirtualControllerStore
 import com.example.engine.DrawingControllerManager
+import com.example.engine.LassoEngine
 import com.example.engine.SceneSequenceEngine
 import com.example.ui.components.vdc.VirtualCanvasCursorLayer
 import kotlin.math.atan2
@@ -99,6 +103,59 @@ fun computeFitCanvasBounds(
     }
 }
 
+const val CANVAS_MIN_ZOOM = 0.70f
+const val CANVAS_MAX_ZOOM = 6.0f
+
+/**
+ * Computes generous per-axis screen-space pan limits so every corner of a zoomed canvas
+ * (plus a small breathing margin) can be panned comfortably into the center of the viewport.
+ */
+fun computeCanvasPanBounds(
+    canvasW: Float,
+    canvasH: Float,
+    containerW: Float,
+    containerH: Float,
+    zoom: Float,
+): Pair<Float, Float> {
+    val safeZoom = zoom.coerceIn(CANVAS_MIN_ZOOM, CANVAS_MAX_ZOOM)
+    val overflowX = ((canvasW * safeZoom) - containerW).coerceAtLeast(0f) * 0.5f
+    val overflowY = ((canvasH * safeZoom) - containerH).coerceAtLeast(0f) * 0.5f
+    val marginFactor = (safeZoom - 0.85f).coerceAtLeast(0f)
+    val maxPanX = (overflowX + canvasW * 0.35f * marginFactor).coerceAtLeast(0f)
+    val maxPanY = (overflowY + canvasH * 0.35f * marginFactor).coerceAtLeast(0f)
+    return maxPanX to maxPanY
+}
+
+/**
+ * Focal-point preserving zoom + screen-space pan transform.
+ * Operates strictly in unscaled, unflipped outer container coordinates so flipping
+ * or deep zooming never causes reversed panning, drift, or oscillation.
+ */
+fun computeFocalZoomPan(
+    currentZoom: Float,
+    currentPan: Offset,
+    zoomChange: Float,
+    panChangeScreen: Offset,
+    centroidScreen: Offset,
+    containerW: Float,
+    containerH: Float,
+    canvasW: Float,
+    canvasH: Float,
+): Pair<Float, Offset> {
+    val safeCurZoom = currentZoom.coerceIn(CANVAS_MIN_ZOOM, CANVAS_MAX_ZOOM)
+    val nextZoom = (safeCurZoom * zoomChange).coerceIn(CANVAS_MIN_ZOOM, CANVAS_MAX_ZOOM)
+    val center = Offset(containerW * 0.5f, containerH * 0.5f)
+    val s = centroidScreen - center
+    val scaleRatio = nextZoom / safeCurZoom
+    val rawPan = (s + panChangeScreen) - (s - currentPan) * scaleRatio
+    val (maxPanX, maxPanY) = computeCanvasPanBounds(canvasW, canvasH, containerW, containerH, nextZoom)
+    val clampedPan = Offset(
+        x = rawPan.x.coerceIn(-maxPanX, maxPanX),
+        y = rawPan.y.coerceIn(-maxPanY, maxPanY),
+    )
+    return nextZoom to clampedPan
+}
+
 @Composable
 fun InteractiveAnimationCanvas(
     project: ProjectData,
@@ -124,6 +181,7 @@ fun InteractiveAnimationCanvas(
     revision: Int,
     zoom: Float,
     panOffset: Offset,
+    panModeEnabled: Boolean = false,
     flipHorizontal: Boolean = false,
     flipVertical: Boolean = false,
     stylusOnlyMode: Boolean = false,
@@ -135,6 +193,7 @@ fun InteractiveAnimationCanvas(
     showRigOverlay: Boolean = false,
     showCrossSceneOnion: Boolean = true,
     showMotionArc: Boolean = true,
+    soloLayerIndex: Int? = null,
     liveTransitionFromBitmap: Bitmap? = null,
     liveTransitionType: SceneTransition = SceneTransition.CUT,
     liveTransitionProgress: Float = 0f,
@@ -158,6 +217,7 @@ fun InteractiveAnimationCanvas(
     onTwoFingerUndo: () -> Unit = {},
     onThreeFingerRedo: () -> Unit = {},
     onToggleFullscreen: () -> Unit,
+    onActiveStrokeChange: (StrokeElement?) -> Unit = {},
     virtualControllerManager: DrawingControllerManager? = null,
     virtualControllerStore: VirtualControllerStore? = null,
     modifier: Modifier = Modifier,
@@ -205,14 +265,135 @@ fun InteractiveAnimationCanvas(
     val currentOnSelectTap by rememberUpdatedState(onSelectTap)
     val currentOnSelectDrag by rememberUpdatedState(onSelectDrag)
 
+    val currentOnZoomPanChange by rememberUpdatedState(onZoomPanChange)
+    val currentOnTwoFingerUndo by rememberUpdatedState(onTwoFingerUndo)
+    val currentOnThreeFingerRedo by rememberUpdatedState(onThreeFingerRedo)
+    val currentOnActiveStrokeChange by rememberUpdatedState(onActiveStrokeChange)
+    val currentPanMode by rememberUpdatedState(panModeEnabled && !isPlaying)
+
+    val liveCompositeStroke = activeStroke ?: virtualControllerManager?.activeVirtualStroke
+    LaunchedEffect(liveCompositeStroke) {
+        currentOnActiveStrokeChange(liveCompositeStroke)
+    }
+
     val outerPad = if (isFullscreen) 0.dp else 2.dp
     val cornerRadius = if (isFullscreen) 0.dp else 6.dp
     val canvasShape = RoundedCornerShape(cornerRadius)
+
+    var containerW by remember { mutableFloatStateOf(1f) }
+    var containerH by remember { mutableFloatStateOf(1f) }
+    var measuredCanvasW by remember { mutableFloatStateOf(600f) }
+    var measuredCanvasH by remember { mutableFloatStateOf(600f) }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .clipToBounds()
+            .onSizeChanged {
+                containerW = it.width.toFloat().coerceAtLeast(1f)
+                containerH = it.height.toFloat().coerceAtLeast(1f)
+            }
+            .pointerInput(Unit) {
+                // Runs in unscaled, unflipped screen coordinates so pinch-zoom, 2-finger pan,
+                // palm-pan (stylus mode), and Hand Pan mode all feel 1:1 with zero flip/scale bugs.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (playingState) return@awaitEachGesture
+
+                    val startMs = System.currentTimeMillis()
+                    var gestureZoom = currentZoom
+                    var gesturePan = currentPan
+                    var isMultiTouch = false
+                    var maxPtrCount = 1
+                    var totalMultiMove = 0f
+                    val isSingleFingerPan = currentPanMode || (currentStylusOnly && down.type != PointerType.Stylus)
+                    var singlePanMoved = false
+
+                    while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.size > maxPtrCount) maxPtrCount = pressed.size
+
+                        if (pressed.size >= 2) {
+                            if (!isMultiTouch) {
+                                isMultiTouch = true
+                                gestureZoom = currentZoom
+                                gesturePan = currentPan
+                            }
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val rotChange = event.calculateRotation()
+                            val centroid = event.calculateCentroid(useCurrent = true)
+                            totalMultiMove += hypot(panChange.x, panChange.y) +
+                                kotlin.math.abs(zoomChange - 1f) * 80f +
+                                kotlin.math.abs(rotChange) * 2f
+
+                            if (currentShowGuides &&
+                                (currentProject.guideConfig.mode == GuideMode.RULER || currentProject.guideConfig.mode == GuideMode.ELLIPSE) &&
+                                kotlin.math.abs(rotChange) > 0.35f
+                            ) {
+                                val g = currentProject.guideConfig
+                                var nextDeg = g.angleDeg + rotChange
+                                while (nextDeg > 90f) nextDeg -= 180f
+                                while (nextDeg < -90f) nextDeg += 180f
+                                val clamped = nextDeg.coerceIn(-90f, 90f)
+                                currentOnGuideGesture(g.copy(angleDeg = clamped))
+                                currentOnRulerGesture(g.centerX, g.centerY, clamped)
+                            }
+
+                            if (zoomChange != 1f || panChange != Offset.Zero) {
+                                val safeCentroid = if (centroid == Offset.Unspecified) {
+                                    Offset(containerW * 0.5f, containerH * 0.5f)
+                                } else centroid
+                                val (nextZ, nextP) = computeFocalZoomPan(
+                                    currentZoom = gestureZoom,
+                                    currentPan = gesturePan,
+                                    zoomChange = zoomChange,
+                                    panChangeScreen = panChange,
+                                    centroidScreen = safeCentroid,
+                                    containerW = containerW,
+                                    containerH = containerH,
+                                    canvasW = measuredCanvasW,
+                                    canvasH = measuredCanvasH,
+                                )
+                                gestureZoom = nextZ
+                                gesturePan = nextP
+                                currentOnZoomPanChange(nextZ, nextP)
+                            }
+                            event.changes.forEach { it.consume() }
+                        } else if (isSingleFingerPan && !isMultiTouch && pressed.size == 1) {
+                            val ch = pressed.first()
+                            val d = ch.positionChange()
+                            if (d != Offset.Zero) {
+                                singlePanMoved = true
+                                val (maxPanX, maxPanY) = computeCanvasPanBounds(
+                                    measuredCanvasW, measuredCanvasH, containerW, containerH, gestureZoom,
+                                )
+                                val nextPan = Offset(
+                                    x = (gesturePan.x + d.x).coerceIn(-maxPanX, maxPanX),
+                                    y = (gesturePan.y + d.y).coerceIn(-maxPanY, maxPanY),
+                                )
+                                gesturePan = nextPan
+                                currentOnZoomPanChange(gestureZoom, nextPan)
+                                ch.consume()
+                            }
+                        } else if (isMultiTouch && pressed.size == 1) {
+                            // Keep consuming tail finger lift after a pinch so no stray dot is drawn.
+                            pressed.first().consume()
+                        }
+
+                        if (pressed.isEmpty()) break
+                    }
+
+                    val elapsed = System.currentTimeMillis() - startMs
+                    if (isMultiTouch && elapsed < 340L && totalMultiMove < 26f) {
+                        if (maxPtrCount >= 3) currentOnThreeFingerRedo()
+                        else if (maxPtrCount == 2) currentOnTwoFingerUndo()
+                    } else if (singlePanMoved) {
+                        // Pan already applied smoothly.
+                    }
+                }
+            }
             .padding(outerPad),
         contentAlignment = Alignment.Center,
     ) {
@@ -222,8 +403,6 @@ fun InteractiveAnimationCanvas(
             aspectRatio = project.aspectRatio,
         )
 
-        var measuredCanvasW by remember { mutableFloatStateOf(600f) }
-        var measuredCanvasH by remember { mutableFloatStateOf(600f) }
         LaunchedEffect(measuredCanvasW, measuredCanvasH, zoom, panOffset, flipHorizontal, flipVertical, virtualControllerManager) {
             virtualControllerManager?.syncViewportTransform(
                 canvasWidthPx = measuredCanvasW,
@@ -283,7 +462,13 @@ fun InteractiveAnimationCanvas(
                                 return@awaitEachGesture
                             }
 
-                            val isPalmPanOnly = currentStylusOnly && firstDown.type != PointerType.Stylus
+                            val isPalmPanOnly = currentPanMode || (currentStylusOnly && firstDown.type != PointerType.Stylus)
+                            if (isPalmPanOnly) {
+                                do {
+                                    val e = awaitPointerEvent()
+                                } while (e.changes.any { it.pressed })
+                                return@awaitEachGesture
+                            }
                             var isMultiTouch = false
                             var maxPointerCount = 1
                             var totalMultiMove = 0f
@@ -467,7 +652,7 @@ fun InteractiveAnimationCanvas(
                                     if (hitSel) {
                                         draggingLassoSelection = true
                                     } else {
-                                        lassoPts.add(startNorm)
+                                        LassoEngine.appendFreehandPoint(lassoPts, startNorm)
                                         lassoPolygon = lassoPts.toList()
                                     }
                                 }
@@ -511,51 +696,11 @@ fun InteractiveAnimationCanvas(
                                     isMultiTouch = true
                                     activeStroke = null
                                     lassoPolygon = emptyList()
-                                    val zoomChange = event.calculateZoom()
-                                    val panChange = event.calculatePan()
-                                    val rotChange = event.calculateRotation()
-                                    totalMultiMove += hypot(panChange.x, panChange.y) + kotlin.math.abs(zoomChange - 1f) * 80f + kotlin.math.abs(rotChange) * 2f
-                                    if (currentShowGuides && (currentProject.guideConfig.mode == GuideMode.RULER || currentProject.guideConfig.mode == GuideMode.ELLIPSE) && kotlin.math.abs(rotChange) > 0.35f) {
-                                        val g = currentProject.guideConfig
-                                        var nextDeg = g.angleDeg + rotChange
-                                        while (nextDeg > 90f) nextDeg -= 180f
-                                        while (nextDeg < -90f) nextDeg += 180f
-                                        val clamped = nextDeg.coerceIn(-90f, 90f)
-                                        currentOnGuideGesture(g.copy(angleDeg = clamped))
-                                        currentOnRulerGesture(g.centerX, g.centerY, clamped)
-                                    }
-                                    if (zoomChange != 1f || panChange != Offset.Zero) {
-                                        val nextZoom = (currentZoom * zoomChange).coerceIn(0.85f, 4f)
-                                        val maxPan = (nextZoom - 0.8f) * canvasW * 0.6f
-                                        val nextPan = Offset(
-                                            (currentPan.x + panChange.x).coerceIn(-maxPan, maxPan),
-                                            (currentPan.y + panChange.y).coerceIn(-maxPan, maxPan),
-                                        )
-                                        onZoomPanChange(nextZoom, nextPan)
-                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                    }
                                     if (event.changes.none { it.pressed }) break
                                     continue
                                 }
 
                                 if (pressedCount == 0) break
-
-                                if (!isMultiTouch && isPalmPanOnly) {
-                                    val change = event.changes.firstOrNull { it.id == firstDown.id } ?: event.changes.first()
-                                    val pos = change.position
-                                    val panDelta = pos - lastPos
-                                    if (panDelta != Offset.Zero) {
-                                        val maxPan = (currentZoom.coerceAtLeast(1f) - 0.5f) * canvasW * 0.85f
-                                        val nextPan = Offset(
-                                            (currentPan.x + panDelta.x).coerceIn(-maxPan, maxPan),
-                                            (currentPan.y + panDelta.y).coerceIn(-maxPan, maxPan),
-                                        )
-                                        onZoomPanChange(currentZoom, nextPan)
-                                        lastPos = pos
-                                        change.consume()
-                                    }
-                                    continue
-                                }
 
                                 if (!isMultiTouch) {
                                     val change = event.changes.firstOrNull { it.id == firstDown.id } ?: event.changes.first()
@@ -731,8 +876,7 @@ fun InteractiveAnimationCanvas(
                                                 lastPos = pos
                                                 dragged = true
                                             } else if (currentSelectMode == SelectMode.LASSO && !draggingLassoSelection) {
-                                                if (dist >= 5f) {
-                                                    lassoPts.add(norm)
+                                                if (LassoEngine.appendFreehandPoint(lassoPts, norm)) {
                                                     lassoPolygon = lassoPts.toList()
                                                     lastPos = pos
                                                     dragged = true
@@ -768,11 +912,7 @@ fun InteractiveAnimationCanvas(
                                 hypot(firstDown.position.x - lastTapPos.x, firstDown.position.y - lastTapPos.y) < 56f
 
                             if (isMultiTouch) {
-                                // Pro quick-tap gestures: 2-finger tap = Undo, 3-finger tap = Redo
-                                if (elapsed < 340L && totalMultiMove < 26f) {
-                                    if (maxPointerCount >= 3) onThreeFingerRedo()
-                                    else if (maxPointerCount == 2) onTwoFingerUndo()
-                                }
+                                // Multi-touch Undo/Redo taps are now dispatched cleanly by the outer gesture handler.
                                 lastTapTimeMs = 0L
                                 lastTapWasDrawDot = false
                             } else if (!isPalmPanOnly) {
@@ -804,7 +944,10 @@ fun InteractiveAnimationCanvas(
                                         }
                                         DrawingTool.SELECT -> {
                                             if (currentSelectMode == SelectMode.LASSO && !draggingLassoSelection) {
-                                                if (lassoPts.size >= 3) onLassoCommit(lassoPts.toList())
+                                                if (lassoPts.size >= 3) {
+                                                    val smoothed = LassoEngine.smoothLassoPoints(lassoPts.toList())
+                                                    onLassoCommit(smoothed)
+                                                }
                                             }
                                             lastTapWasDrawDot = false
                                         }
@@ -861,6 +1004,14 @@ fun InteractiveAnimationCanvas(
                             }
                         }
 
+                        val activeLasso = if (!isPlaying) {
+                            val vdcLasso = virtualControllerManager?.activeLassoPolygon.orEmpty()
+                            if (lassoPolygon.isNotEmpty()) lassoPolygon else vdcLasso
+                        } else emptyList()
+                        val lassoPhase = if (activeLasso.size >= 2) {
+                            -((System.currentTimeMillis() / 32L) % 24L).toFloat()
+                        } else 0f
+
                         CanvasRenderer.drawProjectFrame(
                             canvas = nc,
                             project = project,
@@ -874,12 +1025,16 @@ fun InteractiveAnimationCanvas(
                             showSymmetryGuides = !isPlaying && project.symmetryMode != com.example.data.model.SymmetryMode.OFF,
                             selectedElementId = if (!isPlaying) currentSelectedId else null,
                             selectedElementIds = if (!isPlaying) currentSelectedIds else emptySet(),
-                            lassoPolygon = if (!isPlaying) lassoPolygon else emptyList(),
+                            lassoPolygon = activeLasso,
+                            lassoDashPhase = lassoPhase,
+                            soloLayerIndex = if (!isPlaying) soloLayerIndex else null,
                             applyCamera = applyCamera,
                             showCameraViewfinder = showCameraViewfinder,
                             showGuides = showGuides && !isPlaying,
                             showMotionHeatmap = showMotionHeatmap && !isPlaying,
                             showRigOverlay = showRigOverlay && !isPlaying,
+                            activeDrawingColorArgb = brushColorArgb,
+                            isDrawingNow = activeStroke != null || (virtualControllerManager?.activeVirtualStroke != null),
                         )
 
                         // Motion-path arc preview connecting explicit FrameTag.KEY poses on the active layer
@@ -1021,6 +1176,10 @@ fun InteractiveAnimationCanvas(
             }
 
             if (virtualControllerManager != null && virtualControllerStore != null) {
+                val loupeLasso = if (!isPlaying) {
+                    val vdcLasso = virtualControllerManager.activeLassoPolygon
+                    if (vdcLasso.size >= 2) vdcLasso else lassoPolygon
+                } else emptyList()
                 VirtualCanvasCursorLayer(
                     manager = virtualControllerManager,
                     store = virtualControllerStore,
@@ -1030,6 +1189,8 @@ fun InteractiveAnimationCanvas(
                     brushSizeNorm = brushSizeNorm,
                     isPlaying = isPlaying,
                     revision = revision,
+                    soloLayerIndex = if (!isPlaying) soloLayerIndex else null,
+                    activeLassoPolygon = loupeLasso,
                 )
             }
         }
@@ -1048,18 +1209,34 @@ fun FrameThumbnailCanvas(
     Canvas(modifier = modifier) {
         val rev = revision
         if (rev >= 0 && layer != null) {
-            drawIntoCanvas { canvas ->
-                val nc = canvas.nativeCanvas
-                nc.drawColor(project.backgroundColorArgb.toInt())
-                CanvasRenderer.drawLayerFrame(
-                    canvas = nc,
-                    layer = layer,
-                    frameIndex = frameIndex,
-                    width = size.width,
-                    height = size.height,
-                    tintColorArgb = null,
-                    alphaMultiplier = 1f,
+            val w = size.width.toInt().coerceAtLeast(1)
+            val h = size.height.toInt().coerceAtLeast(1)
+            val cached = com.example.engine.ThumbnailCache.getOrRender(
+                project = project,
+                layerIndex = layerIndex,
+                frameIndex = frameIndex,
+                widthPx = w,
+                heightPx = h,
+            )
+            if (cached != null) {
+                drawImage(
+                    image = cached.asImageBitmap(),
+                    dstSize = IntSize(w, h),
                 )
+            } else {
+                drawIntoCanvas { canvas ->
+                    val nc = canvas.nativeCanvas
+                    nc.drawColor(project.backgroundColorArgb.toInt())
+                    CanvasRenderer.drawLayerFrame(
+                        canvas = nc,
+                        layer = layer,
+                        frameIndex = frameIndex,
+                        width = size.width,
+                        height = size.height,
+                        tintColorArgb = null,
+                        alphaMultiplier = 1f,
+                    )
+                }
             }
         }
     }

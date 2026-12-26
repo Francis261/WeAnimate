@@ -20,6 +20,9 @@ import com.example.data.model.GradientStyle
 import com.example.data.model.GuideConfig
 import com.example.data.model.GuideMode
 import com.example.data.model.KeyframeEasing
+import com.example.data.model.LassoSelectionOp
+import com.example.cloud.CloudMediaInspector
+import com.example.data.local.EditorUiPrefs
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.ToneGenerator
@@ -173,6 +176,8 @@ data class EditorUiState(
     val recordingElapsedMs: Long = 0L,
     val stylusOnlyMode: Boolean = false,
     val applyCameraPreview: Boolean = true,
+    val showCameraTrackOnTimeline: Boolean = false,
+    val viewDrawingsLayerIndex: Int? = null,
     // Wave 4 fields
     val gradientStyle: GradientStyle = GradientStyle.NONE,
     val gradientEndColorArgb: Long = 0xFF00A6FF,
@@ -200,6 +205,7 @@ data class EditorUiState(
     val showLipSyncDialog: Boolean = false,
     val showHistoryDialog: Boolean = false,
     val showMiniPreview: Boolean = false,
+    val showLiveMirror: Boolean = false,
     val showRadialMenu: Boolean = false,
     val undoLabels: List<String> = emptyList(),
     val redoLabels: List<String> = emptyList(),
@@ -274,11 +280,19 @@ data class EditorUiState(
     val assetSheetInitialTab: com.example.ui.components.AssetSheetTab = com.example.ui.components.AssetSheetTab.LIBRARY,
     val showAiAssetDialog: Boolean = false,
     val aiAssetUiState: com.example.ui.components.AiAssetUiState = com.example.ui.components.AiAssetUiState.Idle,
+    // Pro Lasso & Cloud Sync status fields
+    val lassoSelectionOp: LassoSelectionOp = LassoSelectionOp.REPLACE,
+    val missingMediaCount: Int = 0,
+    val lastCloudSyncMs: Long? = null,
+    val isCloudSyncing: Boolean = false,
+    val cloudSyncError: Boolean = false,
+    val showCloudBackupSheet: Boolean = false,
 )
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = AnimationRepository(application)
     private val audioPlayer = TimelineAudioPlayer()
+    private val voiceoverPlayer = TimelineAudioPlayer()
     private val voiceRecorder = VoiceRecorderEngine()
     private var recordingTimerJob: Job? = null
     private var scrubTone: ToneGenerator? = null
@@ -327,10 +341,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val loaded = repository.loadProject(projectId)
             if (loaded != null) {
                 val topLayerIdx = (loaded.layers.size - 1).coerceAtLeast(0)
+                val uiPrefs = EditorUiPrefs(getApplication())
+                val audit = CloudMediaInspector.inspect(loaded)
                 audioPlayer.prepare(loaded.audioTrack)
+                voiceoverPlayer.prepare(loaded.voiceoverTrack)
                 _uiState.value = EditorUiState(
                     isLoading = false,
                     project = loaded,
+                    showCameraTrackOnTimeline = loaded.cameraKeyframes.isNotEmpty(),
+                    showReferenceOverlay = loaded.referenceImagePath != null,
                     currentFrameIndex = 0,
                     activeLayerIndex = topLayerIdx,
                     savedPalette = repository.getCustomPalette(),
@@ -341,6 +360,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     favoriteBrushes = repository.getFavoriteBrushes(),
                     recentBrushes = repository.getRecentBrushes(),
                     hasCopiedFrame = copiedFrame != null,
+                    missingMediaCount = audit.missingPaths.size,
+                    lastCloudSyncMs = uiPrefs.loadLastCloudSyncMs(loaded.id),
                 )
             } else {
                 _uiState.value = EditorUiState(
@@ -357,6 +378,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun closeProjectAndSave(onSaved: () -> Unit = {}) {
         stopPlayback()
         audioPlayer.release()
+        voiceoverPlayer.release()
         autoSaveJob?.cancel()
         val project = _uiState.value.project
         if (project == null) {
@@ -1337,6 +1359,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setLassoSelectionOp(op: LassoSelectionOp) {
+        _uiState.update { it.copy(lassoSelectionOp = op) }
+    }
+
     fun selectElementsInLasso(polygon: List<NormalizedPoint>) {
         val state = _uiState.value
         val project = state.project ?: return
@@ -1344,15 +1370,99 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val frame = layer.frames.getOrNull(state.currentFrameIndex) ?: return
         val rawHits = CanvasRenderer.findElementsInPolygon(frame, polygon)
         val hits = expandToGroupIds(frame, rawHits)
+        val existing = currentSelectionIds(state)
+        val nextSel = when (state.lassoSelectionOp) {
+            LassoSelectionOp.REPLACE -> hits
+            LassoSelectionOp.ADD -> existing + hits
+            LassoSelectionOp.SUBTRACT -> existing - hits
+        }
         _uiState.update {
             it.copy(
                 selectedElementId = null,
-                selectedElementIds = hits,
+                selectedElementIds = nextSel,
             )
         }
-        if (hits.isNotEmpty()) {
-            showStatus("Selected ${hits.size} item${if (hits.size == 1) "" else "s"}")
+        val opLabel = when (state.lassoSelectionOp) {
+            LassoSelectionOp.REPLACE -> "Selected"
+            LassoSelectionOp.ADD -> "Added — total"
+            LassoSelectionOp.SUBTRACT -> "Trimmed — left"
         }
+        if (nextSel.isNotEmpty() || state.lassoSelectionOp == LassoSelectionOp.SUBTRACT) {
+            showStatus("$opLabel ${nextSel.size} item${if (nextSel.size == 1) "" else "s"}")
+        }
+    }
+
+    fun extractSelectionToNewLayer() {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) return
+        if (isSelectionLocked(state)) {
+            showStatus("Locked — tap Unlock to extract")
+            return
+        }
+        var extractedIds: Set<String> = emptySet()
+        var newLayerIdx = state.activeLayerIndex
+        commitMutation(recordUndo = true, historyLabel = "Extract to Layer") { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val srcLayer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
+            val srcFrames = ensureFrameListSize(srcLayer.frames, p.frameCount)
+            val srcFrame = srcFrames[state.currentFrameIndex]
+            val expanded = expandToGroupIds(srcFrame, selIds)
+            val moving = srcFrame.elements.filter { it.id in expanded && !it.isLocked }
+            if (moving.isEmpty()) return@commitMutation p
+            extractedIds = moving.map { it.id }.toSet()
+            srcFrames[state.currentFrameIndex] = srcFrame.copy(elements = srcFrame.elements.filterNot { it.id in extractedIds })
+            updatedLayers[state.activeLayerIndex] = srcLayer.copy(frames = srcFrames)
+
+            val newFrames = MutableList(p.frameCount) { FrameData() }
+            newFrames[state.currentFrameIndex] = FrameData(elements = moving)
+            val extractCount = p.layers.count { it.name.startsWith("Extract", ignoreCase = true) }
+            val newName = if (extractCount == 0) "Extracted" else "Extracted ${extractCount + 1}"
+            val insertIdx = (state.activeLayerIndex + 1).coerceAtMost(updatedLayers.size)
+            updatedLayers.add(insertIdx, LayerData(name = newName, frames = newFrames))
+            newLayerIdx = insertIdx
+            p.copy(layers = updatedLayers)
+        }
+        if (extractedIds.isNotEmpty()) {
+            _uiState.update {
+                it.copy(
+                    activeLayerIndex = newLayerIdx,
+                    selectedElementId = null,
+                    selectedElementIds = extractedIds,
+                )
+            }
+            showStatus("Moved ${extractedIds.size} item${if (extractedIds.size == 1) "" else "s"} to new layer")
+        }
+    }
+
+    fun cycleSelectionOpacity() {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) return
+        if (isSelectionLocked(state)) {
+            showStatus("Locked — tap Unlock to adjust opacity")
+            return
+        }
+        val steps = listOf(1f, 0.75f, 0.5f, 0.25f)
+        var nextAlpha = 1f
+        commitMutation(recordUndo = true, historyLabel = "Selection Opacity") { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
+            val frames = ensureFrameListSize(layer.frames, p.frameCount)
+            val frame = frames[state.currentFrameIndex]
+            val expanded = expandToGroupIds(frame, selIds)
+            val sampleAlpha = frame.elements.firstOrNull { it.id in expanded }?.opacity ?: 1f
+            val idx = steps.indexOfFirst { kotlin.math.abs(it - sampleAlpha) < 0.08f }
+            nextAlpha = steps[(idx + 1) % steps.size]
+            frames[state.currentFrameIndex] = frame.copy(
+                elements = frame.elements.map { el ->
+                    if (el.id in expanded && !el.isLocked) el.copy(opacity = nextAlpha) else el
+                }
+            )
+            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
+            p.copy(layers = updatedLayers)
+        }
+        showStatus("Selection opacity ${(nextAlpha * 100).toInt()}%")
     }
 
     fun clearSelection() {
@@ -1842,7 +1952,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val frame = frames[state.currentFrameIndex]
             val expanded = expandToGroupIds(frame, selIds)
             frames[state.currentFrameIndex] = frame.copy(
-                elements = frame.elements.map { if (it.id in expanded && !it.isLocked) it.copy(colorArgb = colorArgb) else it }
+                elements = frame.elements.map { el ->
+                    if (el.id in expanded && !el.isLocked) {
+                        el.copy(
+                            colorArgb = colorArgb,
+                            fillColorArgb = if (el.fillColorArgb != null) colorArgb else null,
+                        )
+                    } else el
+                }
             )
             updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
             p.copy(layers = updatedLayers)
@@ -2159,6 +2276,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearAudioTrim() = setAudioTrimRange(0L, null)
 
+    fun setAudioStartFrameOffset(offsetFrames: Int) {
+        val cur = _uiState.value.project?.audioTrack ?: return
+        val safeOffset = offsetFrames.coerceAtLeast(0)
+        val updated = cur.copy(startFrameOffset = safeOffset)
+        commitMutation(recordUndo = true, historyLabel = "Move Audio Track") { it.copy(audioTrack = updated) }
+        showStatus(if (safeOffset == 0) "Audio starts at F1" else "Audio shifted to F${safeOffset + 1} (+${safeOffset}f)")
+    }
+
     fun setActiveAudioFade(fadeInMs: Long, fadeOutMs: Long) {
         val p = _uiState.value.project ?: return
         val safeIn = fadeInMs.coerceIn(0L, 4000L)
@@ -2205,13 +2330,80 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val track = AudioEngine.createTrackFromFile(file, "Voiceover $stamp.m4a")
             _uiState.update { it.copy(isBusy = false) }
             if (track != null) {
-                commitMutation(recordUndo = false) { it.copy(audioTrack = track) }
-                audioPlayer.prepare(track)
-                showStatus("Attached voiceover (${"%.1f".format(track.durationMs / 1000f)}s)")
+                commitMutation(recordUndo = true, historyLabel = "Add Voiceover") { it.copy(voiceoverTrack = track) }
+                voiceoverPlayer.prepare(track)
+                showStatus("Attached voiceover track (${"%.1f".format(track.durationMs / 1000f)}s)")
             } else {
                 showStatus("Could not process voiceover")
             }
         }
+    }
+
+    fun toggleVoiceoverMute() {
+        val cur = _uiState.value.project?.voiceoverTrack ?: return
+        val updated = cur.copy(isMuted = !cur.isMuted)
+        commitMutation(recordUndo = false) { it.copy(voiceoverTrack = updated) }
+        voiceoverPlayer.prepare(updated)
+        if (updated.isMuted) voiceoverPlayer.pause()
+    }
+
+    fun setVoiceoverVolume(volume: Float) {
+        val cur = _uiState.value.project?.voiceoverTrack ?: return
+        val updated = cur.copy(volume = volume.coerceIn(0f, 1f))
+        commitMutation(recordUndo = false) { it.copy(voiceoverTrack = updated) }
+        voiceoverPlayer.prepare(updated)
+    }
+
+    fun setVoiceoverTrimRange(trimStartMs: Long, trimEndMs: Long?) {
+        val cur = _uiState.value.project?.voiceoverTrack ?: return
+        val maxMs = cur.durationMs.coerceAtLeast(100L)
+        val safeStart = trimStartMs.coerceIn(0L, maxMs - 50L)
+        val safeEnd = (trimEndMs ?: maxMs).coerceIn(safeStart + 50L, maxMs)
+        val isFull = safeStart == 0L && safeEnd >= maxMs
+        val updated = cur.copy(
+            trimStartMs = if (isFull) 0L else safeStart,
+            trimEndMs = if (isFull) null else safeEnd,
+        )
+        commitMutation(recordUndo = true, historyLabel = "Trim Voiceover") { it.copy(voiceoverTrack = updated) }
+        voiceoverPlayer.prepare(updated)
+        val startSec = String.format(java.util.Locale.US, "%.2fs", updated.effectiveTrimStartMs / 1000f)
+        val endSec = String.format(java.util.Locale.US, "%.2fs", updated.effectiveTrimEndMs / 1000f)
+        showStatus(if (isFull) "Voiceover full length" else "Voiceover trimmed $startSec–$endSec")
+    }
+
+    fun setVoiceoverStartFrameOffset(offsetFrames: Int) {
+        val cur = _uiState.value.project?.voiceoverTrack ?: return
+        val safeOffset = offsetFrames.coerceAtLeast(0)
+        val updated = cur.copy(startFrameOffset = safeOffset)
+        commitMutation(recordUndo = true, historyLabel = "Move Voiceover") { it.copy(voiceoverTrack = updated) }
+        showStatus(if (safeOffset == 0) "Voiceover starts at F1" else "Voiceover shifted to F${safeOffset + 1} (+${safeOffset}f)")
+    }
+
+    fun removeVoiceoverTrack() {
+        voiceoverPlayer.release()
+        commitMutation(recordUndo = true, historyLabel = "Remove Voiceover") { it.copy(voiceoverTrack = null) }
+        showStatus("Removed voiceover track")
+    }
+
+    fun setShowCloudBackupSheet(show: Boolean) {
+        if (show) refreshCloudMediaAudit()
+        _uiState.update { it.copy(showCloudBackupSheet = show) }
+    }
+
+    fun refreshCloudMediaAudit() {
+        val project = _uiState.value.project ?: return
+        val audit = CloudMediaInspector.inspect(project)
+        _uiState.update { it.copy(missingMediaCount = audit.missingPaths.size) }
+    }
+
+    fun recordCloudSyncTimestamp(timestampMs: Long) {
+        val projectId = _uiState.value.project?.id ?: return
+        EditorUiPrefs(getApplication()).saveLastCloudSyncMs(projectId, timestampMs)
+        _uiState.update { it.copy(lastCloudSyncMs = timestampMs, isCloudSyncing = false, cloudSyncError = false) }
+    }
+
+    fun enableCameraTrackOnTimeline() {
+        _uiState.update { it.copy(showCameraTrackOnTimeline = true) }
     }
 
     fun cancelVoiceRecording() {
@@ -2286,6 +2478,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val audioTrimStart = p.audioTrack?.effectiveTrimStartMs ?: 0L
         audioPlayer.startFrom(audioTrimStart + startMs, p.audioTrack)
         audioPlayer.setGain(computeAudioFadeMultiplier(p, initialIdx), p.audioTrack)
+        val voTrimStart = p.voiceoverTrack?.effectiveTrimStartMs ?: 0L
+        voiceoverPlayer.startFrom(voTrimStart + startMs, p.voiceoverTrack)
         playSfxAtFrame(p, initialIdx)
 
         playbackJob = viewModelScope.launch {
@@ -2337,6 +2531,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             }
                             audioPlayer.startFrom(0L, nextProj.audioTrack)
                             audioPlayer.setGain(computeAudioFadeMultiplier(nextProj, 0), nextProj.audioTrack)
+                            voiceoverPlayer.startFrom(nextProj.voiceoverTrack?.effectiveTrimStartMs ?: 0L, nextProj.voiceoverTrack)
                             playSfxAtFrame(nextProj, 0)
                             if (fromBmp != null) {
                                 val stepDelayMs = (1000L / proj.fps.coerceIn(1, 60)).coerceAtLeast(24L)
@@ -2368,6 +2563,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             }
                             audioPlayer.startFrom(0L, firstProj.audioTrack)
                             audioPlayer.setGain(computeAudioFadeMultiplier(firstProj, 0), firstProj.audioTrack)
+                            voiceoverPlayer.startFrom(firstProj.voiceoverTrack?.effectiveTrimStartMs ?: 0L, firstProj.voiceoverTrack)
                             playSfxAtFrame(firstProj, 0)
                         } else {
                             _uiState.update {
@@ -2380,6 +2576,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                                 )
                             }
                             audioPlayer.pause()
+                            voiceoverPlayer.pause()
                             stopAllSfx()
                             break
                         }
@@ -2389,10 +2586,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         val audioTrimStart = proj.audioTrack?.effectiveTrimStartMs ?: 0L
                         audioPlayer.startFrom(audioTrimStart + loopMs, proj.audioTrack)
                         audioPlayer.setGain(computeAudioFadeMultiplier(proj, rStart), proj.audioTrack)
+                        val voTrimStart = proj.voiceoverTrack?.effectiveTrimStartMs ?: 0L
+                        voiceoverPlayer.startFrom(voTrimStart + loopMs, proj.voiceoverTrack)
                         playSfxAtFrame(proj, rStart)
                     } else {
                         _uiState.update { it.copy(isPlaying = false, currentFrameIndex = rStart) }
                         audioPlayer.pause()
+                        voiceoverPlayer.pause()
                         stopAllSfx()
                         break
                     }
@@ -2405,6 +2605,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     } else {
                         audioPlayer.setGain(computeAudioFadeMultiplier(proj, nextIdx), proj.audioTrack)
                     }
+                    val trimmedVoDur = proj.voiceoverTrack?.takeIf { it.hasTrim }?.trimmedDurationMs
+                    if (trimmedVoDur != null && elapsedMs >= trimmedVoDur) {
+                        voiceoverPlayer.pause()
+                    }
                     playSfxAtFrame(proj, nextIdx)
                 }
             }
@@ -2415,6 +2619,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         playbackJob?.cancel()
         playbackJob = null
         audioPlayer.pause()
+        voiceoverPlayer.pause()
         stopAllSfx()
         _uiState.update {
             it.copy(
@@ -2562,6 +2767,43 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun renameLayer(index: Int, newName: String) {
+        val cleaned = newName.trim().take(32)
+        if (cleaned.isEmpty()) return
+        commitMutation(recordUndo = true, historyLabel = "Rename Layer") { p ->
+            val updated = p.layers.toMutableList()
+            val layer = updated.getOrNull(index) ?: return@commitMutation p
+            updated[index] = layer.copy(name = cleaned)
+            p.copy(layers = updated)
+        }
+        showStatus("Renamed layer to \"$cleaned\"")
+    }
+
+    fun toggleViewDrawingsLayer(index: Int) {
+        val p = _uiState.value.project ?: return
+        val layer = p.layers.getOrNull(index) ?: return
+        val cur = _uiState.value.viewDrawingsLayerIndex
+        if (cur == index) {
+            _uiState.update { it.copy(viewDrawingsLayerIndex = null) }
+            showStatus("Showing all layers")
+        } else {
+            _uiState.update {
+                it.copy(
+                    viewDrawingsLayerIndex = index,
+                    activeLayerIndex = index,
+                )
+            }
+            showStatus("Viewing \"${layer.name}\" (other layers onioned)")
+        }
+    }
+
+    fun clearViewDrawingsMode() {
+        if (_uiState.value.viewDrawingsLayerIndex != null) {
+            _uiState.update { it.copy(viewDrawingsLayerIndex = null) }
+            showStatus("Showing all layers")
+        }
+    }
+
     fun deleteLayer(index: Int) {
         val p = _uiState.value.project ?: return
         if (p.layers.size <= 1) {
@@ -2574,9 +2816,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         val nextLayer = _uiState.value.activeLayerIndex
             .coerceIn(0, ((_uiState.value.project?.layers?.size ?: 1) - 1).coerceAtLeast(0))
+        val prevSolo = _uiState.value.viewDrawingsLayerIndex
+        val nextSolo = when {
+            prevSolo == null -> null
+            prevSolo == index -> null
+            prevSolo > index -> prevSolo - 1
+            else -> prevSolo
+        }
         _uiState.update {
             it.copy(
                 activeLayerIndex = nextLayer,
+                viewDrawingsLayerIndex = nextSolo,
                 selectedElementId = null,
                 selectedTimelineCells = emptySet(),
                 showMoveCellsDialog = false,
@@ -2612,9 +2862,45 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             updated.add(target, item)
             proj.copy(layers = updated)
         }
+        val prevSolo = _uiState.value.viewDrawingsLayerIndex
+        val nextSolo = when {
+            prevSolo == null -> null
+            prevSolo == index -> target
+            index < target && prevSolo in (index + 1)..target -> prevSolo - 1
+            target < index && prevSolo in target until index -> prevSolo + 1
+            else -> prevSolo
+        }
         _uiState.update {
             it.copy(
                 activeLayerIndex = target,
+                viewDrawingsLayerIndex = nextSolo,
+                selectedTimelineCells = emptySet(),
+                showMoveCellsDialog = false,
+            )
+        }
+    }
+
+    fun moveLayerTo(fromIndex: Int, toIndex: Int) {
+        val p = _uiState.value.project ?: return
+        if (fromIndex !in p.layers.indices || toIndex !in p.layers.indices || fromIndex == toIndex) return
+        commitMutation(recordUndo = true, historyLabel = "Reorder Layer") { proj ->
+            val updated = proj.layers.toMutableList()
+            val item = updated.removeAt(fromIndex)
+            updated.add(toIndex, item)
+            proj.copy(layers = updated)
+        }
+        val prevSolo = _uiState.value.viewDrawingsLayerIndex
+        val nextSolo = when {
+            prevSolo == null -> null
+            prevSolo == fromIndex -> toIndex
+            fromIndex < toIndex && prevSolo in (fromIndex + 1)..toIndex -> prevSolo - 1
+            toIndex < fromIndex && prevSolo in toIndex until fromIndex -> prevSolo + 1
+            else -> prevSolo
+        }
+        _uiState.update {
+            it.copy(
+                activeLayerIndex = toIndex,
+                viewDrawingsLayerIndex = nextSolo,
                 selectedTimelineCells = emptySet(),
                 showMoveCellsDialog = false,
             )
@@ -2845,7 +3131,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             updated.add((index + 1).coerceAtMost(updated.size), copy)
             proj.copy(layers = updated)
         }
-        _uiState.update { it.copy(activeLayerIndex = (index + 1).coerceAtMost((it.project?.layers?.size ?: 1) - 1)) }
+        val prevSolo = _uiState.value.viewDrawingsLayerIndex
+        val insertIdx = (index + 1).coerceAtMost((_uiState.value.project?.layers?.size ?: 1) - 1)
+        val nextSolo = when {
+            prevSolo == null -> null
+            prevSolo > index -> prevSolo + 1
+            else -> prevSolo
+        }
+        _uiState.update { it.copy(activeLayerIndex = insertIdx, viewDrawingsLayerIndex = nextSolo) }
         showStatus("Duplicated \"${src.name}\"")
     }
 
@@ -2958,7 +3251,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 showStatus("Could not import image")
                 return@launch
             }
-            commitMutation(recordUndo = true) { p ->
+            commitMutation(recordUndo = true, historyLabel = "Add Image Layer") { p ->
                 val bgLayer = LayerData(
                     name = "Photo BG",
                     frames = List(p.frameCount) { FrameData() },
@@ -2966,6 +3259,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 p.copy(layers = listOf(bgLayer) + p.layers)
             }
+            _uiState.update { it.copy(activeLayerIndex = 0) }
             showStatus("Imported image layer")
         }
     }
@@ -3261,11 +3555,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         commitMutation(recordUndo = false) { p -> p.switchToScene(safeIdx) }
         val updated = _uiState.value.project ?: return
         audioPlayer.prepare(updated.audioTrack)
+        voiceoverPlayer.prepare(updated.voiceoverTrack)
         val topLayer = (updated.layers.size - 1).coerceAtLeast(0)
         _uiState.update {
             it.copy(
                 currentFrameIndex = 0,
                 activeLayerIndex = topLayer,
+                viewDrawingsLayerIndex = null,
                 selectedElementId = null,
                 selectedElementIds = emptySet(),
                 selectedTimelineCells = emptySet(),
@@ -3294,6 +3590,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         val updated = _uiState.value.project ?: return
         audioPlayer.prepare(updated.audioTrack)
+        voiceoverPlayer.prepare(updated.voiceoverTrack)
         val topLayer = (updated.layers.size - 1).coerceAtLeast(0)
         _uiState.update {
             it.copy(
@@ -3315,6 +3612,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         val updated = _uiState.value.project ?: return
         audioPlayer.prepare(updated.audioTrack)
+        voiceoverPlayer.prepare(updated.voiceoverTrack)
         _uiState.update {
             it.copy(
                 currentFrameIndex = 0,
@@ -3362,6 +3660,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         val updated = _uiState.value.project ?: return
         audioPlayer.prepare(updated.audioTrack)
+        voiceoverPlayer.prepare(updated.voiceoverTrack)
         _uiState.update {
             it.copy(
                 currentFrameIndex = 0,
@@ -3917,6 +4216,24 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun insertSymbol(symbol: SymbolItem) {
+        if (!symbol.imagePath.isNullOrBlank()) {
+            commitMutation(recordUndo = true, historyLabel = "Insert Photo Asset") { p ->
+                val photoLayer = LayerData(
+                    name = symbol.name.take(24),
+                    frames = List(p.frameCount) { FrameData() },
+                    staticImagePath = symbol.imagePath,
+                )
+                p.copy(layers = p.layers + photoLayer)
+            }
+            _uiState.update {
+                it.copy(
+                    activeLayerIndex = (_uiState.value.project?.layers?.lastIndex ?: 0).coerceAtLeast(0),
+                    showAssetLibrarySheet = false,
+                )
+            }
+            showStatus("Added \"${symbol.name}\" to canvas")
+            return
+        }
         insertElementsToCanvas(
             elements = symbol.elements,
             label = symbol.name,
@@ -4136,6 +4453,98 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             showStatus("Imported photo sticker layer")
+        }
+    }
+
+    fun importEditedPhoto(
+        bitmap: android.graphics.Bitmap,
+        destination: com.example.engine.MediaImportDestination,
+    ) {
+        val project = _uiState.value.project ?: return
+        viewModelScope.launch {
+            val savedPath = repository.saveBitmapAsMediaPng(bitmap, "edited_${project.id}")
+            if (savedPath == null) {
+                showStatus("Could not save edited photo")
+                return@launch
+            }
+            when (destination) {
+                com.example.engine.MediaImportDestination.REFERENCE_WINDOW -> {
+                    commitMutation(recordUndo = false) { it.copy(referenceImagePath = savedPath) }
+                    _uiState.update { it.copy(showReferenceOverlay = true) }
+                    showStatus("Edited photo loaded as reference")
+                }
+                com.example.engine.MediaImportDestination.MY_ASSETS -> {
+                    val count = _uiState.value.symbols.count { !it.imagePath.isNullOrBlank() } + 1
+                    val assetName = "Photo Asset #$count"
+                    val sym = SymbolItem(
+                        name = assetName,
+                        elements = emptyList(),
+                        folder = "Photos",
+                        imagePath = savedPath,
+                    )
+                    val updated = listOf(sym) + _uiState.value.symbols
+                    repository.saveSymbols(updated)
+                    _uiState.update { it.copy(symbols = updated, showAssetLibrarySheet = false) }
+                    showStatus("Saved \"$assetName\" to My Assets")
+                }
+                com.example.engine.MediaImportDestination.CANVAS_STICKER -> {
+                    commitMutation(recordUndo = true, historyLabel = "Add Edited Sticker") { p ->
+                        val stickerLayer = LayerData(
+                            name = "Sticker",
+                            frames = List(p.frameCount) { FrameData() },
+                            staticImagePath = savedPath,
+                        )
+                        p.copy(layers = p.layers + stickerLayer)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            activeLayerIndex = (_uiState.value.project?.layers?.lastIndex ?: 0).coerceAtLeast(0),
+                            showAssetLibrarySheet = false,
+                        )
+                    }
+                    showStatus("Added edited sticker to canvas")
+                }
+                com.example.engine.MediaImportDestination.CANVAS_LAYER -> {
+                    commitMutation(recordUndo = true, historyLabel = "Add Edited Photo") { p ->
+                        val bgLayer = LayerData(
+                            name = "Photo BG",
+                            frames = List(p.frameCount) { FrameData() },
+                            staticImagePath = savedPath,
+                        )
+                        p.copy(layers = listOf(bgLayer) + p.layers)
+                    }
+                    _uiState.update { it.copy(activeLayerIndex = 0) }
+                    showStatus("Added edited photo layer")
+                }
+                com.example.engine.MediaImportDestination.BOTH_CANVAS_AND_ASSET -> {
+                    val count = _uiState.value.symbols.count { !it.imagePath.isNullOrBlank() } + 1
+                    val assetName = "Photo Asset #$count"
+                    val sym = SymbolItem(
+                        name = assetName,
+                        elements = emptyList(),
+                        folder = "Photos",
+                        imagePath = savedPath,
+                    )
+                    val updated = listOf(sym) + _uiState.value.symbols
+                    repository.saveSymbols(updated)
+                    commitMutation(recordUndo = true, historyLabel = "Add Photo & Asset") { p ->
+                        val photoLayer = LayerData(
+                            name = assetName,
+                            frames = List(p.frameCount) { FrameData() },
+                            staticImagePath = savedPath,
+                        )
+                        p.copy(layers = p.layers + photoLayer)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            symbols = updated,
+                            activeLayerIndex = (_uiState.value.project?.layers?.lastIndex ?: 0).coerceAtLeast(0),
+                            showAssetLibrarySheet = false,
+                        )
+                    }
+                    showStatus("Added to canvas & My Assets")
+                }
+            }
         }
     }
 
@@ -4451,6 +4860,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleMotionHeatmap() = _uiState.update { it.copy(showMotionHeatmap = !it.showMotionHeatmap) }
     fun toggleRigOverlay() = _uiState.update { it.copy(showRigOverlay = !it.showRigOverlay) }
     fun toggleMiniPreview() = _uiState.update { it.copy(showMiniPreview = !it.showMiniPreview) }
+    fun toggleLiveMirror() = _uiState.update { it.copy(showLiveMirror = !it.showLiveMirror) }
     fun toggleRadialMenu() = _uiState.update { it.copy(showRadialMenu = !it.showRadialMenu) }
     fun setShowRadialMenu(show: Boolean) = _uiState.update { it.copy(showRadialMenu = show) }
     fun setShowLayerFxMode(enabled: Boolean) = _uiState.update { it.copy(showLayerFxMode = enabled) }
@@ -5388,6 +5798,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val finalProject = working.switchToScene(firstNewSceneIdx)
                 commitMutation(recordUndo = true, historyLabel = "AI Animatic") { finalProject }
                 audioPlayer.prepare(finalProject.audioTrack)
+                voiceoverPlayer.prepare(finalProject.voiceoverTrack)
 
                 val summary = buildString {
                     append("Built \"${plan.title}\" with $createdCount scenes")
@@ -5876,6 +6287,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         recordingTimerJob?.cancel()
         voiceRecorder.cancel()
         audioPlayer.release()
+        voiceoverPlayer.release()
         autoSaveJob?.cancel()
         super.onCleared()
     }

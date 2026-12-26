@@ -8,8 +8,10 @@ import com.example.data.model.LayerData
 import com.example.data.model.ProjectData
 import com.example.data.model.SceneMarker
 import com.example.data.model.SfxClip
+import com.example.engine.AudioMixerEngine
 import com.example.ui.components.TrimAccentAmber
 import com.example.ui.components.collectSnapTargets
+import com.example.ui.components.detectLayerTypeBadge
 import com.example.ui.components.computeClipDurationSeconds
 import com.example.ui.components.computeClipExpandedCount
 import com.example.ui.components.computeExpandedFrameStart
@@ -293,5 +295,63 @@ class TimelineTrimHandlesTest {
         // Sync All uses project loop range
         assertEquals(1 to 8, project.trimmedRangeForExport(activeLayerIndex = 1, linkTrimAllLayers = true))
         assertEquals(1 to 8, project.resolveExportFrameRange(activeLayerIndex = 1, linkTrimAllLayers = true, exportTrimmedOnly = true))
+    }
+
+    @Test
+    fun voiceoverTrack_persistsIndependentlyAndMixesAlongsideMusicAndSfx() {
+        val music = AudioTrackData(
+            filePath = "/tmp/music.m4a",
+            displayName = "Backing Track",
+            durationMs = 5000L,
+            volume = 0.8f,
+        )
+        val vo = AudioTrackData(
+            filePath = "/tmp/vo.m4a",
+            displayName = "Voiceover 1.m4a",
+            durationMs = 3000L,
+            volume = 1.0f,
+            trimStartMs = 200L,
+            trimEndMs = 2500L,
+        )
+        val sfx = SfxClip(
+            filePath = "/tmp/boom.m4a",
+            displayName = "Boom",
+            frameIndex = 2,
+        )
+        val project = ProjectData(
+            title = "MultiTrackAudio",
+            frameCount = 12,
+            fps = 12,
+            layers = listOf(LayerData(name = "Main", frames = List(12) { FrameData() })),
+            audioTrack = music,
+            voiceoverTrack = vo,
+            sfxClips = listOf(sfx),
+        )
+
+        val restored = AnimationJsonSerializer.fromJson(AnimationJsonSerializer.toJson(project))
+        assertEquals("/tmp/music.m4a", restored.audioTrack?.filePath)
+        assertEquals("/tmp/vo.m4a", restored.voiceoverTrack?.filePath)
+        assertEquals(200L, restored.voiceoverTrack?.trimStartMs)
+        assertEquals(2500L, restored.voiceoverTrack?.trimEndMs)
+        assertEquals(1, restored.sfxClips.size)
+
+        val (scheduled, _) = AudioMixerEngine.buildSchedule(restored, exportFps = 12, exportAllScenes = false)
+        assertEquals(3, scheduled.size)
+        assertTrue(scheduled.any { it.filePath == "/tmp/music.m4a" })
+        assertTrue(scheduled.any { it.filePath == "/tmp/vo.m4a" && it.trimStartMs == 200L })
+        assertTrue(scheduled.any { it.filePath == "/tmp/boom.m4a" })
+    }
+
+    @Test
+    fun detectLayerTypeBadge_identifiesVideoBackgroundTextAndDrawingLayers() {
+        val drawLayer = LayerData(name = "Layer 1", frames = List(2) { FrameData() })
+        val textLayer = LayerData(name = "Text", frames = List(2) { FrameData() })
+        val bgLayer = LayerData(name = "Photo BG", frames = List(2) { FrameData() }, staticImagePath = "/tmp/bg.png")
+        val videoLayer = LayerData(name = "Rotoscope Video", frames = List(2) { FrameData() })
+
+        assertNull(detectLayerTypeBadge(drawLayer))
+        assertEquals("TXT", detectLayerTypeBadge(textLayer)?.first)
+        assertEquals("BG", detectLayerTypeBadge(bgLayer)?.first)
+        assertEquals("VID", detectLayerTypeBadge(videoLayer)?.first)
     }
 }

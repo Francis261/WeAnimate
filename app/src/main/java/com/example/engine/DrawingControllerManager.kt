@@ -14,8 +14,11 @@ import com.example.data.model.ControllerPreset
 import com.example.data.model.ControllerType
 import com.example.data.model.DirectionalControllerConfig
 import com.example.data.model.DoubleClickAction
+import com.example.data.model.DrawingTool
 import com.example.data.model.HybridControllerConfig
+import com.example.data.model.NormalizedPoint
 import com.example.data.model.PrecisionControllerConfig
+import com.example.data.model.SelectMode
 import com.example.data.model.StrokeAssistanceConfig
 import com.example.data.model.StrokeElement
 import com.example.data.model.UniversalControllerSettings
@@ -67,8 +70,79 @@ class DrawingControllerManager(context: Context) {
         private set
     var canRedoLiveMove by mutableStateOf(false)
         private set
+    var activeLassoPolygon by mutableStateOf<List<NormalizedPoint>>(emptyList())
+        private set
+    var activeTool by mutableStateOf(DrawingTool.DRAW)
+        private set
+    var activeSelectMode by mutableStateOf(SelectMode.STROKE)
+        private set
+    var isLassoActive by mutableStateOf(false)
+        private set
+    var isSelectDragActive by mutableStateOf(false)
+        private set
 
+    private val rawLassoPoints = mutableListOf<NormalizedPoint>()
     private var lastStrokeMoveMs: Long = 0L
+
+    // Tool-specific callbacks bound from VirtualControllerOverlayHost
+    private var boundOnLassoCommit: ((List<NormalizedPoint>) -> Unit)? = null
+    private var boundOnFillTap: ((Float, Float) -> Unit)? = null
+    private var boundOnEyedropperTap: ((Float, Float) -> Unit)? = null
+    private var boundOnSelectTap: ((Float, Float) -> Unit)? = null
+    private var boundOnSelectDrag: ((Float, Float) -> Unit)? = null
+    private var boundOnSelectDragStart: (() -> Unit)? = null
+    private var boundOnTextTap: ((Float, Float) -> Unit)? = null
+    private var boundHasSelectedElement: (() -> Boolean)? = null
+    private var selectDragCheckpointRecorded: Boolean = false
+
+    fun bindToolContext(
+        tool: DrawingTool,
+        selectMode: SelectMode,
+        onLassoCommit: (List<NormalizedPoint>) -> Unit,
+        onFillTap: (Float, Float) -> Unit,
+        onEyedropperTap: (Float, Float) -> Unit,
+        onSelectTap: (Float, Float) -> Unit,
+        onSelectDrag: (Float, Float) -> Unit,
+        onSelectDragStart: () -> Unit,
+        onTextTap: (Float, Float) -> Unit,
+        hasSelectedElement: () -> Boolean,
+    ) {
+        if (activeTool != tool || activeSelectMode != selectMode) {
+            if (isLassoActive || isSelectDragActive) {
+                cancelActiveStroke()
+            }
+            activeTool = tool
+            activeSelectMode = selectMode
+        }
+        boundOnLassoCommit = onLassoCommit
+        boundOnFillTap = onFillTap
+        boundOnEyedropperTap = onEyedropperTap
+        boundOnSelectTap = onSelectTap
+        boundOnSelectDrag = onSelectDrag
+        boundOnSelectDragStart = onSelectDragStart
+        boundOnTextTap = onTextTap
+        boundHasSelectedElement = hasSelectedElement
+    }
+
+    fun triggerBoundFill(x: Float, y: Float) { boundOnFillTap?.invoke(x, y) }
+    fun triggerBoundEyedropper(x: Float, y: Float) { boundOnEyedropperTap?.invoke(x, y) }
+    fun triggerBoundSelect(x: Float, y: Float) { boundOnSelectTap?.invoke(x, y) }
+
+    /** Short badge text for the virtual cursor & controller status reflecting the active tool. */
+    fun activeToolCursorLabel(): String = when {
+        isEraseMode || activeTool == DrawingTool.ERASER -> "ERASE"
+        activeTool == DrawingTool.SHAPES -> "SHAPE"
+        activeTool == DrawingTool.SELECT -> when (activeSelectMode) {
+            SelectMode.LASSO -> if (isLassoActive) "LASSO…" else "LASSO"
+            SelectMode.LAYER -> if (isSelectDragActive) "MOVE LYR" else "LAYER"
+            SelectMode.STROKE -> if (isSelectDragActive) "DRAG…" else "SELECT"
+        }
+        activeTool == DrawingTool.FILL -> "FILL"
+        activeTool == DrawingTool.EYEDROPPER -> "PICK"
+        activeTool == DrawingTool.TEXT -> "TEXT"
+        activeTool == DrawingTool.DRAW -> "DRAW"
+        else -> activeTool.name.take(5)
+    }
 
     private fun syncLiveHistoryFlags() {
         canUndoLiveMove = dispatcher.canUndoLiveMove
@@ -232,9 +306,25 @@ class DrawingControllerManager(context: Context) {
         }
         val mapped = CanvasCoordinateMapper.deltaNormToCanvasNorm(dxNorm, dyNorm, viewportTransform, canvasRelative)
         val clamped = CanvasCoordinateMapper.clampCursor(cursorX + mapped.x, cursorY + mapped.y)
+        val actualDx = clamped.x - cursorX
+        val actualDy = clamped.y - cursorY
         cursorX = clamped.x
         cursorY = clamped.y
-        if (dispatcher.isStrokeActive) {
+        if (isLassoActive) {
+            if (LassoEngine.appendFreehandPoint(rawLassoPoints, NormalizedPoint(cursorX, cursorY, 1f))) {
+                activeLassoPolygon = rawLassoPoints.toList()
+            }
+            lastStrokeMoveMs = now
+        } else if (isSelectDragActive) {
+            if (kotlin.math.abs(actualDx) > 0.0004f || kotlin.math.abs(actualDy) > 0.0004f) {
+                if (!selectDragCheckpointRecorded) {
+                    boundOnSelectDragStart?.invoke()
+                    selectDragCheckpointRecorded = true
+                }
+                boundOnSelectDrag?.invoke(actualDx, actualDy)
+            }
+            lastStrokeMoveMs = now
+        } else if (dispatcher.isStrokeActive) {
             dispatcher.moveStroke(
                 normX = cursorX,
                 normY = cursorY,
@@ -260,31 +350,104 @@ class DrawingControllerManager(context: Context) {
         }
     }
 
-    // Stroke lifecycle
+    // Stroke / tool-aware action lifecycle
     fun beginStroke(
         brush: DrawingInputDispatcher.BrushSnapshot,
         forceErase: Boolean = isEraseMode,
         onSmudgeStart: (Float, Float) -> Unit = { _, _ -> },
     ) {
         markInteraction()
-        isDrawingHeld = true
-        lastStrokeMoveMs = System.currentTimeMillis()
-        dispatcher.beginStroke(
-            normX = cursorX,
-            normY = cursorY,
-            brush = brush,
-            assistance = _store.value.strokeAssistance,
-            extraStabilization = activeExtraStabilization(),
-            forceErase = forceErase,
-            onPreviewChanged = { activeVirtualStroke = it },
-            onSmudgeStart = onSmudgeStart,
-        )
-        syncLiveHistoryFlags()
+        val effectiveTool = if (forceErase) DrawingTool.ERASER else brush.tool
+        when (effectiveTool) {
+            DrawingTool.SELECT -> {
+                isDrawingHeld = true
+                lastStrokeMoveMs = System.currentTimeMillis()
+                when (activeSelectMode) {
+                    SelectMode.LASSO -> {
+                        rawLassoPoints.clear()
+                        LassoEngine.appendFreehandPoint(rawLassoPoints, NormalizedPoint(cursorX, cursorY, 1f))
+                        activeLassoPolygon = rawLassoPoints.toList()
+                        isLassoActive = true
+                        isSelectDragActive = false
+                    }
+                    SelectMode.STROKE -> {
+                        boundOnSelectTap?.invoke(cursorX, cursorY)
+                        isSelectDragActive = true
+                        isLassoActive = false
+                        selectDragCheckpointRecorded = false
+                    }
+                    SelectMode.LAYER -> {
+                        isSelectDragActive = true
+                        isLassoActive = false
+                        selectDragCheckpointRecorded = false
+                    }
+                }
+            }
+            DrawingTool.FILL -> {
+                boundOnFillTap?.invoke(cursorX, cursorY)
+                isDrawingHeld = false
+                isDrawLocked = false
+            }
+            DrawingTool.EYEDROPPER -> {
+                boundOnEyedropperTap?.invoke(cursorX, cursorY)
+                isDrawingHeld = false
+                isDrawLocked = false
+            }
+            DrawingTool.TEXT -> {
+                if (boundHasSelectedElement?.invoke() == true) {
+                    isDrawingHeld = true
+                    isSelectDragActive = true
+                    selectDragCheckpointRecorded = false
+                } else {
+                    boundOnTextTap?.invoke(cursorX, cursorY)
+                    isDrawingHeld = false
+                    isDrawLocked = false
+                }
+            }
+            DrawingTool.DRAW, DrawingTool.ERASER, DrawingTool.SHAPES -> {
+                isDrawingHeld = true
+                isLassoActive = false
+                isSelectDragActive = false
+                lastStrokeMoveMs = System.currentTimeMillis()
+                dispatcher.beginStroke(
+                    normX = cursorX,
+                    normY = cursorY,
+                    brush = brush,
+                    assistance = _store.value.strokeAssistance,
+                    extraStabilization = activeExtraStabilization(),
+                    forceErase = forceErase,
+                    onPreviewChanged = { activeVirtualStroke = it },
+                    onSmudgeStart = onSmudgeStart,
+                )
+                syncLiveHistoryFlags()
+            }
+            else -> {
+                // Non-canvas tools (Audio, Camera, Guides, Layers, etc.): avoid accidental ink strokes.
+                isDrawingHeld = false
+                isDrawLocked = false
+            }
+        }
     }
 
     fun endStroke(onCommit: (StrokeElement) -> Unit) {
         isDrawingHeld = false
         lastStrokeMoveMs = 0L
+        if (isLassoActive) {
+            isLassoActive = false
+            val raw = rawLassoPoints.toList()
+            rawLassoPoints.clear()
+            activeLassoPolygon = emptyList()
+            if (raw.size >= 3) {
+                val smoothed = LassoEngine.smoothLassoPoints(raw)
+                boundOnLassoCommit?.invoke(smoothed)
+            }
+            return
+        }
+        if (isSelectDragActive) {
+            isSelectDragActive = false
+            selectDragCheckpointRecorded = false
+            return
+        }
         dispatcher.endStroke(
             assistance = _store.value.strokeAssistance,
             onPreviewChanged = { activeVirtualStroke = it },
@@ -296,6 +459,11 @@ class DrawingControllerManager(context: Context) {
     fun cancelActiveStroke() {
         isDrawingHeld = false
         isDrawLocked = false
+        isLassoActive = false
+        isSelectDragActive = false
+        selectDragCheckpointRecorded = false
+        rawLassoPoints.clear()
+        activeLassoPolygon = emptyList()
         lastStrokeMoveMs = 0L
         dispatcher.cancelStroke { activeVirtualStroke = it }
         syncLiveHistoryFlags()
@@ -339,18 +507,31 @@ class DrawingControllerManager(context: Context) {
         onSmudgeStart: (Float, Float) -> Unit = { _, _ -> },
     ) {
         markInteraction()
+        // Instant single-tap tools never stay "locked"
+        if (!erase && (brush.tool == DrawingTool.FILL || brush.tool == DrawingTool.EYEDROPPER)) {
+            beginStroke(brush, forceErase = false, onSmudgeStart = onSmudgeStart)
+            return
+        }
+        if (!erase && brush.tool == DrawingTool.TEXT && boundHasSelectedElement?.invoke() != true) {
+            beginStroke(brush, forceErase = false, onSmudgeStart = onSmudgeStart)
+            return
+        }
         val activeIsErase = activeVirtualStroke?.isEraser ?: isEraseMode
-        val sameModeActive = (isDrawLocked || isDrawingHeld || dispatcher.isStrokeActive) && activeIsErase == erase
+        val sameModeActive = (isDrawLocked || isDrawingHeld || dispatcher.isStrokeActive || isLassoActive || isSelectDragActive) &&
+            (activeIsErase == erase || (!erase && (isLassoActive || isSelectDragActive)))
         if (sameModeActive) {
             isDrawLocked = false
             endStroke(onCommit)
         } else {
-            if (dispatcher.isStrokeActive) {
+            if (dispatcher.isStrokeActive || isLassoActive || isSelectDragActive) {
                 endStroke(onCommit)
             }
             isEraseMode = erase
             isDrawLocked = true
             beginStroke(brush, forceErase = erase, onSmudgeStart = onSmudgeStart)
+            if (!isDrawingHeld) {
+                isDrawLocked = false
+            }
         }
     }
 
@@ -369,7 +550,21 @@ class DrawingControllerManager(context: Context) {
     ) {
         markInteraction()
         when (action) {
-            ClickAction.DRAW_STROKE -> dispatcher.dispatchDot(cursorX, cursorY, brush, forceErase = false, onCommit = onCommit)
+            ClickAction.DRAW_STROKE -> when (brush.tool) {
+                DrawingTool.FILL -> onFillTap(cursorX, cursorY)
+                DrawingTool.EYEDROPPER -> onEyedropperTap(cursorX, cursorY)
+                DrawingTool.SELECT -> {
+                    if (activeSelectMode == SelectMode.LASSO) {
+                        toggleModeStrokeLock(erase = false, brush = brush, onCommit = onCommit)
+                    } else {
+                        onSelectTap(cursorX, cursorY)
+                    }
+                }
+                DrawingTool.TEXT -> boundOnTextTap?.invoke(cursorX, cursorY)
+                DrawingTool.DRAW, DrawingTool.ERASER, DrawingTool.SHAPES ->
+                    dispatcher.dispatchDot(cursorX, cursorY, brush, forceErase = false, onCommit = onCommit)
+                else -> Unit
+            }
             ClickAction.ERASE_TAP -> dispatcher.dispatchDot(cursorX, cursorY, brush, forceErase = true, onCommit = onCommit)
             ClickAction.FILL_TAP -> onFillTap(cursorX, cursorY)
             ClickAction.EYEDROPPER -> onEyedropperTap(cursorX, cursorY)

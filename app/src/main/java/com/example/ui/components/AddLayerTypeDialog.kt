@@ -197,10 +197,10 @@ fun AddLayerTypeDialog(
                     )
                     LayerOptionRow(
                         title = "Voiceover (Mic)",
-                        subtitle = "Record your voice directly onto the audio track",
+                        subtitle = "Record voiceover onto its own Mic track",
                         badge = "Mic",
                         icon = Icons.Rounded.Mic,
-                        accent = BrandPink,
+                        accent = Color(0xFFFF5C8A),
                         testTag = "add_layer_option_voice",
                         onClick = onSelectVoiceover,
                     )

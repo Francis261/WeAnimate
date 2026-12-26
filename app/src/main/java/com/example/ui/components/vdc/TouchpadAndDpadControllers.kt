@@ -199,12 +199,13 @@ fun VirtualTouchpadSurface(
                                 manager.toggleEraseMode()
                                 lastTapMs = 0L
                             } else if (latestCfg.singleTapEnabled) {
-                                manager.dispatcher.dispatchDot(
-                                    manager.cursorX,
-                                    manager.cursorY,
-                                    latestBrush(),
-                                    forceErase = manager.isEraseMode,
+                                manager.dispatchClickAction(
+                                    action = if (manager.isEraseMode) com.example.data.model.ClickAction.ERASE_TAP else com.example.data.model.ClickAction.DRAW_STROKE,
+                                    brush = latestBrush(),
                                     onCommit = latestCommit,
+                                    onFillTap = { x, y -> manager.triggerBoundFill(x, y) },
+                                    onEyedropperTap = { x, y -> manager.triggerBoundEyedropper(x, y) },
+                                    onSelectTap = { x, y -> manager.triggerBoundSelect(x, y) },
                                 )
                                 lastTapMs = now
                             }

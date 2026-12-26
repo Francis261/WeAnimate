@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.ControllerType
 import com.example.data.model.CursorShape
 import com.example.data.model.LoupePosition
+import com.example.data.model.NormalizedPoint
 import com.example.data.model.ProjectData
 import com.example.data.model.VirtualControllerStore
 import com.example.engine.CanvasRenderer
@@ -47,6 +48,8 @@ fun VirtualCanvasCursorLayer(
     brushSizeNorm: Float,
     isPlaying: Boolean,
     revision: Int,
+    soloLayerIndex: Int? = null,
+    activeLassoPolygon: List<NormalizedPoint> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     if (!store.enabled) return
@@ -59,11 +62,15 @@ fun VirtualCanvasCursorLayer(
 
     val cx = manager.cursorX
     val cy = manager.cursorY
-    val drawing = manager.isDrawingHeld || manager.isDrawLocked
-    val erasing = manager.isEraseMode
+    val drawing = manager.isDrawingHeld || manager.isDrawLocked || manager.isLassoActive || manager.isSelectDragActive
+    val erasing = manager.isEraseMode || manager.activeTool == com.example.data.model.DrawingTool.ERASER
 
     val cursorColor = when {
         erasing -> Color(0xFFFF6B6B)
+        manager.activeTool == com.example.data.model.DrawingTool.SELECT && manager.activeSelectMode == com.example.data.model.SelectMode.LASSO -> Color(0xFF00E5A3)
+        manager.activeTool == com.example.data.model.DrawingTool.FILL -> Color(0xFFFFB800)
+        manager.activeTool == com.example.data.model.DrawingTool.EYEDROPPER -> Color(0xFF00D4FF)
+        manager.activeTool == com.example.data.model.DrawingTool.TEXT -> Color(0xFFFFD166)
         store.selectedType == ControllerType.MOUSE -> Color(store.mouse.cursorColorArgb)
         store.selectedType == ControllerType.PRECISION -> Color(store.precision.theme.accentArgb)
         store.selectedType == ControllerType.JOYSTICK -> Color(store.joystick.theme.accentArgb)
@@ -163,6 +170,27 @@ fun VirtualCanvasCursorLayer(
                 }
             }
         }
+        val showToolBadge = erasing || manager.activeTool != com.example.data.model.DrawingTool.DRAW || manager.isLassoActive || manager.isSelectDragActive
+        if (showToolBadge && !isPlaying) {
+            BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+                val badgeX = (cx * constraints.maxWidth + 24f).roundToInt().coerceIn(8, (constraints.maxWidth - 96).coerceAtLeast(8))
+                val badgeY = (cy * constraints.maxHeight + 24f).roundToInt().coerceIn(8, (constraints.maxHeight - 36).coerceAtLeast(8))
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color(0xDD0E1018),
+                    border = BorderStroke(1.dp, cursorColor.copy(alpha = 0.85f)),
+                    modifier = Modifier.offset { IntOffset(badgeX, badgeY) },
+                ) {
+                    androidx.compose.material3.Text(
+                        text = manager.activeToolCursorLabel(),
+                        color = cursorColor,
+                        fontSize = androidx.compose.ui.unit.TextUnit(8.5f, androidx.compose.ui.unit.TextUnitType.Sp),
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
     }
 
     // Magnified real-canvas loupe preview for Precision Controller
@@ -212,6 +240,8 @@ fun VirtualCanvasCursorLayer(
                                     includeGrid = project.showGrid,
                                     activeLayerIndex = activeLayerIndex,
                                     activeStroke = manager.activeVirtualStroke,
+                                    lassoPolygon = activeLassoPolygon,
+                                    soloLayerIndex = soloLayerIndex,
                                     applyCamera = false,
                                 )
                                 nc.restore()

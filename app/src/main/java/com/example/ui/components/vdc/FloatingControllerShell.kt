@@ -117,6 +117,8 @@ fun FloatingControllerShell(
     store: VirtualControllerStore,
     onAction: (ControllerAction) -> Unit,
     showUniversalStrip: Boolean = true,
+    selectedCount: Int = 0,
+    onSelectionAction: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
@@ -379,6 +381,44 @@ fun FloatingControllerShell(
                                         modifier = Modifier.size(16.dp),
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // Contextual selection quick-action chips when 1+ elements are selected
+                if (selectedCount > 0 && onSelectionAction != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.testTag("vdc_selection_chips_row"),
+                    ) {
+                        val chips = listOf(
+                            Triple("extract", "Layer+", Color(0xFF3E95FF)),
+                            Triple("flip", "Flip", TextPrimary),
+                            Triple("dup", "Dup", Color(0xFF00E5A3)),
+                            Triple("del", "Del", Color(0xFFFF6B6B)),
+                        )
+                        chips.forEach { (id, label, tint) ->
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = tint.copy(alpha = 0.16f),
+                                border = BorderStroke(0.6.dp, tint.copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        manager.markInteraction()
+                                        onSelectionAction(id)
+                                    }
+                                    .testTag("vdc_sel_chip_$id"),
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = tint,
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                )
                             }
                         }
                     }

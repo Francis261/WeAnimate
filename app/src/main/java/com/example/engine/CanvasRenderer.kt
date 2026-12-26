@@ -202,7 +202,8 @@ object CanvasRenderer {
     }
 
     fun computeElementBounds(el: StrokeElement): RectF? {
-        if (el.fillColorArgb != null || el.fillBitmapPath != null || el.points.isEmpty()) return null
+        if (el.isEraser || el.fillBitmapPath != null || el.points.isEmpty()) return null
+        if (el.fillColorArgb != null && el.points.size < 2) return null
         if (el.textContent != null) {
             val p = el.points.first()
             val m = computeTextMetricsNorm(el) ?: return null
@@ -370,7 +371,8 @@ object CanvasRenderer {
 
         val hits = linkedSetOf<String>()
         for (el in frame.elements) {
-            if (el.isEraser || el.fillColorArgb != null || el.fillBitmapPath != null || el.points.isEmpty()) continue
+            if (el.isEraser || el.fillBitmapPath != null || el.points.isEmpty()) continue
+            if (el.fillColorArgb != null && el.points.size < 2) continue
             val cx = el.points.sumOf { it.x.toDouble() }.toFloat() / el.points.size
             val cy = el.points.sumOf { it.y.toDouble() }.toFloat() / el.points.size
             if (pointInPolygon(cx, cy, localPoly) || el.points.any { pointInPolygon(it.x, it.y, localPoly) }) {
@@ -394,11 +396,15 @@ object CanvasRenderer {
         selectedElementId: String? = null,
         selectedElementIds: Set<String> = emptySet(),
         lassoPolygon: List<NormalizedPoint> = emptyList(),
+        lassoDashPhase: Float = 0f,
+        soloLayerIndex: Int? = null,
         applyCamera: Boolean = false,
         showCameraViewfinder: Boolean = false,
         showGuides: Boolean = false,
         showMotionHeatmap: Boolean = false,
         showRigOverlay: Boolean = false,
+        activeDrawingColorArgb: Long? = null,
+        isDrawingNow: Boolean = false,
     ) {
         canvas.drawColor(project.backgroundColorArgb.toInt())
 
@@ -413,18 +419,27 @@ object CanvasRenderer {
         }
 
         val safeActiveIdx = activeLayerIndex.coerceIn(0, (project.layers.size - 1).coerceAtLeast(0))
+        val validSoloIdx = soloLayerIndex?.takeIf { it in project.layers.indices }
         val drawOnionBehind = includeOnionSkin && project.onionSkin.enabled && !project.onionSkin.drawOnTop
 
         project.layers.forEachIndexed { idx, layer ->
-            if (!layer.isVisible) return@forEachIndexed
+            if (validSoloIdx != null) {
+                // In View Drawings mode, always display the soloed layer even if hidden;
+                // render all other visible layers as soft onion-skinned ghost silhouettes.
+                if (idx != validSoloIdx && !layer.isVisible) return@forEachIndexed
+            } else {
+                if (!layer.isVisible) return@forEachIndexed
+            }
             if (!layer.isFrameInTrimRange(frameIndex, project.frameCount)) return@forEachIndexed
 
+            val isSoloGhost = validSoloIdx != null && idx != validSoloIdx
             val layerCamSave = canvas.save()
             if (cam != null) {
                 applyParallaxCameraTransform(canvas, cam, layer.parallaxDepth, width, height)
             }
 
-            if (drawOnionBehind && idx == safeActiveIdx) {
+            val isOnionTarget = if (validSoloIdx != null) idx == validSoloIdx else idx == safeActiveIdx
+            if (drawOnionBehind && isOnionTarget) {
                 drawOnionSkinsForLayer(canvas, layer, frameIndex, project.frameCount, width, height, project.onionSkin)
             }
 
@@ -432,11 +447,18 @@ object CanvasRenderer {
                 expandWithSymmetry(activeStroke, project.symmetryMode)
             } else emptyList()
 
-            val maskLayer = if (layer.clipToLayerBelow && idx > 0) {
+            val maskLayer = if (!isSoloGhost && layer.clipToLayerBelow && idx > 0) {
                 project.layers.getOrNull(idx - 1)?.takeIf { it.isVisible }
             } else null
 
             val resolvedTransform = SceneSequenceEngine.resolveHierarchyTransform(project.layers, idx, frameIndex)
+
+            val ghostTintArgb: Long? = when {
+                !isSoloGhost -> null
+                idx < validSoloIdx!! -> 0xFF3E95FF // layers behind tinted cool blue onion
+                else -> 0xFFFFB800                 // layers in front tinted warm amber onion
+            }
+            val effectiveAlpha = if (isSoloGhost) (layer.opacity * 0.24f).coerceIn(0.08f, 0.28f) else layer.opacity
 
             drawLayerFrame(
                 canvas = canvas,
@@ -444,17 +466,17 @@ object CanvasRenderer {
                 frameIndex = frameIndex,
                 width = width,
                 height = height,
-                tintColorArgb = null,
-                alphaMultiplier = layer.opacity,
+                tintColorArgb = ghostTintArgb,
+                alphaMultiplier = effectiveAlpha,
                 activeStrokes = liveStrokes,
-                selectedElementIds = if (idx == safeActiveIdx) {
+                selectedElementIds = if (idx == safeActiveIdx && !isSoloGhost) {
                     if (selectedElementId != null) selectedElementIds + selectedElementId else selectedElementIds
                 } else emptySet(),
                 maskSourceLayer = maskLayer,
                 overrideTransform = resolvedTransform,
             )
 
-            if (includeOnionSkin && project.onionSkin.enabled && project.onionSkin.drawOnTop && idx == safeActiveIdx) {
+            if (includeOnionSkin && project.onionSkin.enabled && project.onionSkin.drawOnTop && isOnionTarget) {
                 drawOnionSkinsForLayer(canvas, layer, frameIndex, project.frameCount, width, height, project.onionSkin)
             }
 
@@ -469,24 +491,64 @@ object CanvasRenderer {
         }
 
         if (lassoPolygon.size >= 2) {
-            val lPath = Path()
-            lPath.moveTo(lassoPolygon.first().x * width, lassoPolygon.first().y * height)
-            for (i in 1 until lassoPolygon.size) {
-                lPath.lineTo(lassoPolygon[i].x * width, lassoPolygon[i].y * height)
-            }
-            if (lassoPolygon.size >= 3) lPath.close()
+            val lPath = LassoEngine.buildSmoothPath(lassoPolygon, width, height, closed = lassoPolygon.size >= 3)
             val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(38, 255, 31, 113)
+                color = Color.argb(38, 0, 229, 163)
                 style = Paint.Style.FILL
             }
-            val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#FF1F71")
+            val haloP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(170, 10, 14, 22)
+                style = Paint.Style.STROKE
+                strokeWidth = 5.5f
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+            val dashP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#00E5A3")
                 style = Paint.Style.STROKE
                 strokeWidth = 3f
-                pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+                pathEffect = DashPathEffect(floatArrayOf(14f, 10f), lassoDashPhase)
             }
-            canvas.drawPath(lPath, fillP)
-            canvas.drawPath(lPath, strokeP)
+            if (lassoPolygon.size >= 3) {
+                canvas.drawPath(lPath, fillP)
+            }
+            canvas.drawPath(lPath, haloP)
+            canvas.drawPath(lPath, dashP)
+
+            // Faint closing preview chord between active tip and start anchor while drawing
+            if (lassoPolygon.size >= 2) {
+                val first = lassoPolygon.first()
+                val last = lassoPolygon.last()
+                val closeGuideP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(150, 255, 255, 255)
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1.8f
+                    pathEffect = DashPathEffect(floatArrayOf(6f, 6f), 0f)
+                }
+                canvas.drawLine(last.x * width, last.y * height, first.x * width, first.y * height, closeGuideP)
+            }
+
+            // Crisp start & live tip anchor dots
+            val firstPt = lassoPolygon.first()
+            val dotHalo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(220, 10, 14, 22)
+                style = Paint.Style.FILL
+            }
+            val startFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                style = Paint.Style.FILL
+            }
+            val tipFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#00E5A3")
+                style = Paint.Style.FILL
+            }
+            canvas.drawCircle(firstPt.x * width, firstPt.y * height, 7.5f, dotHalo)
+            canvas.drawCircle(firstPt.x * width, firstPt.y * height, 5f, startFill)
+            val tipPt = lassoPolygon.last()
+            canvas.drawCircle(tipPt.x * width, tipPt.y * height, 6.5f, dotHalo)
+            canvas.drawCircle(tipPt.x * width, tipPt.y * height, 4f, tipFill)
         }
 
         if (showMotionHeatmap) {
@@ -509,7 +571,54 @@ object CanvasRenderer {
 
         // Draw Ruler / Ellipse Compass / Perspective vanishing guides
         if (showGuides && project.guideConfig.mode != GuideMode.OFF) {
-            drawGuides(canvas, width, height, project.guideConfig)
+            if (project.guideConfig.mode == GuideMode.RULER) {
+                drawRulerGuideBody(
+                    canvas = canvas,
+                    width = width,
+                    height = height,
+                    guide = project.guideConfig,
+                    activeDrawingColorArgb = activeDrawingColorArgb ?: activeStroke?.colorArgb,
+                    isDrawingNow = isDrawingNow || activeStroke != null,
+                )
+                // Re-draw live stroke on top of the ruler edge so its exact color, width & opacity stay fully visible!
+                if (activeStroke != null && validSoloIdx == null) {
+                    val activeLayer = project.layers.getOrNull(safeActiveIdx)
+                    if (activeLayer != null && activeLayer.isVisible) {
+                        val liveSave = canvas.save()
+                        if (cam != null) applyParallaxCameraTransform(canvas, cam, activeLayer.parallaxDepth, width, height)
+                        val liveStrokes = expandWithSymmetry(activeStroke, project.symmetryMode)
+                        val resolvedT = SceneSequenceEngine.resolveHierarchyTransform(project.layers, safeActiveIdx, frameIndex)
+                        val liveOnlyLayer = activeLayer.copy(
+                            frames = listOf(FrameData()),
+                            staticImagePath = null,
+                            backgroundGradientTopArgb = null,
+                            backgroundGradientBottomArgb = null,
+                        )
+                        drawLayerFrame(
+                            canvas = canvas,
+                            layer = liveOnlyLayer,
+                            frameIndex = 0,
+                            width = width,
+                            height = height,
+                            tintColorArgb = null,
+                            alphaMultiplier = activeLayer.opacity,
+                            activeStrokes = liveStrokes,
+                            overrideTransform = resolvedT,
+                        )
+                        canvas.restoreToCount(liveSave)
+                    }
+                }
+                drawRulerHandles(
+                    canvas = canvas,
+                    width = width,
+                    height = height,
+                    guide = project.guideConfig,
+                    activeDrawingColorArgb = activeDrawingColorArgb ?: activeStroke?.colorArgb,
+                    isDrawingNow = isDrawingNow || activeStroke != null,
+                )
+            } else {
+                drawGuides(canvas, width, height, project.guideConfig)
+            }
         }
 
         // Draw Character Model Sheet proportion guides inside editor
@@ -865,6 +974,140 @@ object CanvasRenderer {
         return deg.coerceIn(-90f, 90f)
     }
 
+    private fun drawRulerGuideBody(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        guide: GuideConfig,
+        activeDrawingColorArgb: Long?,
+        isDrawingNow: Boolean,
+    ) {
+        val cx = guide.centerX * width
+        val cy = guide.centerY * height
+        val accent = Color.parseColor("#00D4FF")
+        val brushColor = activeDrawingColorArgb?.toInt() ?: accent
+        val bodyAlpha = if (isDrawingNow) 18 else 34
+        val edgeAlpha = if (isDrawingNow) 110 else 210
+
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(guide.angleDeg)
+        val span = maxOf(width, height) * 1.4f
+        val bodyDepth = 32f
+
+        // Place glass straight-edge body on the lower side (+y) so the top drawing edge (y=0) stays unobstructed
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(bodyAlpha, 0, 212, 255)
+            style = Paint.Style.FILL
+        }
+        canvas.drawRect(-span, 2f, span, bodyDepth, bodyPaint)
+
+        // Subtle contrasting halo + brush-color-tinted dashed snapping line behind the stroke
+        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(if (isDrawingNow) 60 else 110, 0, 0, 0)
+            strokeWidth = 2.5f
+            style = Paint.Style.STROKE
+        }
+        canvas.drawLine(-span, 0f, span, 0f, haloPaint)
+
+        val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(edgeAlpha, Color.red(brushColor), Color.green(brushColor), Color.blue(brushColor))
+            strokeWidth = if (isDrawingNow) 1.6f else 2.2f
+            style = Paint.Style.STROKE
+            pathEffect = DashPathEffect(floatArrayOf(14f, 8f), 0f)
+        }
+        canvas.drawLine(-span, 0f, span, 0f, edgePaint)
+
+        val subtleEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(if (isDrawingNow) 52 else 115, 0, 212, 255)
+            strokeWidth = 1.4f
+        }
+        canvas.drawLine(-span, bodyDepth, span, bodyDepth, subtleEdge)
+
+        // Ruler tick marks along the lower body edge
+        val tickStep = min(width, height) / 14f
+        var tx = -span
+        var ti = 0
+        while (tx <= span) {
+            val tLen = if (ti % 2 == 0) 13f else 7f
+            canvas.drawLine(tx, 2f, tx, 2f + tLen, subtleEdge)
+            tx += tickStep
+            ti++
+        }
+        canvas.restore()
+    }
+
+    private fun drawRulerHandles(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        guide: GuideConfig,
+        activeDrawingColorArgb: Long?,
+        isDrawingNow: Boolean,
+    ) {
+        val cx = guide.centerX * width
+        val cy = guide.centerY * height
+        val accent = Color.parseColor("#00D4FF")
+        val pink = Color.parseColor("#FF1F71")
+        val brushColor = activeDrawingColorArgb?.toInt() ?: pink
+        val alphaScale = if (isDrawingNow) 0.28f else 1f
+
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(guide.angleDeg)
+
+        val handleDist = min(width, height) * 0.34f
+        val handleBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((210 * alphaScale).toInt(), 19, 19, 26)
+            style = Paint.Style.FILL
+        }
+        val handleRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((255 * alphaScale).toInt(), Color.red(accent), Color.green(accent), Color.blue(accent))
+            strokeWidth = 2.6f
+            style = Paint.Style.STROKE
+        }
+        val handleArc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((255 * alphaScale).toInt(), 255, 255, 255)
+            strokeWidth = 1.8f
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        val handleCore = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((255 * alphaScale).toInt(), Color.red(accent), Color.green(accent), Color.blue(accent))
+            style = Paint.Style.FILL
+        }
+        for (sign in floatArrayOf(-1f, 1f)) {
+            val hx = sign * handleDist
+            val hy = 16f
+            canvas.drawCircle(hx, hy, 16f, handleBg)
+            canvas.drawCircle(hx, hy, 16f, handleRing)
+            val arcRect = RectF(hx - 8f, hy - 8f, hx + 8f, hy + 8f)
+            canvas.drawArc(arcRect, -55f, 110f, false, handleArc)
+            canvas.drawArc(arcRect, 125f, 110f, false, handleArc)
+            canvas.drawCircle(hx, hy, 3f, handleCore)
+        }
+
+        // Center pivot handle displays the active drawing color so users always see what color they're drawing
+        val pivotY = 16f
+        val pivotHalo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((80 * alphaScale).toInt(), Color.red(brushColor), Color.green(brushColor), Color.blue(brushColor))
+            style = Paint.Style.FILL
+        }
+        val pivotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((255 * alphaScale).toInt(), 255, 255, 255)
+            strokeWidth = 2.4f
+            style = Paint.Style.STROKE
+        }
+        val knob = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb((255 * alphaScale).toInt(), Color.red(brushColor), Color.green(brushColor), Color.blue(brushColor))
+            style = Paint.Style.FILL
+        }
+        canvas.drawCircle(0f, pivotY, 18f, pivotHalo)
+        canvas.drawCircle(0f, pivotY, 10.5f, knob)
+        canvas.drawCircle(0f, pivotY, 10.5f, pivotRing)
+        canvas.restore()
+    }
+
     private fun drawGuides(canvas: Canvas, width: Float, height: Float, guide: GuideConfig) {
         val cx = guide.centerX * width
         val cy = guide.centerY * height
@@ -874,85 +1117,8 @@ object CanvasRenderer {
         when (guide.mode) {
             GuideMode.OFF -> return
             GuideMode.RULER -> {
-                canvas.save()
-                canvas.translate(cx, cy)
-                canvas.rotate(guide.angleDeg)
-                val span = maxOf(width, height) * 1.4f
-                val halfH = 26f
-                // Translucent glass straight-edge body
-                val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(38, 0, 212, 255)
-                    style = Paint.Style.FILL
-                }
-                canvas.drawRect(-span, -halfH, span, halfH, bodyPaint)
-                // Primary snapping edge
-                val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = accent
-                    strokeWidth = 3f
-                    style = Paint.Style.STROKE
-                }
-                canvas.drawLine(-span, 0f, span, 0f, edgePaint)
-                val subtleEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(120, 0, 212, 255)
-                    strokeWidth = 1.5f
-                }
-                canvas.drawLine(-span, -halfH, span, -halfH, subtleEdge)
-                canvas.drawLine(-span, halfH, span, halfH, subtleEdge)
-                // Tick marks
-                val tickStep = min(width, height) / 14f
-                var tx = -span
-                var ti = 0
-                while (tx <= span) {
-                    val tLen = if (ti % 2 == 0) 14f else 7f
-                    canvas.drawLine(tx, -halfH, tx, -halfH + tLen, subtleEdge)
-                    tx += tickStep
-                    ti++
-                }
-                // Rotation end-handles
-                val handleDist = min(width, height) * 0.34f
-                val handleBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(215, 19, 19, 26)
-                    style = Paint.Style.FILL
-                }
-                val handleRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = accent
-                    strokeWidth = 3f
-                    style = Paint.Style.STROKE
-                }
-                val handleArc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.WHITE
-                    strokeWidth = 2f
-                    style = Paint.Style.STROKE
-                    strokeCap = Paint.Cap.ROUND
-                }
-                val handleCore = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = accent
-                    style = Paint.Style.FILL
-                }
-                for (sign in floatArrayOf(-1f, 1f)) {
-                    val hx = sign * handleDist
-                    canvas.drawCircle(hx, 0f, 18f, handleBg)
-                    canvas.drawCircle(hx, 0f, 18f, handleRing)
-                    val arcRect = RectF(hx - 9f, -9f, hx + 9f, 9f)
-                    canvas.drawArc(arcRect, -55f, 110f, false, handleArc)
-                    canvas.drawArc(arcRect, 125f, 110f, false, handleArc)
-                    canvas.drawCircle(hx, 0f, 3.2f, handleCore)
-                }
-                // Center pivot drag handle
-                val pivotHalo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(90, 255, 31, 113)
-                    style = Paint.Style.FILL
-                }
-                val pivotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.WHITE
-                    strokeWidth = 2.6f
-                    style = Paint.Style.STROKE
-                }
-                val knob = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = pink; style = Paint.Style.FILL }
-                canvas.drawCircle(0f, 0f, 20f, pivotHalo)
-                canvas.drawCircle(0f, 0f, 11f, knob)
-                canvas.drawCircle(0f, 0f, 11f, pivotRing)
-                canvas.restore()
+                drawRulerGuideBody(canvas, width, height, guide, activeDrawingColorArgb = null, isDrawingNow = false)
+                drawRulerHandles(canvas, width, height, guide, activeDrawingColorArgb = null, isDrawingNow = false)
             }
             GuideMode.ELLIPSE -> {
                 val rx = guide.radiusX * width

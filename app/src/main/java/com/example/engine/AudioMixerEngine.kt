@@ -116,20 +116,45 @@ object AudioMixerEngine {
             val sceneDurationMs = ((sceneExpandedFrames * 1000L) / safeFps).coerceAtLeast(100L)
 
             scene.audioTrack?.takeIf { !it.isMuted && it.volume > 0.001f }?.let { track ->
+                val fIdx = track.effectiveStartFrameOffset.coerceIn(0, frameStartExpanded.lastIndex)
+                val offsetMs = (frameStartExpanded[fIdx] * 1000L) / safeFps
+                val remainingSceneMs = (sceneDurationMs - offsetMs).coerceAtLeast(100L)
                 val effectiveMaxMs = if (track.hasTrim) {
-                    minOf(sceneDurationMs, track.trimmedDurationMs.coerceAtLeast(100L))
+                    minOf(remainingSceneMs, track.trimmedDurationMs.coerceAtLeast(100L))
                 } else {
-                    sceneDurationMs
+                    remainingSceneMs
                 }
                 singlePassClips.add(
                     ScheduledClip(
                         filePath = track.filePath,
-                        startMs = sceneStartMs,
+                        startMs = sceneStartMs + offsetMs,
                         maxDurationMs = effectiveMaxMs,
                         volume = track.volume.coerceIn(0f, 1.5f),
                         fadeInMs = scene.audioFadeInMs,
                         fadeOutMs = scene.audioFadeOutMs,
                         trimStartMs = track.effectiveTrimStartMs,
+                    )
+                )
+            }
+
+            scene.voiceoverTrack?.takeIf { !it.isMuted && it.volume > 0.001f }?.let { vo ->
+                val fIdx = vo.effectiveStartFrameOffset.coerceIn(0, frameStartExpanded.lastIndex)
+                val offsetMs = (frameStartExpanded[fIdx] * 1000L) / safeFps
+                val remainingSceneMs = (sceneDurationMs - offsetMs).coerceAtLeast(100L)
+                val effectiveMaxMs = if (vo.hasTrim) {
+                    minOf(remainingSceneMs, vo.trimmedDurationMs.coerceAtLeast(100L))
+                } else {
+                    remainingSceneMs
+                }
+                singlePassClips.add(
+                    ScheduledClip(
+                        filePath = vo.filePath,
+                        startMs = sceneStartMs + offsetMs,
+                        maxDurationMs = effectiveMaxMs,
+                        volume = vo.volume.coerceIn(0f, 1.5f),
+                        fadeInMs = 0L,
+                        fadeOutMs = 0L,
+                        trimStartMs = vo.effectiveTrimStartMs,
                     )
                 )
             }

@@ -155,6 +155,49 @@ internal object AssetPreviewCache {
         cache.put(cacheKey, bmp)
         return bmp
     }
+
+    fun renderImageThumbnail(cacheKey: String, imagePath: String): Bitmap? {
+        cache.get(cacheKey)?.let { return it }
+        val file = java.io.File(imagePath)
+        if (!file.exists()) return null
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(imagePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > SIZE * 2) sample *= 2
+        val raw = android.graphics.BitmapFactory.decodeFile(
+            imagePath,
+            android.graphics.BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return null
+        val bmp = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        // Subtle checkerboard for transparent PNGs
+        val cell = 16
+        val p1 = android.graphics.Paint().apply { color = 0xFFEDEFF4.toInt() }
+        val p2 = android.graphics.Paint().apply { color = 0xFFD9DEE8.toInt() }
+        var y = 0
+        while (y < SIZE) {
+            var x = 0
+            while (x < SIZE) {
+                canvas.drawRect(
+                    x.toFloat(),
+                    y.toFloat(),
+                    (x + cell).toFloat(),
+                    (y + cell).toFloat(),
+                    if (((x / cell) + (y / cell)) % 2 == 0) p1 else p2,
+                )
+                x += cell
+            }
+            y += cell
+        }
+        val scale = minOf(SIZE.toFloat() / raw.width, SIZE.toFloat() / raw.height)
+        val dw = raw.width * scale
+        val dh = raw.height * scale
+        val dst = android.graphics.RectF((SIZE - dw) * 0.5f, (SIZE - dh) * 0.5f, (SIZE + dw) * 0.5f, (SIZE + dh) * 0.5f)
+        canvas.drawBitmap(raw, null, dst, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG))
+        cache.put(cacheKey, bmp)
+        return bmp
+    }
 }
 
 internal fun AssetCategory.icon(): ImageVector = when (this) {
@@ -1100,9 +1143,15 @@ private fun MyAssetCard(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val itemCount = symbol.elements.size
-    val isStack = itemCount > 1
-    val bmp = remember(symbol.id, itemCount) {
-        AssetPreviewCache.renderThumbnail("my_${symbol.id}_$itemCount", symbol.elements, darkBg = false)
+    val isPhoto = !symbol.imagePath.isNullOrBlank()
+    val isStack = !isPhoto && itemCount > 1
+    val bmp = remember(symbol.id, itemCount, symbol.imagePath) {
+        if (isPhoto) {
+            AssetPreviewCache.renderImageThumbnail("my_img_${symbol.id}_${symbol.imagePath}", symbol.imagePath!!)
+                ?: AssetPreviewCache.renderThumbnail("my_${symbol.id}_$itemCount", symbol.elements, darkBg = false)
+        } else {
+            AssetPreviewCache.renderThumbnail("my_${symbol.id}_$itemCount", symbol.elements, darkBg = false)
+        }
     }
 
     val frontCardContent: @Composable (Modifier) -> Unit = { cardMod ->
@@ -1205,7 +1254,25 @@ private fun MyAssetCard(
                                 )
                             }
                         }
-                        if (isStack) {
+                        if (isPhoto) {
+                            Surface(
+                                color = StudioSurface.copy(alpha = 0.90f),
+                                border = BorderStroke(1.dp, Color(0xFF00E5A3).copy(alpha = 0.72f)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp),
+                            ) {
+                                Text(
+                                    text = "PHOTO",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF00E5A3),
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                )
+                            }
+                        } else if (isStack) {
                             // Stacked-book count badge (top-right)
                             Surface(
                                 color = StudioSurface.copy(alpha = 0.90f),

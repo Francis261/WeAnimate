@@ -318,6 +318,15 @@ enum class SelectMode(val label: String) {
     LAYER("Layer"),
 }
 
+/**
+ * Boolean combination mode used when committing a freehand lasso loop.
+ */
+enum class LassoSelectionOp(val label: String) {
+    REPLACE("New"),
+    ADD("+ Add"),
+    SUBTRACT("− Sub"),
+}
+
 enum class SpriteSheetLayout(val label: String) {
     GRID("Grid Sheet"),
     STRIP("Horizontal Strip"),
@@ -610,6 +619,7 @@ data class AudioTrackData(
     val waveformPeaks: List<Float> = emptyList(),
     val trimStartMs: Long = 0L,
     val trimEndMs: Long? = null,
+    val startFrameOffset: Int = 0,
 ) {
     val effectiveTrimStartMs: Long
         get() = trimStartMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
@@ -622,6 +632,9 @@ data class AudioTrackData(
 
     val hasTrim: Boolean
         get() = trimStartMs > 0L || (trimEndMs != null && trimEndMs < durationMs)
+
+    val effectiveStartFrameOffset: Int
+        get() = startFrameOffset.coerceAtLeast(0)
 }
 
 data class SfxClip(
@@ -641,6 +654,7 @@ data class SymbolItem(
     val folder: String = "",
     val tags: String = "",
     val isPinned: Boolean = false,
+    val imagePath: String? = null,
 )
 
 enum class ScreenOverlayMode(val label: String) {
@@ -729,6 +743,7 @@ data class SceneData(
     val cameraKeyframes: List<CameraKeyframe> = emptyList(),
     val sceneMarkers: List<SceneMarker> = emptyList(),
     val audioTrack: AudioTrackData? = null,
+    val voiceoverTrack: AudioTrackData? = null,
     val sfxClips: List<SfxClip> = emptyList(),
     val loopInFrame: Int? = null,
     val loopOutFrame: Int? = null,
@@ -781,6 +796,7 @@ data class ProjectData(
     val onionSkin: OnionSkinConfig = OnionSkinConfig(),
     val symmetryMode: SymmetryMode = SymmetryMode.OFF,
     val audioTrack: AudioTrackData? = null,
+    val voiceoverTrack: AudioTrackData? = null,
     val sfxClips: List<SfxClip> = emptyList(),
     val cameraKeyframes: List<CameraKeyframe> = emptyList(),
     val loopInFrame: Int? = null,
@@ -817,6 +833,7 @@ data class ProjectData(
             cameraKeyframes = cameraKeyframes,
             sceneMarkers = sceneMarkers,
             audioTrack = audioTrack,
+            voiceoverTrack = voiceoverTrack,
             sfxClips = sfxClips,
             loopInFrame = loopInFrame,
             loopOutFrame = loopOutFrame,
@@ -868,6 +885,7 @@ data class ProjectData(
             cameraKeyframes = scene.cameraKeyframes,
             sceneMarkers = scene.sceneMarkers,
             audioTrack = scene.audioTrack,
+            voiceoverTrack = scene.voiceoverTrack,
             sfxClips = scene.sfxClips,
             loopInFrame = scene.loopInFrame,
             loopOutFrame = scene.loopOutFrame,

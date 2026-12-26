@@ -428,8 +428,29 @@ fun VirtualControllerOverlayHost(
     onZoomPanDelta: (zoomFactor: Float, panDelta: Offset) -> Unit,
     onSmudgeStart: (Float, Float) -> Unit,
     onUniversalAction: (ControllerAction) -> Unit,
+    activeTool: com.example.data.model.DrawingTool = com.example.data.model.DrawingTool.DRAW,
+    activeSelectMode: com.example.data.model.SelectMode = com.example.data.model.SelectMode.STROKE,
+    onLassoCommit: (List<com.example.data.model.NormalizedPoint>) -> Unit = {},
+    onSelectDrag: (Float, Float) -> Unit = { _, _ -> },
+    onSelectDragStart: () -> Unit = {},
+    onTextTap: (Float, Float) -> Unit = { _, _ -> },
+    hasSelectedElement: () -> Boolean = { false },
+    selectedCount: Int = 0,
+    onSelectionAction: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    manager.bindToolContext(
+        tool = activeTool,
+        selectMode = activeSelectMode,
+        onLassoCommit = onLassoCommit,
+        onFillTap = onFillTap,
+        onEyedropperTap = onEyedropperTap,
+        onSelectTap = onSelectTap,
+        onSelectDrag = onSelectDrag,
+        onSelectDragStart = onSelectDragStart,
+        onTextTap = onTextTap,
+        hasSelectedElement = hasSelectedElement,
+    )
     if (!store.enabled) return
     if (isPlaying && !store.universal.visibleDuringPlayback) return
 
@@ -458,6 +479,8 @@ fun VirtualControllerOverlayHost(
         store = store,
         onAction = onUniversalAction,
         showUniversalStrip = store.selectedType != com.example.data.model.ControllerType.HYBRID,
+        selectedCount = selectedCount,
+        onSelectionAction = onSelectionAction,
         modifier = modifier,
     ) {
         when (store.selectedType) {

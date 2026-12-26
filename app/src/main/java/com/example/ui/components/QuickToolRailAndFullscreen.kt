@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.StayCurrentLandscape
 import androidx.compose.material.icons.rounded.StayCurrentPortrait
@@ -193,6 +194,7 @@ fun DraggableQuickToolRail(
     activeTool: DrawingTool,
     drawingControllerActive: Boolean,
     isFullscreen: Boolean,
+    panModeEnabled: Boolean = false,
     rulerActive: Boolean = false,
     blurActive: Boolean = false,
     highlightedToolId: String? = null,
@@ -201,6 +203,7 @@ fun DraggableQuickToolRail(
     onSelectBlur: () -> Unit = {},
     onOpenDrawingController: () -> Unit,
     onToggleFullscreen: () -> Unit,
+    onTogglePanMode: () -> Unit = {},
     onClearFrame: () -> Unit,
     onDragHoverEdgeChanged: (QuickToolDockEdge?) -> Unit,
     onDockEdgeChange: (QuickToolDockEdge) -> Unit,
@@ -292,6 +295,15 @@ fun DraggableQuickToolRail(
             highlighted = highlightedToolId == "rail_fullscreen",
             onClick = onToggleFullscreen,
             testTag = "rail_fullscreen",
+        )
+        QuickRailIconButton(
+            icon = Icons.Rounded.PanTool,
+            contentDesc = if (panModeEnabled) "Exit Pan Mode" else "Pan Canvas",
+            active = panModeEnabled,
+            activeColor = Color(0xFF00E5A3),
+            highlighted = highlightedToolId == "rail_pan",
+            onClick = onTogglePanMode,
+            testTag = "rail_pan",
         )
         QuickRailIconButton(
             icon = Icons.Rounded.Colorize,

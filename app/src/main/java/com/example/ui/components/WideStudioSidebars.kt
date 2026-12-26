@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -115,6 +116,7 @@ fun WideLeftToolSidebar(
     blurActive: Boolean = false,
     drawingControllerActive: Boolean = false,
     isFullscreen: Boolean = false,
+    panModeEnabled: Boolean = false,
     dockedOnRight: Boolean = false,
     onSelectTool: (DrawingTool) -> Unit,
     onOpenColorPicker: () -> Unit = {},
@@ -127,6 +129,7 @@ fun WideLeftToolSidebar(
     onToggleCrossSceneOnion: () -> Unit,
     onOpenDrawingController: () -> Unit = {},
     onToggleFullscreen: () -> Unit = {},
+    onTogglePanMode: () -> Unit = {},
     onToggleDockSide: (() -> Unit)? = null,
     onOpenAiStudio: () -> Unit,
     onOpenExport: () -> Unit,
@@ -301,6 +304,15 @@ fun WideLeftToolSidebar(
                 testTag = "wide_toggle_fullscreen",
                 accent = BrandPink,
                 onClick = onToggleFullscreen,
+            )
+            WideRailToolItem(
+                icon = Icons.Rounded.PanTool,
+                label = if (panModeEnabled) "Pan On" else "Pan",
+                active = panModeEnabled,
+                labeled = labeled,
+                testTag = "wide_toggle_pan",
+                accent = Color(0xFF00E5A3),
+                onClick = onTogglePanMode,
             )
             if (onToggleDockSide != null) {
                 WideRailToolItem(
