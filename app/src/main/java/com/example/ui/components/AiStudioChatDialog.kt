@@ -107,8 +107,9 @@ fun AiStudioChatDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.97f)
-                .fillMaxHeight(0.92f)
+                .widthIn(max = 720.dp)
+                .fillMaxWidth(0.96f)
+                .fillMaxHeight(0.90f)
                 .testTag("ai_chat_dialog"),
             shape = RoundedCornerShape(24.dp),
             color = StudioSurface,

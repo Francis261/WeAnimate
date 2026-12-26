@@ -96,7 +96,10 @@ fun AiAssetGeneratorDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(0.94f).padding(vertical = 16.dp).testTag("ai_asset_dialog"),
+            modifier = Modifier
+                .studioDialogWidth(maxWidth = 580.dp, horizontalPadding = 16.dp)
+                .padding(vertical = 16.dp)
+                .testTag("ai_asset_dialog"),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,
             border = BorderStroke(1.dp, StudioOutline),

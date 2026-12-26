@@ -417,6 +417,7 @@ object CanvasRenderer {
 
         project.layers.forEachIndexed { idx, layer ->
             if (!layer.isVisible) return@forEachIndexed
+            if (!layer.isFrameInTrimRange(frameIndex, project.frameCount)) return@forEachIndexed
 
             val layerCamSave = canvas.save()
             if (cam != null) {

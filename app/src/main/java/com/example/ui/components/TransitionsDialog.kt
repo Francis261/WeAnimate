@@ -84,7 +84,7 @@ fun TransitionsDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
+                .studioDialogWidth(maxWidth = 540.dp, horizontalPadding = 16.dp)
                 .testTag("transitions_dialog"),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,

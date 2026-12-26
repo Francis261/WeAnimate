@@ -32,6 +32,7 @@ enum class AspectFilter(val label: String, val ratio: Float?) {
 data class HomeUiState(
     val isLoading: Boolean = true,
     val projects: List<ProjectSummary> = emptyList(),
+    val allProjects: List<ProjectSummary> = emptyList(),
     val movies: List<ExportedMovie> = emptyList(),
     val topTab: HomeTopTab = HomeTopTab.PROJECTS,
     val navTab: HomeNavTab = HomeNavTab.HOME,
@@ -111,10 +112,18 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
         val filteredMovies = movies
             .filter { q.isEmpty() || it.title.lowercase().contains(q) || it.format.label.lowercase().contains(q) }
+            .let { list ->
+                when (filter.sort) {
+                    ProjectSort.RECENT -> list.sortedByDescending { it.createdAt }
+                    ProjectSort.NAME -> list.sortedBy { it.title.lowercase() }
+                    ProjectSort.FPS -> list.sortedByDescending { it.fps }
+                }
+            }
 
         HomeUiState(
             isLoading = !filter.seeded,
             projects = filteredProjects,
+            allProjects = projects,
             movies = filteredMovies,
             topTab = filter.topTab,
             navTab = filter.navTab,
@@ -148,6 +157,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectNavTab(tab: HomeNavTab) {
+        val prev = _navTab.value
         _navTab.value = tab
         when (tab) {
             HomeNavTab.HOME -> {
@@ -161,6 +171,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 _searchQuery.value = ""
             }
             HomeNavTab.SEARCH -> {
+                if (prev == HomeNavTab.TEMPLATES) {
+                    _topTab.value = HomeTopTab.PROJECTS
+                }
                 _isSearchActive.value = true
             }
             HomeNavTab.TEMPLATES -> {
@@ -272,6 +285,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteProject(projectId: String) {
         viewModelScope.launch {
             repository.deleteProject(projectId)
+            repository.assignProjectFolder(projectId, null)
+            _folderMap.value = repository.loadProjectFolderMap()
             _toastMessage.value = "Project deleted"
         }
     }

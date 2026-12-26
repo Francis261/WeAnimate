@@ -93,7 +93,7 @@ fun RigAndParallaxDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
+                .studioDialogWidth(maxWidth = 580.dp, horizontalPadding = 16.dp)
                 .testTag("rig_parallax_dialog"),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,

@@ -245,6 +245,8 @@ data class EditorUiState(
     // Per-layer multi-select timeline cells & cross-layer move dialog
     val selectedTimelineCells: Set<TimelineCellRef> = emptySet(),
     val showMoveCellsDialog: Boolean = false,
+    // Independent per-layer trim by default; enable to sync trim across all layers
+    val linkTrimAllLayers: Boolean = false,
     // Text Studio fields
     val activeTextSubTab: TextSubTab = TextSubTab.FONTS,
     val textFont: TextFontFamily = TextFontFamily.SANS,
@@ -2138,6 +2140,37 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         showStatus("Removed audio track")
     }
 
+    fun setAudioTrimRange(trimStartMs: Long, trimEndMs: Long?) {
+        val cur = _uiState.value.project?.audioTrack ?: return
+        val maxMs = cur.durationMs.coerceAtLeast(100L)
+        val safeStart = trimStartMs.coerceIn(0L, maxMs - 50L)
+        val safeEnd = (trimEndMs ?: maxMs).coerceIn(safeStart + 50L, maxMs)
+        val isFull = safeStart == 0L && safeEnd >= maxMs
+        val updated = cur.copy(
+            trimStartMs = if (isFull) 0L else safeStart,
+            trimEndMs = if (isFull) null else safeEnd,
+        )
+        commitMutation(recordUndo = true, historyLabel = "Trim Audio") { it.copy(audioTrack = updated) }
+        audioPlayer.prepare(updated)
+        val startSec = String.format(java.util.Locale.US, "%.2fs", updated.effectiveTrimStartMs / 1000f)
+        val endSec = String.format(java.util.Locale.US, "%.2fs", updated.effectiveTrimEndMs / 1000f)
+        showStatus(if (isFull) "Audio full length" else "Audio trimmed $startSec–$endSec")
+    }
+
+    fun clearAudioTrim() = setAudioTrimRange(0L, null)
+
+    fun setActiveAudioFade(fadeInMs: Long, fadeOutMs: Long) {
+        val p = _uiState.value.project ?: return
+        val safeIn = fadeInMs.coerceIn(0L, 4000L)
+        val safeOut = fadeOutMs.coerceIn(0L, 4000L)
+        commitMutation(recordUndo = false) { proj ->
+            proj.copy(audioFadeInMs = safeIn, audioFadeOutMs = safeOut)
+        }
+        val inSec = String.format(java.util.Locale.US, "%.1fs", safeIn / 1000f)
+        val outSec = String.format(java.util.Locale.US, "%.1fs", safeOut / 1000f)
+        showStatus("Audio fade In $inSec · Out $outSec")
+    }
+
     // In-App Live Voiceover Recording (AAC .m4a straight onto timeline)
     fun startVoiceRecording() {
         if (_uiState.value.isRecordingVoice) return
@@ -2250,7 +2283,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
         val startExpanded = p.startExpandedIndexOf(initialIdx)
         val startMs = (startExpanded * 1000L) / p.fps.coerceIn(1, 60)
-        audioPlayer.startFrom(startMs, p.audioTrack)
+        val audioTrimStart = p.audioTrack?.effectiveTrimStartMs ?: 0L
+        audioPlayer.startFrom(audioTrimStart + startMs, p.audioTrack)
         audioPlayer.setGain(computeAudioFadeMultiplier(p, initialIdx), p.audioTrack)
         playSfxAtFrame(p, initialIdx)
 
@@ -2352,7 +2386,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     } else if (curState.isLooping) {
                         _uiState.update { it.copy(currentFrameIndex = rStart) }
                         val loopMs = (proj.startExpandedIndexOf(rStart) * 1000L) / proj.fps.coerceIn(1, 60)
-                        audioPlayer.startFrom(loopMs, proj.audioTrack)
+                        val audioTrimStart = proj.audioTrack?.effectiveTrimStartMs ?: 0L
+                        audioPlayer.startFrom(audioTrimStart + loopMs, proj.audioTrack)
                         audioPlayer.setGain(computeAudioFadeMultiplier(proj, rStart), proj.audioTrack)
                         playSfxAtFrame(proj, rStart)
                     } else {
@@ -2363,7 +2398,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 } else {
                     _uiState.update { it.copy(currentFrameIndex = nextIdx) }
-                    audioPlayer.setGain(computeAudioFadeMultiplier(proj, nextIdx), proj.audioTrack)
+                    val elapsedMs = (proj.startExpandedIndexOf(nextIdx) * 1000L) / proj.fps.coerceIn(1, 60)
+                    val trimmedAudioDur = proj.audioTrack?.takeIf { it.hasTrim }?.trimmedDurationMs
+                    if (trimmedAudioDur != null && elapsedMs >= trimmedAudioDur) {
+                        audioPlayer.pause()
+                    } else {
+                        audioPlayer.setGain(computeAudioFadeMultiplier(proj, nextIdx), proj.audioTrack)
+                    }
                     playSfxAtFrame(proj, nextIdx)
                 }
             }
@@ -2992,6 +3033,216 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         showStatus("Cleared loop range")
     }
 
+    fun toggleLinkTrimAllLayers() {
+        val next = !_uiState.value.linkTrimAllLayers
+        _uiState.update { it.copy(linkTrimAllLayers = next) }
+        showStatus(
+            if (next) "Trim linked to ALL layers"
+            else "Trim isolated to active layer only",
+        )
+    }
+
+    fun setTrimRange(startFrame: Int, endFrame: Int) {
+        val stateNow = _uiState.value
+        val current = stateNow.project ?: return
+        val last = (current.frameCount - 1).coerceAtLeast(0)
+        val safeStart = startFrame.coerceIn(0, last)
+        val safeEnd = endFrame.coerceIn(safeStart, last)
+        val isFullRange = safeStart == 0 && safeEnd == last
+        val linkAll = stateNow.linkTrimAllLayers
+        val activeIdx = stateNow.activeLayerIndex.coerceIn(0, (current.layers.size - 1).coerceAtLeast(0))
+
+        if (linkAll) {
+            commitMutation(recordUndo = true, historyLabel = "Trim All Layers") { p ->
+                p.copy(
+                    loopInFrame = if (isFullRange) null else safeStart,
+                    loopOutFrame = if (isFullRange) null else safeEnd,
+                )
+            }
+            val clampedFrame = stateNow.currentFrameIndex.coerceIn(safeStart, safeEnd)
+            if (clampedFrame != stateNow.currentFrameIndex) {
+                _uiState.update { it.copy(currentFrameIndex = clampedFrame) }
+            }
+        } else {
+            commitMutation(recordUndo = true, historyLabel = "Trim Layer") { p ->
+                val updatedLayers = p.layers.toMutableList()
+                val layer = updatedLayers.getOrNull(activeIdx) ?: return@commitMutation p
+                updatedLayers[activeIdx] = layer.copy(
+                    trimStartFrame = if (isFullRange) null else safeStart,
+                    trimEndFrame = if (isFullRange) null else safeEnd,
+                )
+                p.copy(layers = updatedLayers)
+            }
+        }
+
+        val updated = _uiState.value.project ?: current
+        val expandedFrames = (safeStart..safeEnd).sumOf { updated.effectiveHoldForFrame(it).coerceAtLeast(1) }
+        val durSec = expandedFrames.toFloat() / updated.fps.coerceAtLeast(1).toFloat()
+        val durLabel = String.format(java.util.Locale.US, "%.2fs", durSec)
+        val scopeName = if (linkAll) "All layers" else (updated.layers.getOrNull(activeIdx)?.name ?: "Layer")
+        showStatus(
+            if (isFullRange) "$scopeName full clip (F1–F${last + 1} · $durLabel)"
+            else "$scopeName trimmed F${safeStart + 1}–F${safeEnd + 1} ($durLabel)",
+        )
+    }
+
+    fun clearActiveTrim() {
+        val stateNow = _uiState.value
+        val current = stateNow.project ?: return
+        if (stateNow.linkTrimAllLayers) {
+            clearLoopRange()
+            return
+        }
+        val activeIdx = stateNow.activeLayerIndex.coerceIn(0, (current.layers.size - 1).coerceAtLeast(0))
+        commitMutation(recordUndo = true, historyLabel = "Reset Layer Trim") { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val layer = updatedLayers.getOrNull(activeIdx) ?: return@commitMutation p
+            updatedLayers[activeIdx] = layer.copy(trimStartFrame = null, trimEndFrame = null)
+            p.copy(layers = updatedLayers)
+        }
+        showStatus("Reset trim for active layer")
+    }
+
+    fun splitClipAtPlayhead() {
+        val stateNow = _uiState.value
+        val current = stateNow.project ?: return
+        val splitIdx = stateNow.currentFrameIndex.coerceIn(0, (current.frameCount - 1).coerceAtLeast(0))
+        val activeIdx = stateNow.activeLayerIndex.coerceIn(0, (current.layers.size - 1).coerceAtLeast(0))
+        val activeLayer = current.layers.getOrNull(activeIdx) ?: return
+        val tStart = if (stateNow.linkTrimAllLayers) current.effectiveLoopStart else activeLayer.effectiveTrimStart(current.frameCount)
+        val tEnd = if (stateNow.linkTrimAllLayers) current.effectiveLoopEnd else activeLayer.effectiveTrimEnd(current.frameCount)
+
+        if (splitIdx <= tStart || splitIdx > tEnd) {
+            showStatus("Move playhead inside the clip (F${tStart + 2}–F${tEnd + 1}) to split")
+            return
+        }
+
+        stopPlayback()
+        commitMutation(recordUndo = true, historyLabel = "Split Clip") { p ->
+            val updatedLayers = p.layers.toMutableList()
+            if (stateNow.linkTrimAllLayers) {
+                val result = mutableListOf<LayerData>()
+                updatedLayers.forEach { layer ->
+                    val frames = ensureFrameListSize(layer.frames, p.frameCount)
+                    val lStart = layer.effectiveTrimStart(p.frameCount)
+                    val lEnd = layer.effectiveTrimEnd(p.frameCount)
+                    if (splitIdx in (lStart + 1)..lEnd) {
+                        val firstHalf = layer.copy(
+                            frames = frames,
+                            trimStartFrame = lStart.takeIf { it > 0 },
+                            trimEndFrame = (splitIdx - 1),
+                        )
+                        val secondHalf = layer.copy(
+                            id = java.util.UUID.randomUUID().toString(),
+                            name = "${layer.name} 2".take(24),
+                            frames = frames.map { it.copy(id = java.util.UUID.randomUUID().toString()) },
+                            trimStartFrame = splitIdx,
+                            trimEndFrame = lEnd.takeIf { it < p.frameCount - 1 },
+                        )
+                        result.add(firstHalf)
+                        result.add(secondHalf)
+                    } else {
+                        result.add(layer)
+                    }
+                }
+                p.copy(layers = result)
+            } else {
+                val frames = ensureFrameListSize(activeLayer.frames, p.frameCount)
+                val firstHalf = activeLayer.copy(
+                    frames = frames,
+                    trimStartFrame = tStart.takeIf { it > 0 },
+                    trimEndFrame = splitIdx - 1,
+                )
+                val secondHalf = activeLayer.copy(
+                    id = java.util.UUID.randomUUID().toString(),
+                    name = "${activeLayer.name} 2".take(24),
+                    frames = frames.map { it.copy(id = java.util.UUID.randomUUID().toString()) },
+                    trimStartFrame = splitIdx,
+                    trimEndFrame = tEnd.takeIf { it < p.frameCount - 1 },
+                )
+                updatedLayers[activeIdx] = firstHalf
+                updatedLayers.add(activeIdx + 1, secondHalf)
+                p.copy(layers = updatedLayers)
+            }
+        }
+        val nextActive = if (stateNow.linkTrimAllLayers) {
+            (_uiState.value.project?.layers?.lastIndex ?: activeIdx)
+        } else {
+            (activeIdx + 1).coerceAtMost((_uiState.value.project?.layers?.lastIndex ?: activeIdx))
+        }
+        _uiState.update { it.copy(activeLayerIndex = nextActive) }
+        showStatus("Split at F${splitIdx + 1}")
+    }
+
+    fun applyTrimRange() {
+        val stateNow = _uiState.value
+        val current = stateNow.project ?: return
+        val activeIdx = stateNow.activeLayerIndex.coerceIn(0, (current.layers.size - 1).coerceAtLeast(0))
+
+        if (stateNow.linkTrimAllLayers) {
+            val rStart = current.effectiveLoopStart
+            val rEnd = current.effectiveLoopEnd
+            if (!current.hasLoopRange && rStart == 0 && rEnd == current.frameCount - 1) {
+                showStatus("Drag trim handles to pick a range first")
+                return
+            }
+            stopPlayback()
+            commitMutation(recordUndo = true, historyLabel = "Apply Trim (All)") { proj ->
+                val newCount = (rEnd - rStart + 1).coerceAtLeast(1)
+                val croppedLayers = proj.layers.map { layer ->
+                    val padded = ensureFrameListSize(layer.frames, proj.frameCount)
+                    val croppedFrames = padded.subList(rStart, (rEnd + 1).coerceAtMost(padded.size)).toList()
+                    val shiftedStart = layer.trimStartFrame?.let { (it - rStart).coerceIn(0, newCount - 1) }?.takeIf { it > 0 }
+                    val shiftedEnd = layer.trimEndFrame?.let { (it - rStart).coerceIn(0, newCount - 1) }?.takeIf { it < newCount - 1 }
+                    layer.copy(frames = croppedFrames, trimStartFrame = shiftedStart, trimEndFrame = shiftedEnd)
+                }
+                val keptMarkers = proj.sceneMarkers
+                    .filter { it.frameIndex in rStart..rEnd }
+                    .map { it.copy(frameIndex = it.frameIndex - rStart) }
+                val keptCam = proj.cameraKeyframes
+                    .filter { it.frameIndex in rStart..rEnd }
+                    .map { it.copy(frameIndex = it.frameIndex - rStart) }
+                val keptSfx = proj.sfxClips
+                    .filter { it.frameIndex in rStart..rEnd }
+                    .map { it.copy(frameIndex = it.frameIndex - rStart) }
+                proj.copy(
+                    frameCount = newCount,
+                    layers = croppedLayers,
+                    sceneMarkers = keptMarkers,
+                    cameraKeyframes = keptCam,
+                    sfxClips = keptSfx,
+                    loopInFrame = null,
+                    loopOutFrame = null,
+                )
+            }
+            _uiState.update { it.copy(currentFrameIndex = 0, selectedElementId = null) }
+            showStatus("Cropped all layers to F${rStart + 1}–F${rEnd + 1}")
+        } else {
+            val layer = current.layers.getOrNull(activeIdx) ?: return
+            if (!layer.hasTrimRange) {
+                showStatus("Drag trim handles on ${layer.name} first")
+                return
+            }
+            val tStart = layer.effectiveTrimStart(current.frameCount)
+            val tEnd = layer.effectiveTrimEnd(current.frameCount)
+            stopPlayback()
+            commitMutation(recordUndo = true, historyLabel = "Apply Layer Trim") { proj ->
+                val updatedLayers = proj.layers.toMutableList()
+                val target = updatedLayers.getOrNull(activeIdx) ?: return@commitMutation proj
+                val padded = ensureFrameListSize(target.frames, proj.frameCount).mapIndexed { idx, frame ->
+                    if (idx in tStart..tEnd) frame else FrameData()
+                }
+                updatedLayers[activeIdx] = target.copy(
+                    frames = padded,
+                    trimStartFrame = null,
+                    trimEndFrame = null,
+                )
+                proj.copy(layers = updatedLayers)
+            }
+            showStatus("Applied trim to ${layer.name} (other layers unchanged)")
+        }
+    }
+
     // --- Scene Management (Multi-Scene Film Sequence) ---
     fun setShowSceneManagerDialog(show: Boolean) {
         _uiState.update { it.copy(showSceneManagerDialog = show) }
@@ -3388,6 +3639,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun moveSfxClip(clipId: String, newFrameIndex: Int) {
+        val p = _uiState.value.project ?: return
+        val lastIdx = (p.frameCount - 1).coerceAtLeast(0)
+        val targetFrame = newFrameIndex.coerceIn(0, lastIdx)
+        val clip = p.sfxClips.firstOrNull { it.id == clipId } ?: return
+        if (clip.frameIndex == targetFrame) return
+        commitMutation(recordUndo = true, historyLabel = "Move SFX") { proj ->
+            proj.copy(
+                sfxClips = proj.sfxClips
+                    .map { if (it.id == clipId) it.copy(frameIndex = targetFrame) else it }
+                    .sortedBy { it.frameIndex },
+            )
+        }
+        showStatus("Moved SFX \"${clip.displayName.substringBeforeLast('.')}\" to F${targetFrame + 1}")
+    }
+
     private fun playSfxAtFrame(project: ProjectData, frameIndex: Int) {
         val clips = project.sfxClips.filter { !it.isMuted && it.frameIndex == frameIndex }
         if (clips.isEmpty()) return
@@ -3434,10 +3701,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun scrubAudioAtFrame(frameIndex: Int) {
+        val state = _uiState.value
+        if (!state.audioScrubEnabled || state.isPlaying) return
+        val p = state.project ?: return
+        val track = p.audioTrack ?: return
+        if (track.isMuted) return
+        val safe = frameIndex.coerceIn(0, (p.frameCount - 1).coerceAtLeast(0))
+        val startMs = (p.startExpandedIndexOf(safe) * 1000L) / p.fps.coerceIn(1, 60)
+        audioPlayer.scrubSnippet(track.effectiveTrimStartMs + startMs, track, durationMs = 120L)
+    }
+
     fun setAudioScrubEnabled(enabled: Boolean) {
         repository.setAudioScrubEnabled(enabled)
         _uiState.update { it.copy(audioScrubEnabled = enabled) }
-        showStatus(if (enabled) "Audio scrub click ON" else "Audio scrub click OFF")
+        showStatus(if (enabled) "Audio scrub preview ON" else "Audio scrub preview OFF")
     }
 
     fun setPressureCurve(curve: Float) {
@@ -4438,14 +4716,37 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         showStatus(if (removed > 0) "Trimmed $removed empty tail frame(s)" else "No empty tail frames found")
     }
 
-    fun exportContactSheetPng() {
-        val project = _uiState.value.project ?: return
+    fun exportContactSheetPng(exportTrimmedOnly: Boolean = false) {
+        val state = _uiState.value
+        val project = state.project ?: return
+        val (rangeStart, rangeEnd) = project.resolveExportFrameRange(
+            activeLayerIndex = state.activeLayerIndex,
+            linkTrimAllLayers = state.linkTrimAllLayers,
+            exportTrimmedOnly = exportTrimmedOnly,
+        )
+        val rangeFrames = (rangeStart..rangeEnd).toList()
+        val sheetProject = if (exportTrimmedOnly && rangeFrames.size < project.frameCount) {
+            project.copy(
+                frameCount = rangeFrames.size,
+                layers = project.layers.map { l ->
+                    val newTrimStart = l.trimStartFrame?.let { (it - rangeStart).coerceIn(0, rangeFrames.lastIndex) }
+                    val newTrimEnd = l.trimEndFrame?.let { (it - rangeStart).coerceIn(newTrimStart ?: 0, rangeFrames.lastIndex) }
+                    l.copy(
+                        frames = rangeFrames.map { idx -> l.frames.getOrNull(idx) ?: FrameData() },
+                        trimStartFrame = newTrimStart,
+                        trimEndFrame = newTrimEnd,
+                    )
+                },
+                loopInFrame = null,
+                loopOutFrame = null,
+            )
+        } else project
         _uiState.update { it.copy(isBusy = true, showLayerCleanupDialog = false) }
         viewModelScope.launch {
             val file = withContext(Dispatchers.IO) {
                 runCatching {
                     val out = java.io.File(repository.exportsDir, "${project.title.replace(" ", "_")}_sheet_${System.currentTimeMillis()}.png")
-                    ContactSheetExporter.exportContactSheet(project, out, columns = 4)
+                    ContactSheetExporter.exportContactSheet(sheetProject, out, columns = 4)
                 }.getOrNull()
             }
             _uiState.update { it.copy(isBusy = false) }
@@ -5247,6 +5548,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearStatusMessage() = _uiState.update { it.copy(statusMessage = null) }
+    fun notifyStatus(msg: String) = showStatus(msg)
     private fun showStatus(msg: String) = _uiState.update { it.copy(statusMessage = msg) }
 
     // Real GIF, MP4, and Sprite Sheet PNG Export (honors frame holds, CineCam, blend modes & audio muxing!)
@@ -5260,8 +5562,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         watermarkText: String = "",
         aspectOverride: Float? = null,
         exportAllScenes: Boolean = true,
+        exportTrimmedOnly: Boolean = false,
     ) {
-        val project = _uiState.value.project ?: return
+        val snapshot = _uiState.value
+        val project = snapshot.project ?: return
+        val activeLayerIdx = snapshot.activeLayerIndex
+        val linkAll = snapshot.linkTrimAllLayers
         stopPlayback()
         _uiState.update { it.copy(exportState = ExportUiState.Rendering(format, 0.02f)) }
 
@@ -5290,10 +5596,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     val outFile = File(repository.exportsDir, fileName)
 
                     val allScenesList = project.normalizedScenes()
-                    val stitchAllScenes = exportAllScenes && allScenesList.size > 1 && (format == ExportFormat.MP4 || format == ExportFormat.GIF)
+                    val stitchAllScenes = !exportTrimmedOnly && exportAllScenes && allScenesList.size > 1 && (format == ExportFormat.MP4 || format == ExportFormat.GIF)
 
-                    val rangeStart = project.effectiveLoopStart
-                    val rangeEnd = project.effectiveLoopEnd
+                    val (rangeStart, rangeEnd) = project.resolveExportFrameRange(
+                        activeLayerIndex = activeLayerIdx,
+                        linkTrimAllLayers = linkAll,
+                        exportTrimmedOnly = exportTrimmedOnly,
+                    )
                     val rangeFrames = (rangeStart..rangeEnd).toList()
 
                     val renderSceneFrame: (ProjectData, Int) -> Bitmap = { targetProj, fIdx ->
@@ -5477,12 +5786,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             exportedFrameCount = totalSteps
                         }
                         ExportFormat.SPRITE_SHEET -> {
-                            val slicedProject = if (project.hasLoopRange) {
+                            val slicedProject = if (exportTrimmedOnly && rangeFrames.size < project.frameCount) {
                                 project.copy(
                                     frameCount = rangeFrames.size,
                                     layers = project.layers.map { l ->
-                                        l.copy(frames = rangeFrames.map { idx -> l.frames.getOrNull(idx) ?: FrameData() })
+                                        val newTrimStart = l.trimStartFrame?.let { (it - rangeStart).coerceIn(0, rangeFrames.lastIndex) }
+                                        val newTrimEnd = l.trimEndFrame?.let { (it - rangeStart).coerceIn(newTrimStart ?: 0, rangeFrames.lastIndex) }
+                                        l.copy(
+                                            frames = rangeFrames.map { idx -> l.frames.getOrNull(idx) ?: FrameData() },
+                                            trimStartFrame = newTrimStart,
+                                            trimEndFrame = newTrimEnd,
+                                        )
                                     },
+                                    loopInFrame = null,
+                                    loopOutFrame = null,
                                 )
                             } else project
                             val (sheetW, sheetH) = SpriteSheetExporter.encode(

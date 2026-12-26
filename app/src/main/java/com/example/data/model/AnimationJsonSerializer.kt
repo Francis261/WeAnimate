@@ -38,6 +38,8 @@ object AnimationJsonSerializer {
             aObj.put("durationMs", audio.durationMs)
             aObj.put("volume", audio.volume.toDouble())
             aObj.put("isMuted", audio.isMuted)
+            if (audio.trimStartMs > 0L) aObj.put("trimStartMs", audio.trimStartMs)
+            if (audio.trimEndMs != null) aObj.put("trimEndMs", audio.trimEndMs)
             val peaksArr = JSONArray()
             for (pk in audio.waveformPeaks) peaksArr.put(round4(pk))
             aObj.put("peaks", peaksArr)
@@ -176,6 +178,8 @@ object AnimationJsonSerializer {
                     put("durationMs", audio.durationMs)
                     put("volume", audio.volume.toDouble())
                     put("isMuted", audio.isMuted)
+                    if (audio.trimStartMs > 0L) put("trimStartMs", audio.trimStartMs)
+                    if (audio.trimEndMs != null) put("trimEndMs", audio.trimEndMs)
                     put("peaks", peaksArr)
                 })
             }
@@ -231,6 +235,12 @@ object AnimationJsonSerializer {
             }
             if (layer.parentLayerId != null) {
                 lObj.put("parentId", layer.parentLayerId)
+            }
+            if (layer.trimStartFrame != null) {
+                lObj.put("trimStart", layer.trimStartFrame)
+            }
+            if (layer.trimEndFrame != null) {
+                lObj.put("trimEnd", layer.trimEndFrame)
             }
             if (layer.rigConfig.enabled) {
                 val r = layer.rigConfig
@@ -341,6 +351,8 @@ object AnimationJsonSerializer {
                 volume = aObj.optDouble("volume", 1.0).toFloat(),
                 isMuted = aObj.optBoolean("isMuted", false),
                 waveformPeaks = peaks,
+                trimStartMs = aObj.optLong("trimStartMs", 0L).coerceAtLeast(0L),
+                trimEndMs = if (aObj.has("trimEndMs")) aObj.optLong("trimEndMs") else null,
             )
         }
 
@@ -447,6 +459,8 @@ object AnimationJsonSerializer {
                 volume = a.optDouble("volume", 1.0).toFloat(),
                 isMuted = a.optBoolean("isMuted", false),
                 waveformPeaks = List(peaksArr.length()) { i -> peaksArr.optDouble(i, 0.0).toFloat() },
+                trimStartMs = a.optLong("trimStartMs", 0L).coerceAtLeast(0L),
+                trimEndMs = if (a.has("trimEndMs")) a.optLong("trimEndMs") else null,
             )
         }
         val sfxArr = sObj.optJSONArray("sfx") ?: JSONArray()
@@ -577,6 +591,8 @@ object AnimationJsonSerializer {
                     parallaxDepth = lObj.optDouble("pd", 1.0).toFloat().coerceIn(0.2f, 2.0f),
                     rigConfig = rigConfig,
                     parentLayerId = if (lObj.has("parentId")) lObj.optString("parentId").ifBlank { null } else null,
+                    trimStartFrame = if (lObj.has("trimStart")) lObj.optInt("trimStart") else null,
+                    trimEndFrame = if (lObj.has("trimEnd")) lObj.optInt("trimEnd") else null,
                 )
             )
         }

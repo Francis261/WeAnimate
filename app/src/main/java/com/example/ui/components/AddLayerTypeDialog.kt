@@ -86,7 +86,7 @@ fun AddLayerTypeDialog(
             border = BorderStroke(1.dp, StudioOutline),
             shadowElevation = 16.dp,
             modifier = Modifier
-                .fillMaxWidth(0.92f)
+                .studioDialogWidth(maxWidth = 520.dp, horizontalPadding = 16.dp)
                 .heightIn(max = 580.dp)
                 .testTag("add_layer_type_dialog"),
         ) {

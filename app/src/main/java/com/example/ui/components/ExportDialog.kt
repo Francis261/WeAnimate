@@ -16,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,6 +73,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -101,12 +103,20 @@ fun ExportAnimationDialog(
     project: ProjectData,
     exportState: ExportUiState,
     initialWatermark: String = "",
+    activeLayerIndex: Int = 0,
+    linkTrimAllLayers: Boolean = false,
     onWatermarkChange: (String) -> Unit = {},
     onDismiss: () -> Unit,
-    onStartExport: (ExportFormat, ExportResolution, Int, Int, SpriteSheetLayout, Boolean, String, Float?, Boolean) -> Unit,
+    onStartExport: (ExportFormat, ExportResolution, Int, Int, SpriteSheetLayout, Boolean, String, Float?, Boolean, Boolean) -> Unit,
     onGallerySaved: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val trimmedRange = remember(project, activeLayerIndex, linkTrimAllLayers) {
+        project.trimmedRangeForExport(activeLayerIndex, linkTrimAllLayers)
+    }
+    var exportTrimmedOnly by remember(project.id, trimmedRange != null) {
+        mutableStateOf(trimmedRange != null)
+    }
     var socialPreset by remember { mutableStateOf(ExportSocialPreset.CUSTOM) }
     var selectedFormat by remember { mutableStateOf(ExportFormat.MP4) }
     var selectedRes by remember { mutableStateOf(ExportResolution.HD_720) }
@@ -118,21 +128,32 @@ fun ExportAnimationDialog(
     var watermark by remember(initialWatermark) { mutableStateOf(initialWatermark) }
     var galleryMessage by remember { mutableStateOf<String?>(null) }
 
+    val (effectiveStart, effectiveEnd) = project.resolveExportFrameRange(
+        activeLayerIndex = activeLayerIndex,
+        linkTrimAllLayers = linkTrimAllLayers,
+        exportTrimmedOnly = exportTrimmedOnly && trimmedRange != null,
+    )
+    val effectiveFrameCount = (effectiveEnd - effectiveStart + 1).coerceAtLeast(1)
+    val effectiveExpandedFrames = remember(project, effectiveStart, effectiveEnd) {
+        (effectiveStart..effectiveEnd).sumOf { project.effectiveHoldForFrame(it) }.coerceAtLeast(1)
+    }
+    val effectiveDurationSec = effectiveExpandedFrames.toFloat() / exportFps.coerceAtLeast(1).toFloat()
+
     Dialog(
         onDismissRequest = { if (exportState !is ExportUiState.Rendering) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+            modifier = Modifier.studioDialogSize(maxWidth = 600.dp, maxHeight = 780.dp, horizontalPadding = 20.dp),
             shape = RoundedCornerShape(24.dp),
             color = StudioSurface,
             border = BorderStroke(1.dp, StudioOutline),
             tonalElevation = 8.dp,
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Row(
@@ -147,10 +168,10 @@ fun ExportAnimationDialog(
                             color = TextPrimary,
                         )
                         Text(
-                            text = if (project.hasLoopRange) {
-                                "${project.title} · Slice F${project.effectiveLoopStart + 1}–F${project.effectiveLoopEnd + 1}"
+                            text = if (exportTrimmedOnly && trimmedRange != null) {
+                                "${project.title} · Trimmed F${effectiveStart + 1}–F${effectiveEnd + 1} (${effectiveFrameCount}f · ${formatTrimDurationLabel(effectiveDurationSec)})"
                             } else {
-                                "${project.title} · ${project.frameCount} frames"
+                                "${project.title} · ${project.frameCount} frames (${formatTrimDurationLabel(effectiveDurationSec)})"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
@@ -167,6 +188,81 @@ fun ExportAnimationDialog(
 
                 when (exportState) {
                     is ExportUiState.Idle -> {
+                        if (trimmedRange != null) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    val fullDur = remember(project, exportFps) {
+                                        (0 until project.frameCount).sumOf { project.effectiveHoldForFrame(it) }.toFloat() / exportFps.coerceAtLeast(1)
+                                    }
+                                    val trimCount = (trimmedRange.second - trimmedRange.first + 1).coerceAtLeast(1)
+                                    val trimDur = remember(project, trimmedRange, exportFps) {
+                                        (trimmedRange.first..trimmedRange.second).sumOf { project.effectiveHoldForFrame(it) }.toFloat() / exportFps.coerceAtLeast(1)
+                                    }
+                                    FilterChip(
+                                        selected = !exportTrimmedOnly,
+                                        onClick = { exportTrimmedOnly = false },
+                                        label = {
+                                            Text(
+                                                "Full Film (${project.frameCount}f · ${formatTrimDurationLabel(fullDur)})",
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = BrandPinkContainer,
+                                            selectedLabelColor = BrandPink,
+                                            containerColor = StudioSurfaceHigh,
+                                            labelColor = TextSecondary,
+                                        ),
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = true,
+                                            selected = !exportTrimmedOnly,
+                                            borderColor = StudioOutline,
+                                            selectedBorderColor = BrandPink,
+                                        ),
+                                        modifier = Modifier.weight(1f).testTag("export_range_full"),
+                                    )
+                                    FilterChip(
+                                        selected = exportTrimmedOnly,
+                                        onClick = { exportTrimmedOnly = true },
+                                        label = {
+                                            Text(
+                                                "Trimmed ${trimmedRange.first + 1}–${trimmedRange.second + 1} (${trimCount}f · ${formatTrimDurationLabel(trimDur)})",
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = TrimAccentAmber.copy(alpha = 0.2f),
+                                            selectedLabelColor = TrimAccentAmber,
+                                            containerColor = StudioSurfaceHigh,
+                                            labelColor = TextSecondary,
+                                        ),
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = true,
+                                            selected = exportTrimmedOnly,
+                                            borderColor = StudioOutline,
+                                            selectedBorderColor = TrimAccentAmber,
+                                        ),
+                                        modifier = Modifier.weight(1f).testTag("export_range_trimmed"),
+                                    )
+                                }
+                                Text(
+                                    text = "Per-layer trims and audio fades are preserved.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                )
+                            }
+                        } else if (project.layers.any { it.hasTrimRange } || project.audioFadeInMs > 0L || project.audioFadeOutMs > 0L) {
+                            Text(
+                                text = "Per-layer trims and audio fades are preserved.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                            )
+                        }
                         // One-tap Social Presets
                         Row(
                             modifier = Modifier
@@ -407,7 +503,7 @@ fun ExportAnimationDialog(
                                 ) {
                                     Text("Video Loop Repeats", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                                     Text(
-                                        "${loopCount}x (${"%.1f".format(project.frameCount * loopCount / exportFps.toFloat())}s)",
+                                        "${loopCount}x (${"%.1f".format(effectiveDurationSec * loopCount)}s)",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontFamily = MonoFontFamily,
                                         color = BrandPink,
@@ -465,7 +561,8 @@ fun ExportAnimationDialog(
                                     transparentBg,
                                     watermark,
                                     socialPreset.aspectOverride,
-                                    exportAllScenes,
+                                    exportAllScenes && !(exportTrimmedOnly && trimmedRange != null),
+                                    exportTrimmedOnly && trimmedRange != null,
                                 )
                             },
                             modifier = Modifier

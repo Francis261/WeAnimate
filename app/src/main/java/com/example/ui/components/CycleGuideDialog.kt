@@ -109,7 +109,7 @@ fun CycleGuideDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
+                .studioDialogWidth(maxWidth = 540.dp, horizontalPadding = 16.dp)
                 .testTag("cycle_guide_dialog"),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,

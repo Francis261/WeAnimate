@@ -62,7 +62,7 @@ fun LayerCleanupDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
+                .studioDialogWidth(maxWidth = 520.dp, horizontalPadding = 16.dp)
                 .testTag("layer_cleanup_dialog"),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,

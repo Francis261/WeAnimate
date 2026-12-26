@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -80,6 +81,8 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -154,6 +157,8 @@ fun HomeScreen(
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
     var showCloudSheet by remember { mutableStateOf(false) }
+    var deleteProjectTarget by remember { mutableStateOf<ProjectSummary?>(null) }
+    var deleteMovieTarget by remember { mutableStateOf<ExportedMovie?>(null) }
 
     val importBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -192,14 +197,18 @@ fun HomeScreen(
         Row(modifier = Modifier.fillMaxSize()) {
             if (isWide) {
                 HomeWideSidebar(
-                    widthDp = if (formFactor.showLabeledLeftRail) 224 else 188,
+                    widthDp = if (formFactor.showLabeledLeftRail) 240 else 198,
                     navTab = state.navTab,
                     topTab = state.topTab,
                     movieCount = state.movies.size,
+                    projectCount = state.allProjects.size,
+                    folders = state.folders,
+                    selectedFolder = state.selectedFolder,
                     sortOrder = state.sortOrder,
                     aspectFilter = state.aspectFilter,
                     onCreateNew = { showNewDialog = true },
                     onImportBackup = { importBackupLauncher.launch(arrayOf("application/octet-stream", "*/*")) },
+                    onOpenCloudBackup = { showCloudSheet = true },
                     onSelectProjects = {
                         viewModel.selectNavTab(HomeNavTab.HOME)
                         viewModel.selectTopTab(HomeTopTab.PROJECTS)
@@ -209,6 +218,15 @@ fun HomeScreen(
                         viewModel.selectTopTab(HomeTopTab.MOVIES)
                     },
                     onSelectTemplates = { viewModel.selectNavTab(HomeNavTab.TEMPLATES) },
+                    onSelectFolder = { folder ->
+                        viewModel.selectNavTab(HomeNavTab.HOME)
+                        viewModel.selectTopTab(HomeTopTab.PROJECTS)
+                        viewModel.selectFolder(folder)
+                    },
+                    onAddFolder = {
+                        newFolderName = ""
+                        showNewFolderDialog = true
+                    },
                     onSelectSort = viewModel::setSortOrder,
                     onSelectAspect = viewModel::setAspectFilter,
                 )
@@ -257,55 +275,69 @@ fun HomeScreen(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = { showCloudSheet = true },
-                        modifier = Modifier.testTag("home_cloud_backup_button"),
-                    ) {
-                        Icon(Icons.Rounded.CloudDone, contentDescription = "Cloud Backup", tint = OnionPrevBlue)
-                    }
-                    IconButton(
-                        onClick = { importBackupLauncher.launch(arrayOf("application/octet-stream", "*/*")) },
-                        modifier = Modifier.testTag("home_import_backup_button"),
-                    ) {
-                        Icon(Icons.Rounded.FileOpen, contentDescription = "Import Backup (.weanim)", tint = TextSecondary)
-                    }
-                    Box {
-                        IconButton(onClick = { sortMenuExpanded = true }) {
-                            Icon(Icons.Rounded.Sort, contentDescription = "Sort Projects", tint = TextSecondary)
-                        }
-                        DropdownMenu(
-                            expanded = sortMenuExpanded,
-                            onDismissRequest = { sortMenuExpanded = false },
-                            containerColor = StudioSurfaceHigh,
+                    if (isWide && state.navTab != HomeNavTab.TEMPLATES) {
+                        IconButton(
+                            onClick = viewModel::toggleSearch,
+                            modifier = Modifier.testTag("home_search_toggle"),
                         ) {
-                            DropdownMenuItem(
-                                text = { Text("Most Recent", color = if (state.sortOrder == ProjectSort.RECENT) BrandPink else TextPrimary) },
-                                onClick = { viewModel.setSortOrder(ProjectSort.RECENT); sortMenuExpanded = false },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Name (A–Z)", color = if (state.sortOrder == ProjectSort.NAME) BrandPink else TextPrimary) },
-                                onClick = { viewModel.setSortOrder(ProjectSort.NAME); sortMenuExpanded = false },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Highest FPS", color = if (state.sortOrder == ProjectSort.FPS) BrandPink else TextPrimary) },
-                                onClick = { viewModel.setSortOrder(ProjectSort.FPS); sortMenuExpanded = false },
+                            Icon(
+                                imageVector = if (state.isSearchActive) Icons.Rounded.Close else Icons.Rounded.Search,
+                                contentDescription = if (state.isSearchActive) "Close Search" else "Search",
+                                tint = if (state.isSearchActive) BrandPink else TextPrimary,
                             )
                         }
                     }
+                    if (!isWide) {
+                        IconButton(
+                            onClick = { showCloudSheet = true },
+                            modifier = Modifier.testTag("home_cloud_backup_button"),
+                        ) {
+                            Icon(Icons.Rounded.CloudDone, contentDescription = "Cloud Backup", tint = OnionPrevBlue)
+                        }
+                        IconButton(
+                            onClick = { importBackupLauncher.launch(arrayOf("application/octet-stream", "*/*")) },
+                            modifier = Modifier.testTag("home_import_backup_button"),
+                        ) {
+                            Icon(Icons.Rounded.FileOpen, contentDescription = "Import Backup (.weanim)", tint = TextSecondary)
+                        }
+                        Box {
+                            IconButton(onClick = { sortMenuExpanded = true }) {
+                                Icon(Icons.Rounded.Sort, contentDescription = "Sort Projects", tint = TextSecondary)
+                            }
+                            DropdownMenu(
+                                expanded = sortMenuExpanded,
+                                onDismissRequest = { sortMenuExpanded = false },
+                                containerColor = StudioSurfaceHigh,
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Most Recent", color = if (state.sortOrder == ProjectSort.RECENT) BrandPink else TextPrimary) },
+                                    onClick = { viewModel.setSortOrder(ProjectSort.RECENT); sortMenuExpanded = false },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Name (A–Z)", color = if (state.sortOrder == ProjectSort.NAME) BrandPink else TextPrimary) },
+                                    onClick = { viewModel.setSortOrder(ProjectSort.NAME); sortMenuExpanded = false },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Highest FPS", color = if (state.sortOrder == ProjectSort.FPS) BrandPink else TextPrimary) },
+                                    onClick = { viewModel.setSortOrder(ProjectSort.FPS); sortMenuExpanded = false },
+                                )
+                            }
+                        }
 
-                    // Hot-pink accent Studio quick-create button (48dp IconButton touch target)
-                    IconButton(
-                        onClick = { showNewDialog = true },
-                        modifier = Modifier.testTag("header_new_button"),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(BrandPink),
-                            contentAlignment = Alignment.Center,
+                        // Hot-pink accent Studio quick-create button (48dp IconButton touch target)
+                        IconButton(
+                            onClick = { showNewDialog = true },
+                            modifier = Modifier.testTag("header_new_button"),
                         ) {
-                            Icon(Icons.Rounded.Animation, contentDescription = "New Animation", tint = Color.White, modifier = Modifier.size(20.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(BrandPink),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Animation, contentDescription = "New Animation", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
                         }
                     }
                 }
@@ -371,8 +403,8 @@ fun HomeScreen(
                 )
             }
 
-            // Scrollable Folder chips + Aspect Ratio smart filters on Projects tab
-            if (state.navTab != HomeNavTab.TEMPLATES && state.topTab == HomeTopTab.PROJECTS) {
+            // Scrollable Folder chips + Aspect Ratio smart filters on Projects tab (compact; wide screen puts these in sidebar)
+            if (!isWide && state.navTab != HomeNavTab.TEMPLATES && state.topTab == HomeTopTab.PROJECTS) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -451,6 +483,7 @@ fun HomeScreen(
                                     if (selected) Color.White.copy(alpha = 0.45f) else StudioOutlineSubtle,
                                 ),
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(999.dp))
                                     .clickable { viewModel.setAspectFilter(filter) }
                                     .testTag("aspect_filter_${filter.name.lowercase()}"),
@@ -485,6 +518,7 @@ fun HomeScreen(
 
                     state.navTab == HomeNavTab.TEMPLATES -> {
                         TemplatesGrid(
+                            isWide = isWide,
                             onUseTemplate = { key, title, fps ->
                                 viewModel.createFromTemplate(key, title, fps) { id ->
                                     onOpenProject(id)
@@ -525,7 +559,7 @@ fun HomeScreen(
                                                 ProjectBackupManager.shareBackupFile(context, file, title)
                                             }
                                         },
-                                        onDelete = { viewModel.deleteProject(project.id) },
+                                        onDelete = { deleteProjectTarget = project },
                                     )
                                 }
                             }
@@ -553,7 +587,7 @@ fun HomeScreen(
                                     MovieGridCard(
                                         movie = movie,
                                         onClick = { activeMovie = movie },
-                                        onDelete = { viewModel.deleteMovie(movie) },
+                                        onDelete = { deleteMovieTarget = movie },
                                     )
                                 }
                             }
@@ -610,8 +644,70 @@ fun HomeScreen(
             movie = movie,
             onDismiss = { activeMovie = null },
             onDelete = {
-                viewModel.deleteMovie(movie)
                 activeMovie = null
+                deleteMovieTarget = movie
+            },
+        )
+    }
+
+    deleteProjectTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteProjectTarget = null },
+            containerColor = StudioSurfaceHigh,
+            title = { Text("Delete Animation?", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "\"${target.title}\" and all its frames will be permanently removed from this device.",
+                    color = TextSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteProject(target.id)
+                        deleteProjectTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioError),
+                    modifier = Modifier.testTag("confirm_delete_project"),
+                ) {
+                    Text("Delete", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteProjectTarget = null }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            },
+        )
+    }
+
+    deleteMovieTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteMovieTarget = null },
+            containerColor = StudioSurfaceHigh,
+            title = { Text("Delete Exported Movie?", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Remove \"${target.title}\" (${target.format.extension.uppercase()}) from your movies library?",
+                    color = TextSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteMovie(target)
+                        deleteMovieTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioError),
+                    modifier = Modifier.testTag("confirm_delete_movie"),
+                ) {
+                    Text("Delete", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteMovieTarget = null }) {
+                    Text("Cancel", color = TextSecondary)
+                }
             },
         )
     }
@@ -661,7 +757,7 @@ fun HomeScreen(
 
     if (showCloudSheet) {
         CloudBackupSheet(
-            localProjects = state.projects,
+            localProjects = state.allProjects,
             onRestoredProject = { id ->
                 showCloudSheet = false
                 onOpenProject(id)
@@ -677,16 +773,25 @@ private fun HomeWideSidebar(
     navTab: HomeNavTab,
     topTab: HomeTopTab,
     movieCount: Int,
+    projectCount: Int,
+    folders: List<String>,
+    selectedFolder: String?,
     sortOrder: ProjectSort,
     aspectFilter: AspectFilter,
     onCreateNew: () -> Unit,
     onImportBackup: () -> Unit,
+    onOpenCloudBackup: () -> Unit,
     onSelectProjects: () -> Unit,
     onSelectMovies: () -> Unit,
     onSelectTemplates: () -> Unit,
+    onSelectFolder: (String?) -> Unit,
+    onAddFolder: () -> Unit,
     onSelectSort: (ProjectSort) -> Unit,
     onSelectAspect: (AspectFilter) -> Unit,
 ) {
+    val isProjectsView = navTab != HomeNavTab.TEMPLATES && topTab == HomeTopTab.PROJECTS
+    val isMoviesView = navTab != HomeNavTab.TEMPLATES && topTab == HomeTopTab.MOVIES
+
     Surface(
         color = StudioSurface,
         border = BorderStroke(1.dp, StudioOutlineSubtle),
@@ -697,6 +802,7 @@ private fun HomeWideSidebar(
         Column(
             modifier = Modifier
                 .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -720,7 +826,7 @@ private fun HomeWideSidebar(
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
 
             Button(
                 onClick = onCreateNew,
@@ -733,40 +839,68 @@ private fun HomeWideSidebar(
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("New Animation", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("New Animation", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
             }
 
-            Surface(
-                onClick = onImportBackup,
-                shape = RoundedCornerShape(12.dp),
-                color = StudioSurfaceHigh,
-                border = BorderStroke(1.dp, StudioOutline),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
+                Surface(
+                    onClick = onImportBackup,
+                    shape = RoundedCornerShape(12.dp),
+                    color = StudioSurfaceHigh,
+                    border = BorderStroke(1.dp, StudioOutline),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("home_import_backup_button"),
                 ) {
-                    Icon(Icons.Rounded.FileOpen, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Import Backup", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(Icons.Rounded.FileOpen, contentDescription = "Import Backup", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Import", color = TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    }
+                }
+                Surface(
+                    onClick = onOpenCloudBackup,
+                    shape = RoundedCornerShape(12.dp),
+                    color = StudioSurfaceHigh,
+                    border = BorderStroke(1.dp, OnionPrevBlue.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("home_cloud_backup_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(Icons.Rounded.CloudDone, contentDescription = "Cloud Backup", tint = OnionPrevBlue, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Cloud", color = TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    }
                 }
             }
 
-            HorizontalDivider(color = StudioOutlineSubtle, modifier = Modifier.padding(vertical = 6.dp))
+            HorizontalDivider(color = StudioOutlineSubtle, modifier = Modifier.padding(vertical = 4.dp))
 
             WideHomeNavRow(
                 icon = Icons.Rounded.GridView,
-                label = "Projects",
-                selected = navTab != HomeNavTab.TEMPLATES && topTab == HomeTopTab.PROJECTS,
+                label = "Projects ($projectCount)",
+                selected = isProjectsView && selectedFolder == null,
                 testTag = "wide_nav_projects",
-                onClick = onSelectProjects,
+                onClick = { onSelectFolder(null) },
             )
             WideHomeNavRow(
                 icon = Icons.Rounded.Movie,
                 label = "Movies ($movieCount)",
-                selected = navTab != HomeNavTab.TEMPLATES && topTab == HomeTopTab.MOVIES,
+                selected = isMoviesView,
                 testTag = "wide_nav_movies",
                 onClick = onSelectMovies,
             )
@@ -778,68 +912,113 @@ private fun HomeWideSidebar(
                 onClick = onSelectTemplates,
             )
 
-            HorizontalDivider(color = StudioOutlineSubtle, modifier = Modifier.padding(vertical = 6.dp))
-
-            Text(
-                text = "SORT",
-                color = TextTertiary,
-                fontFamily = MonoFontFamily,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 6.dp),
-            )
+            // Folders section
+            HorizontalDivider(color = StudioOutlineSubtle, modifier = Modifier.padding(vertical = 4.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                listOf(
-                    ProjectSort.RECENT to "New",
-                    ProjectSort.NAME to "A-Z",
-                    ProjectSort.FPS to "FPS",
-                ).forEach { (sort, lbl) ->
-                    val active = sortOrder == sort
-                    Surface(
-                        onClick = { onSelectSort(sort) },
-                        shape = RoundedCornerShape(9.dp),
-                        color = if (active) BrandPink.copy(alpha = 0.2f) else StudioSurfaceHigh,
-                        border = BorderStroke(1.dp, if (active) BrandPink else StudioOutline),
-                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(lbl, color = if (active) BrandPink else TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "FOLDERS",
+                    color = TextTertiary,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                IconButton(
+                    onClick = onAddFolder,
+                    modifier = Modifier.testTag("folder_chip_add"),
+                ) {
+                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New Folder", tint = BrandPink, modifier = Modifier.size(18.dp))
+                }
+            }
+            WideHomeNavRow(
+                icon = Icons.Rounded.Folder,
+                label = "All Projects",
+                selected = isProjectsView && selectedFolder == null,
+                testTag = "folder_chip_all",
+                onClick = { onSelectFolder(null) },
+            )
+            folders.forEach { folder ->
+                WideHomeNavRow(
+                    icon = Icons.Rounded.Folder,
+                    label = folder,
+                    selected = isProjectsView && selectedFolder == folder,
+                    testTag = "folder_chip_$folder",
+                    onClick = { onSelectFolder(if (selectedFolder == folder) null else folder) },
+                )
+            }
+
+            if (isProjectsView || isMoviesView) {
+                HorizontalDivider(color = StudioOutlineSubtle, modifier = Modifier.padding(vertical = 4.dp))
+
+                Text(
+                    text = "SORT",
+                    color = TextTertiary,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(
+                        ProjectSort.RECENT to "New",
+                        ProjectSort.NAME to "A-Z",
+                        ProjectSort.FPS to "FPS",
+                    ).forEach { (sort, lbl) ->
+                        val active = sortOrder == sort
+                        Surface(
+                            onClick = { onSelectSort(sort) },
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (active) BrandPink.copy(alpha = 0.2f) else StudioSurfaceHigh,
+                            border = BorderStroke(1.dp, if (active) BrandPink else StudioOutline),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(lbl, color = if (active) BrandPink else TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(4.dp))
+            if (isProjectsView) {
+                Spacer(Modifier.height(4.dp))
 
-            Text(
-                text = "FORMAT",
-                color = TextTertiary,
-                fontFamily = MonoFontFamily,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 6.dp),
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                AspectFilter.entries.chunked(2).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                        row.forEach { af ->
-                            val active = aspectFilter == af
-                            Surface(
-                                onClick = { onSelectAspect(af) },
-                                shape = RoundedCornerShape(9.dp),
-                                color = if (active) OnionPrevBlue.copy(alpha = 0.2f) else StudioSurfaceHigh,
-                                border = BorderStroke(1.dp, if (active) OnionPrevBlue else StudioOutline),
-                                modifier = Modifier.weight(1f).heightIn(min = 38.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(af.label, color = if (active) OnionPrevBlue else TextSecondary, fontFamily = MonoFontFamily, fontSize = 10.5.sp)
+                Text(
+                    text = "FORMAT",
+                    color = TextTertiary,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    AspectFilter.entries.chunked(2).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                            row.forEach { af ->
+                                val active = aspectFilter == af
+                                Surface(
+                                    onClick = { onSelectAspect(af) },
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (active) OnionPrevBlue.copy(alpha = 0.2f) else StudioSurfaceHigh,
+                                    border = BorderStroke(1.dp, if (active) OnionPrevBlue else StudioOutline),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("aspect_filter_${af.name.lowercase()}"),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(af.label, color = if (active) OnionPrevBlue else TextSecondary, fontFamily = MonoFontFamily, fontSize = 10.5.sp)
+                                    }
                                 }
                             }
+                            if (row.size == 1) Spacer(Modifier.weight(1f))
                         }
-                        if (row.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }
@@ -1106,7 +1285,11 @@ private fun MovieGridCard(
     val thumb = remember(movie.thumbnailPath) {
         movie.thumbnailPath?.let { p -> File(p).takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.absolutePath) } }
     }
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("movie_card_${movie.id}"),
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1201,7 +1384,10 @@ private fun MovieGridCard(
                 Text(movie.title, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${movie.width}×${movie.height} · ${movie.fps} fps", style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily, color = TextSecondary)
             }
-            IconButton(onClick = onDelete) {
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.testTag("movie_delete_${movie.id}"),
+            ) {
                 Icon(Icons.Rounded.Delete, contentDescription = "Delete Movie", tint = TextSecondary, modifier = Modifier.size(18.dp))
             }
         }
@@ -1210,6 +1396,7 @@ private fun MovieGridCard(
 
 @Composable
 private fun TemplatesGrid(
+    isWide: Boolean = false,
     onUseTemplate: (templateKey: String, title: String, fps: Int) -> Unit,
 ) {
     val starters = remember { StarterProjects.allStarters() }
@@ -1222,8 +1409,10 @@ private fun TemplatesGrid(
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
-            Text("Starter Templates", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = if (isWide) 2.dp else 8.dp)) {
+            if (!isWide) {
+                Text("Starter Templates", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+            }
             Text(
                 "Tap any cartoon study to remix, trace, or re-color frame by frame.",
                 style = MaterialTheme.typography.bodySmall,
@@ -1231,10 +1420,10 @@ private fun TemplatesGrid(
             )
         }
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 156.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            columns = GridCells.Adaptive(minSize = if (isWide) 220.dp else 156.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = if (isWide) 24.dp else 104.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isWide) 16.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isWide) 18.dp else 14.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
             items(starters.indices.toList()) { idx ->

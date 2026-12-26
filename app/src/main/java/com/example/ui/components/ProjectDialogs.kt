@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -101,15 +102,15 @@ fun NewProjectDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+            modifier = Modifier.studioDialogSize(maxWidth = 540.dp, maxHeight = 760.dp, horizontalPadding = 20.dp),
             shape = RoundedCornerShape(24.dp),
             color = StudioSurface,
             border = BorderStroke(1.dp, StudioOutline),
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(
@@ -305,12 +306,15 @@ fun ProjectSettingsDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
+            modifier = Modifier.studioDialogSize(maxWidth = 520.dp, maxHeight = 760.dp, horizontalPadding = 16.dp),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,
             border = BorderStroke(1.dp, StudioOutline),
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text("Canvas Settings", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
@@ -540,15 +544,15 @@ fun MoviePlayerDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp),
+            modifier = Modifier.studioDialogSize(maxWidth = 640.dp, maxHeight = 760.dp, horizontalPadding = 18.dp),
             shape = RoundedCornerShape(24.dp),
             color = StudioSurface,
             border = BorderStroke(1.dp, StudioOutline),
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(

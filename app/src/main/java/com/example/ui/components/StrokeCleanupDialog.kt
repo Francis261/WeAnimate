@@ -76,7 +76,7 @@ fun StrokeCleanupDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
+                .studioDialogWidth(maxWidth = 520.dp, horizontalPadding = 16.dp)
                 .testTag("stroke_cleanup_dialog"),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,

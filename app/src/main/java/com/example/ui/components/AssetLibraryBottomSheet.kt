@@ -1424,8 +1424,8 @@ internal fun AssetContentsDialog(
             border = BorderStroke(1.dp, OnionPrevBlue.copy(alpha = 0.55f)),
             shadowElevation = 16.dp,
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .heightIn(max = 580.dp)
+                .studioDialogWidth(maxWidth = 580.dp, horizontalPadding = 16.dp)
+                .heightIn(max = 600.dp)
                 .testTag("asset_contents_dialog"),
         ) {
             Column(

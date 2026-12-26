@@ -7,6 +7,8 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import com.example.data.model.AudioTrackData
 import kotlinx.coroutines.Dispatchers
@@ -201,6 +203,8 @@ object AudioEngine {
 class TimelineAudioPlayer {
     private var player: MediaPlayer? = null
     private var currentPath: String? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingPause: Runnable? = null
 
     fun prepare(track: com.example.data.model.AudioTrackData?) {
         if (track == null || !File(track.filePath).exists()) {
@@ -225,6 +229,7 @@ class TimelineAudioPlayer {
     }
 
     fun startFrom(positionMs: Long, track: com.example.data.model.AudioTrackData?) {
+        cancelPendingPause()
         prepare(track)
         val p = player ?: return
         if (track == null || track.isMuted) return
@@ -232,6 +237,31 @@ class TimelineAudioPlayer {
             val safePos = positionMs.coerceIn(0L, (p.duration - 20).coerceAtLeast(0).toLong()).toInt()
             p.seekTo(safePos)
             if (!p.isPlaying) p.start()
+        }
+    }
+
+    /**
+     * Plays a brief audio snippet (~120ms) starting at [positionMs] during timeline scrubbing.
+     */
+    fun scrubSnippet(
+        positionMs: Long,
+        track: com.example.data.model.AudioTrackData?,
+        durationMs: Long = 120L,
+    ) {
+        if (track == null || track.isMuted) return
+        cancelPendingPause()
+        prepare(track)
+        val p = player ?: return
+        runCatching {
+            val maxPos = (p.duration - 40).coerceAtLeast(0).toLong()
+            val safePos = positionMs.coerceIn(0L, maxPos).toInt()
+            val vol = track.volume.coerceIn(0f, 1f)
+            p.setVolume(vol, vol)
+            p.seekTo(safePos)
+            if (!p.isPlaying) p.start()
+            val pauseTask = Runnable { pause() }
+            pendingPause = pauseTask
+            mainHandler.postDelayed(pauseTask, durationMs.coerceIn(60L, 250L))
         }
     }
 
@@ -246,10 +276,17 @@ class TimelineAudioPlayer {
     }
 
     fun pause() {
+        cancelPendingPause()
         runCatching { if (player?.isPlaying == true) player?.pause() }
     }
 
+    private fun cancelPendingPause() {
+        pendingPause?.let { mainHandler.removeCallbacks(it) }
+        pendingPause = null
+    }
+
     fun release() {
+        cancelPendingPause()
         runCatching {
             player?.stop()
             player?.release()

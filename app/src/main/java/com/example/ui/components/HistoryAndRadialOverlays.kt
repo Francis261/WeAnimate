@@ -79,7 +79,7 @@ fun UndoHistoryDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.9f)
+                .studioDialogWidth(maxWidth = 500.dp, horizontalPadding = 16.dp)
                 .testTag("undo_history_dialog"),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,

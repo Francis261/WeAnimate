@@ -93,7 +93,7 @@ fun SymbolLibraryDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
+                .studioDialogWidth(maxWidth = 640.dp, horizontalPadding = 16.dp)
                 .padding(vertical = 20.dp),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,

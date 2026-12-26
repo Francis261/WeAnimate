@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -389,8 +390,9 @@ fun ToolSearchDialog(
             border = BorderStroke(1.dp, StudioOutline),
             shadowElevation = 16.dp,
             modifier = Modifier
+                .widthIn(max = 620.dp)
                 .fillMaxWidth(0.92f)
-                .heightIn(max = 560.dp)
+                .heightIn(max = 580.dp)
                 .testTag("tool_search_dialog"),
         ) {
             Column(

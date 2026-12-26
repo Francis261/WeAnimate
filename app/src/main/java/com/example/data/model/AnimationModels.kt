@@ -571,7 +571,24 @@ data class LayerData(
     val parallaxDepth: Float = 1.0f,
     val rigConfig: LayerRigConfig = LayerRigConfig(),
     val parentLayerId: String? = null,
-)
+    val trimStartFrame: Int? = null,
+    val trimEndFrame: Int? = null,
+) {
+    fun effectiveTrimStart(frameCount: Int): Int =
+        (trimStartFrame ?: 0).coerceIn(0, (frameCount - 1).coerceAtLeast(0))
+
+    fun effectiveTrimEnd(frameCount: Int): Int {
+        val last = (frameCount - 1).coerceAtLeast(0)
+        val end = (trimEndFrame ?: last).coerceIn(0, last)
+        return end.coerceAtLeast(effectiveTrimStart(frameCount))
+    }
+
+    fun isFrameInTrimRange(frameIndex: Int, frameCount: Int): Boolean =
+        frameIndex in effectiveTrimStart(frameCount)..effectiveTrimEnd(frameCount)
+
+    val hasTrimRange: Boolean
+        get() = trimStartFrame != null || trimEndFrame != null
+}
 
 data class OnionSkinConfig(
     val enabled: Boolean = true,
@@ -591,7 +608,21 @@ data class AudioTrackData(
     val volume: Float = 1f,
     val isMuted: Boolean = false,
     val waveformPeaks: List<Float> = emptyList(),
-)
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long? = null,
+) {
+    val effectiveTrimStartMs: Long
+        get() = trimStartMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
+
+    val effectiveTrimEndMs: Long
+        get() = (trimEndMs ?: durationMs).coerceIn(effectiveTrimStartMs, durationMs.coerceAtLeast(effectiveTrimStartMs))
+
+    val trimmedDurationMs: Long
+        get() = (effectiveTrimEndMs - effectiveTrimStartMs).coerceAtLeast(0L)
+
+    val hasTrim: Boolean
+        get() = trimStartMs > 0L || (trimEndMs != null && trimEndMs < durationMs)
+}
 
 data class SfxClip(
     val id: String = UUID.randomUUID().toString(),
@@ -1015,6 +1046,38 @@ data class ProjectData(
 
     val hasLoopRange: Boolean
         get() = loopInFrame != null || loopOutFrame != null
+
+    /**
+     * Returns the effective trimmed range (inclusive frame indices) when either the active layer
+     * has an isolated per-layer trim (and [linkTrimAllLayers] is off) or the project loop range is set.
+     * Returns null when no trim/loop range is active.
+     */
+    fun trimmedRangeForExport(activeLayerIndex: Int, linkTrimAllLayers: Boolean): Pair<Int, Int>? {
+        val lastIdx = (frameCount - 1).coerceAtLeast(0)
+        if (!linkTrimAllLayers) {
+            val activeLayer = layers.getOrNull(activeLayerIndex)
+            if (activeLayer != null && activeLayer.hasTrimRange) {
+                val s = activeLayer.effectiveTrimStart(frameCount).coerceIn(0, lastIdx)
+                val e = activeLayer.effectiveTrimEnd(frameCount).coerceIn(s, lastIdx)
+                return s to e
+            }
+        }
+        return if (hasLoopRange) {
+            effectiveLoopStart.coerceIn(0, lastIdx) to effectiveLoopEnd.coerceIn(effectiveLoopStart, lastIdx)
+        } else {
+            null
+        }
+    }
+
+    fun resolveExportFrameRange(
+        activeLayerIndex: Int,
+        linkTrimAllLayers: Boolean,
+        exportTrimmedOnly: Boolean,
+    ): Pair<Int, Int> {
+        val lastIdx = (frameCount - 1).coerceAtLeast(0)
+        if (!exportTrimmedOnly) return 0 to lastIdx
+        return trimmedRangeForExport(activeLayerIndex, linkTrimAllLayers) ?: (0 to lastIdx)
+    }
 
     /**
      * Smoothly evaluates virtual CineCam state at any frame index using surrounding keyframes.

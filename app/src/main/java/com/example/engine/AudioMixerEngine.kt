@@ -30,6 +30,7 @@ object AudioMixerEngine {
         val volume: Float,
         val fadeInMs: Long = 0L,
         val fadeOutMs: Long = 0L,
+        val trimStartMs: Long = 0L,
     )
 
     /**
@@ -115,14 +116,20 @@ object AudioMixerEngine {
             val sceneDurationMs = ((sceneExpandedFrames * 1000L) / safeFps).coerceAtLeast(100L)
 
             scene.audioTrack?.takeIf { !it.isMuted && it.volume > 0.001f }?.let { track ->
+                val effectiveMaxMs = if (track.hasTrim) {
+                    minOf(sceneDurationMs, track.trimmedDurationMs.coerceAtLeast(100L))
+                } else {
+                    sceneDurationMs
+                }
                 singlePassClips.add(
                     ScheduledClip(
                         filePath = track.filePath,
                         startMs = sceneStartMs,
-                        maxDurationMs = sceneDurationMs,
+                        maxDurationMs = effectiveMaxMs,
                         volume = track.volume.coerceIn(0f, 1.5f),
                         fadeInMs = scene.audioFadeInMs,
                         fadeOutMs = scene.audioFadeOutMs,
+                        trimStartMs = track.effectiveTrimStartMs,
                     )
                 )
             }
@@ -180,7 +187,7 @@ object AudioMixerEngine {
 
         var decodedAny = false
         for (clip in validClips) {
-            val pcm = runCatching { decodeToMonoPcm(clip.filePath, clip.maxDurationMs) }.getOrNull() ?: continue
+            val pcm = runCatching { decodeToMonoPcm(clip.filePath, clip.maxDurationMs, clip.trimStartMs) }.getOrNull() ?: continue
             if (pcm.isEmpty()) continue
             val startIdx = ((clip.startMs * SAMPLE_RATE) / 1000L).toInt().coerceAtLeast(0)
             mixPcmInto(
@@ -205,7 +212,7 @@ object AudioMixerEngine {
         return if (ok && outputM4a.exists() && outputM4a.length() > 100L) outputM4a else null
     }
 
-    private fun decodeToMonoPcm(filePath: String, maxDurationMs: Long): FloatArray {
+    private fun decodeToMonoPcm(filePath: String, maxDurationMs: Long, trimStartMs: Long = 0L): FloatArray {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         val samples = ArrayList<Float>(SAMPLE_RATE * 2)
@@ -227,6 +234,9 @@ object AudioMixerEngine {
             var srcChannels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
 
             extractor.selectTrack(trackIdx)
+            if (trimStartMs > 0L) {
+                extractor.seekTo(trimStartMs * 1000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            }
             codec = MediaCodec.createDecoderByType(mime).apply {
                 configure(format, null, null, 0)
                 start()

@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -30,12 +31,14 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixNormal
 import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.CropSquare
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.FormatColorFill
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Layers
@@ -50,6 +53,7 @@ import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -102,6 +106,9 @@ fun WideLeftToolSidebar(
     formFactor: ScreenFormFactor,
     activeTool: DrawingTool,
     activeShape: ShapeKind,
+    activeColorArgb: Long = 0xFFFF1F71L,
+    onionEnabled: Boolean = false,
+    guidesActive: Boolean = false,
     showRigOverlay: Boolean,
     showCrossSceneOnion: Boolean,
     rulerActive: Boolean = false,
@@ -110,6 +117,9 @@ fun WideLeftToolSidebar(
     isFullscreen: Boolean = false,
     dockedOnRight: Boolean = false,
     onSelectTool: (DrawingTool) -> Unit,
+    onOpenColorPicker: () -> Unit = {},
+    onOpenBrushes: () -> Unit = {},
+    onOpenAssets: () -> Unit = {},
     onToggleRuler: () -> Unit = {},
     onSelectBlur: () -> Unit = {},
     onQuickShape: (ShapeKind) -> Unit,
@@ -153,7 +163,53 @@ fun WideLeftToolSidebar(
                 )
             }
 
+            // Live Color Swatch shortcut
+            Surface(
+                onClick = onOpenColorPicker,
+                shape = RoundedCornerShape(12.dp),
+                color = StudioSurfaceHigh,
+                border = BorderStroke(1.dp, StudioOutline),
+                modifier = Modifier
+                    .then(if (labeled) Modifier.fillMaxWidth() else Modifier.width(48.dp))
+                    .heightIn(min = 48.dp)
+                    .testTag("wide_open_color_picker"),
+            ) {
+                if (labeled) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color(activeColorArgb))
+                                .border(1.5.dp, Color.White, CircleShape),
+                        )
+                        Text(
+                            text = "Color",
+                            color = TextPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                } else {
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color(activeColorArgb))
+                                .border(1.5.dp, Color.White, CircleShape),
+                        )
+                    }
+                }
+            }
+
             WideRailToolItem(Icons.Rounded.Edit, "Draw", activeTool == DrawingTool.DRAW, labeled, "wide_tool_draw") { onSelectTool(DrawingTool.DRAW) }
+            WideRailToolItem(Icons.Rounded.Brush, "Brushes", false, labeled, "wide_open_brushes", accent = BrandPink, onClick = onOpenBrushes)
             WideRailToolItem(Icons.Rounded.AutoFixNormal, "Eraser", activeTool == DrawingTool.ERASER, labeled, "wide_tool_eraser") { onSelectTool(DrawingTool.ERASER) }
             WideRailToolItem(Icons.Rounded.FormatColorFill, "Fill", activeTool == DrawingTool.FILL, labeled, "wide_tool_fill") { onSelectTool(DrawingTool.FILL) }
             WideRailToolItem(Icons.Rounded.NearMe, "Select / Nodes", activeTool == DrawingTool.SELECT, labeled, "wide_tool_select") { onSelectTool(DrawingTool.SELECT) }
@@ -162,8 +218,25 @@ fun WideLeftToolSidebar(
             WideRailToolItem(Icons.Rounded.BlurOn, "Blur", blurActive, labeled, "wide_tool_blur") { onSelectBlur() }
             WideRailToolItem(Icons.Rounded.CropSquare, "Shapes", activeTool == DrawingTool.SHAPES, labeled, "wide_tool_shapes") { onSelectTool(DrawingTool.SHAPES) }
             WideRailToolItem(Icons.Rounded.Title, "Text", activeTool == DrawingTool.TEXT, labeled, "wide_tool_text") { onSelectTool(DrawingTool.TEXT) }
+            WideRailToolItem(Icons.Rounded.Widgets, "Assets", false, labeled, "wide_open_assets", accent = OnionPrevBlue, onClick = onOpenAssets)
             WideRailToolItem(Icons.Rounded.Videocam, "Camera", activeTool == DrawingTool.CAMERA, labeled, "wide_tool_camera") { onSelectTool(DrawingTool.CAMERA) }
             WideRailToolItem(Icons.Rounded.PhotoLibrary, "Media BG", activeTool == DrawingTool.MEDIA, labeled, "wide_tool_media") { onSelectTool(DrawingTool.MEDIA) }
+            WideRailToolItem(
+                icon = ImageVector.vectorResource(R.drawable.ic_onion_skin),
+                label = "Onion Skin",
+                active = activeTool == DrawingTool.ONION || onionEnabled,
+                labeled = labeled,
+                testTag = "wide_tool_onion",
+                accent = OnionPrevBlue,
+            ) { onSelectTool(DrawingTool.ONION) }
+            WideRailToolItem(
+                icon = Icons.Rounded.Timeline,
+                label = "Guides",
+                active = activeTool == DrawingTool.GUIDES || guidesActive,
+                labeled = labeled,
+                testTag = "wide_tool_guides",
+                accent = OnionPrevBlue,
+            ) { onSelectTool(DrawingTool.GUIDES) }
 
             HorizontalDivider(color = StudioOutline, modifier = Modifier.padding(vertical = 6.dp))
 
@@ -241,7 +314,7 @@ fun WideLeftToolSidebar(
                 )
             }
 
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(8.dp))
             HorizontalDivider(color = StudioOutline, modifier = Modifier.padding(vertical = 6.dp))
 
             WideRailToolItem(
@@ -339,6 +412,8 @@ fun WideRightInspectorSidebar(
     showRigOverlay: Boolean,
     showMotionArc: Boolean,
     showCrossSceneOnion: Boolean,
+    showLayerFxMode: Boolean = false,
+    onSetLayerFxMode: (Boolean) -> Unit = {},
     onToggleRigOverlay: () -> Unit,
     onToggleMotionArc: () -> Unit,
     onToggleCrossSceneOnion: () -> Unit,
@@ -361,6 +436,7 @@ fun WideRightInspectorSidebar(
     // Reused slots from EditorScreen
     toolsContent: @Composable () -> Unit,
     layersContent: @Composable () -> Unit,
+    studioContent: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -386,6 +462,7 @@ fun WideRightInspectorSidebar(
                         WideInspectorTab.TOOLS -> Icons.Rounded.Tune
                         WideInspectorTab.LAYERS -> Icons.Rounded.Layers
                         WideInspectorTab.SCENES -> Icons.Rounded.Movie
+                        WideInspectorTab.STUDIO -> Icons.Rounded.DashboardCustomize
                         WideInspectorTab.AI -> Icons.Rounded.AutoAwesome
                     }
                     Surface(
@@ -403,13 +480,14 @@ fun WideRightInspectorSidebar(
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
                         ) {
                             Icon(
                                 imageVector = icon,
                                 contentDescription = tab.label,
                                 tint = when {
                                     selected && tab == WideInspectorTab.AI -> BrandPink
+                                    selected && tab == WideInspectorTab.STUDIO -> OnionPrevBlue
                                     selected -> TextPrimary
                                     else -> TextSecondary
                                 },
@@ -418,9 +496,10 @@ fun WideRightInspectorSidebar(
                             Text(
                                 text = tab.label,
                                 color = if (selected) TextPrimary else TextSecondary,
-                                fontSize = 10.sp,
+                                fontSize = 9.5.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
+                                overflow = TextOverflow.Clip,
                             )
                         }
                     }
@@ -462,6 +541,43 @@ fun WideRightInspectorSidebar(
                             .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Surface(
+                                onClick = { onSetLayerFxMode(false) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (!showLayerFxMode) BrandPink.copy(alpha = 0.22f) else StudioSurfaceHigh,
+                                border = BorderStroke(1.dp, if (!showLayerFxMode) BrandPink else StudioOutline),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("wide_layers_mode_stack"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "Stack (${project.layers.size})",
+                                        color = if (!showLayerFxMode) Color.White else TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (!showLayerFxMode) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = { onSetLayerFxMode(true) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (showLayerFxMode) OnionPrevBlue.copy(alpha = 0.22f) else StudioSurfaceHigh,
+                                border = BorderStroke(1.dp, if (showLayerFxMode) OnionPrevBlue else StudioOutline),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("wide_layers_mode_fx"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "Layer FX",
+                                        color = if (showLayerFxMode) Color.White else TextSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (showLayerFxMode) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = StudioSurfaceHigh,
@@ -675,6 +791,15 @@ fun WideRightInspectorSidebar(
                                 Text("Bake Keys", color = Color(0xFF06131C), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
+                    }
+                }
+                WideInspectorTab.STUDIO -> {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    ) {
+                        studioContent()
                     }
                 }
                 WideInspectorTab.AI -> {

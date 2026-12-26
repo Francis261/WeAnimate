@@ -135,7 +135,7 @@ fun ParticleFxDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
+                .studioDialogWidth(maxWidth = 560.dp, horizontalPadding = 16.dp)
                 .testTag("particle_fx_dialog"),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,

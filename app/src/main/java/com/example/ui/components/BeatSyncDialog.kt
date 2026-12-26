@@ -79,7 +79,7 @@ fun BeatSyncDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
+                .studioDialogWidth(maxWidth = 540.dp, horizontalPadding = 16.dp)
                 .testTag("beat_sync_dialog"),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,

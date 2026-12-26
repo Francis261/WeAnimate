@@ -100,8 +100,8 @@ fun AiStudioDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .heightIn(max = 620.dp)
+                .studioDialogWidth(maxWidth = 640.dp, horizontalPadding = 16.dp)
+                .heightIn(max = 660.dp)
                 .testTag("ai_studio_dialog"),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,

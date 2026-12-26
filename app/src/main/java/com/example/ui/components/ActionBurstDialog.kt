@@ -99,7 +99,7 @@ fun ActionBurstDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
+                .studioDialogWidth(maxWidth = 540.dp, horizontalPadding = 16.dp)
                 .testTag("action_burst_dialog"),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,

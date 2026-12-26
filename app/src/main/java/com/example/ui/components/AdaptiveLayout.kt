@@ -1,5 +1,10 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -22,9 +27,9 @@ enum class ScreenFormFactor {
     val rightInspectorWidth: Dp
         get() = when (this) {
             COMPACT -> 0.dp
-            MEDIUM -> 276.dp
-            EXPANDED -> 320.dp
-            TV_DESKTOP -> 360.dp
+            MEDIUM -> 284.dp
+            EXPANDED -> 328.dp
+            TV_DESKTOP -> 368.dp
         }
 }
 
@@ -35,9 +40,36 @@ fun classifyFormFactor(maxWidth: Dp): ScreenFormFactor = when {
     else -> ScreenFormFactor.COMPACT
 }
 
+/**
+ * Caps custom `usePlatformDefaultWidth = false` dialogs to a balanced readable width on
+ * tablets, foldables, desktops, and TVs while retaining comfortable phone margins.
+ */
+fun Modifier.studioDialogWidth(
+    maxWidth: Dp = 560.dp,
+    horizontalPadding: Dp = 18.dp,
+): Modifier = this
+    .widthIn(max = maxWidth)
+    .fillMaxWidth()
+    .padding(horizontal = horizontalPadding)
+
+/**
+ * Caps both width and height of tall dialogs so they never stretch edge-to-edge or clip on
+ * short landscape windows.
+ */
+fun Modifier.studioDialogSize(
+    maxWidth: Dp = 560.dp,
+    maxHeight: Dp = 760.dp,
+    horizontalPadding: Dp = 18.dp,
+): Modifier = this
+    .widthIn(max = maxWidth)
+    .fillMaxWidth()
+    .heightIn(max = maxHeight)
+    .padding(horizontal = horizontalPadding, vertical = 16.dp)
+
 enum class WideInspectorTab(val label: String) {
     TOOLS("Tools"),
     LAYERS("Layers"),
     SCENES("Scenes"),
+    STUDIO("Studio"),
     AI("AI"),
 }

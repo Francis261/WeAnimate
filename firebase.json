@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-weanimat-e7642b57-eeb9-449c-8f52-f61f57056275",
+      "database": "ai-studio-android-weanimat-c2dab7c0-2bea-4274-bf0f-871ab0529710",
       "rules": "firestore.rules"
     }
   ],

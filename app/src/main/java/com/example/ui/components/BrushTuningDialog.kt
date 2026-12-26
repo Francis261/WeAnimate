@@ -113,7 +113,7 @@ fun BrushTuningDialog(
             color = StudioSurface,
             border = BorderStroke(1.dp, StudioOutline),
             modifier = Modifier
-                .fillMaxWidth(0.94f)
+                .studioDialogWidth(maxWidth = 520.dp, horizontalPadding = 16.dp)
                 .testTag("brush_tuning_dialog"),
         ) {
             Column(

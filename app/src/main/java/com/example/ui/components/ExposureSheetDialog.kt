@@ -84,9 +84,7 @@ fun ExposureSheetDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+            modifier = Modifier.studioDialogWidth(maxWidth = 760.dp, horizontalPadding = 16.dp),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,
             border = BorderStroke(1.dp, StudioOutline),

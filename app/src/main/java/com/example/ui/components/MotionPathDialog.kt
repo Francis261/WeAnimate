@@ -99,7 +99,7 @@ fun MotionPathDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
+                .studioDialogWidth(maxWidth = 580.dp, horizontalPadding = 16.dp)
                 .testTag("motion_path_dialog"),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,

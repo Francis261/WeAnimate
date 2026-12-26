@@ -877,7 +877,7 @@ class ExampleUnitTest {
         assertEquals(ScreenFormFactor.EXPANDED, classifyFormFactor(1024.dp))
         assertTrue(ScreenFormFactor.EXPANDED.showLabeledLeftRail)
         assertEquals(ScreenFormFactor.TV_DESKTOP, classifyFormFactor(1440.dp))
-        assertEquals(360.dp, ScreenFormFactor.TV_DESKTOP.rightInspectorWidth)
+        assertEquals(368.dp, ScreenFormFactor.TV_DESKTOP.rightInspectorWidth)
     }
 
     @Test

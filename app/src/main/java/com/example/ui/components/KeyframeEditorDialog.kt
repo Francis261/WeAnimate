@@ -103,7 +103,7 @@ fun KeyframeEditorDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
+                .studioDialogWidth(maxWidth = 560.dp, horizontalPadding = 16.dp)
                 .testTag("keyframe_editor_dialog"),
             shape = RoundedCornerShape(22.dp),
             color = StudioSurface,
