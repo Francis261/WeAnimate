@@ -145,6 +145,7 @@ fun AiStudioChatDialog(
     onCompactMemoryNow: () -> Unit = {},
     onClearMemory: () -> Unit = {},
     onExecutePlan: (AiPlanCardData) -> Unit = {},
+    onAnswerQuestion: (AiChatMessage, String) -> Unit = { _, _ -> },
     onRetryMessage: (AiChatMessage, Boolean) -> Unit = { _, _ -> },
     onSendMessage: (prompt: String, attachFrame: Boolean) -> Unit,
     onStopGeneration: () -> Unit = {},
@@ -223,6 +224,7 @@ fun AiStudioChatDialog(
                 onCompactMemoryNow = onCompactMemoryNow,
                 onClearMemory = onClearMemory,
                 onExecutePlan = onExecutePlan,
+                onAnswerQuestion = onAnswerQuestion,
                 onRetryMessage = onRetryMessage,
                 onSendMessage = onSendMessage,
                 onStopGeneration = onStopGeneration,
@@ -388,6 +390,7 @@ fun AiDirectorChatPanel(
     onCompactMemoryNow: () -> Unit = {},
     onClearMemory: () -> Unit = {},
     onExecutePlan: (AiPlanCardData) -> Unit = {},
+    onAnswerQuestion: (AiChatMessage, String) -> Unit = { _, _ -> },
     onRetryMessage: (AiChatMessage, Boolean) -> Unit = { _, _ -> },
     onSendMessage: (prompt: String, attachFrame: Boolean) -> Unit,
     onStopGeneration: () -> Unit = {},
@@ -808,6 +811,7 @@ fun AiDirectorChatPanel(
                         message = msg,
                         isBusy = isBusy,
                         onExecutePlan = onExecutePlan,
+                        onAnswerQuestion = { answer -> onAnswerQuestion(msg, answer) },
                         onRetry = { compactFirst -> onRetryMessage(msg, compactFirst) },
                         onOpenMemory = { showMemorySheet = true },
                         onSetImageAsBgLayer = onSetImageAsBgLayer,
@@ -824,7 +828,9 @@ fun AiDirectorChatPanel(
             val hasLiveRunningTool = messages.lastOrNull()?.effectiveToolBlocks?.any {
                 it.status == AiToolCallStatus.RUNNING
             } == true
-            if (isThinking && !hasLiveRunningTool) {
+            val isPacingOrRetrying = thinkingLabel.contains("Retrying", ignoreCase = true) ||
+                thinkingLabel.contains("Spacing", ignoreCase = true)
+            if (isThinking && (!hasLiveRunningTool || isPacingOrRetrying)) {
                 item(key = "thinking_bubble") {
                     Row(
                         modifier = Modifier
@@ -835,7 +841,7 @@ fun AiDirectorChatPanel(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         CircularProgressIndicator(
-                            color = OnionPrevBlue,
+                            color = if (isPacingOrRetrying) StudioWarning else OnionPrevBlue,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(14.dp),
                         )
@@ -844,7 +850,7 @@ fun AiDirectorChatPanel(
                                 if (activeChatMode == AiChatMode.PLAN) "Reviewing project context and drafting plan…"
                                 else "Analyzing canvas and preparing actions…"
                             },
-                            color = TextSecondary,
+                            color = if (isPacingOrRetrying) StudioWarning else TextSecondary,
                             fontSize = 12.5.sp,
                             fontFamily = MonoFontFamily,
                         )
@@ -1257,6 +1263,7 @@ private fun AiMessageBubble(
     message: AiChatMessage,
     isBusy: Boolean,
     onExecutePlan: (AiPlanCardData) -> Unit,
+    onAnswerQuestion: (String) -> Unit,
     onRetry: (compactFirst: Boolean) -> Unit,
     onOpenMemory: () -> Unit,
     onSetImageAsBgLayer: (filePath: String) -> Unit,
@@ -1471,6 +1478,15 @@ private fun AiMessageBubble(
                 plan = message.planCard,
                 isBusy = isBusy,
                 onExecutePlan = onExecutePlan,
+            )
+        }
+
+        // Interactive Clarifying Question Card (e.g. Anime vs Cartoon)
+        if (message.questionCard != null) {
+            AiQuestionCardView(
+                question = message.questionCard,
+                isBusy = isBusy,
+                onSelectOption = onAnswerQuestion,
             )
         }
 

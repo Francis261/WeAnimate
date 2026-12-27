@@ -161,6 +161,29 @@ object AiAnimationAgent {
             ),
             "spriteFrames" to Schema.integer(description = "Frame count for SPRITE_CLIP: 4, 6, or 8"),
             "removeBg" to Schema.boolean(description = "Remove solid background for transparent cutout assets or sprite clips"),
+            "applyToAllFrames" to Schema.boolean(description = "True to hold drawn artwork across ALL frames (always use true for backgrounds, skies, floors, static props!)"),
+            "insertAtBottom" to Schema.boolean(description = "True to insert layer underneath characters (for sky/background plates)"),
+            "opacity" to Schema.double(description = "Layer opacity 0.05 to 1.0"),
+            "blendMode" to Schema.string(description = "NORMAL, MULTIPLY, SCREEN, OVERLAY, DARKEN, ADD"),
+            "clipToBelow" to Schema.boolean(description = "True to clip shading/highlight layer to layer below"),
+            "zOrder" to Schema.string(description = "TOP, BOTTOM, UP, DOWN for SET_LAYER_PROPERTIES"),
+            "visible" to Schema.boolean(description = "Layer visibility for SET_LAYER_PROPERTIES"),
+            "zoom" to Schema.double(description = "Camera zoom 1.0 to 3.0 for ADD_CAMERA_KEYFRAME"),
+            "centerX" to Schema.double(description = "Camera focal X 0.05 to 0.95"),
+            "centerY" to Schema.double(description = "Camera focal Y 0.05 to 0.95"),
+            "brightness" to Schema.double(description = "Layer brightness -100..100 for APPLY_LAYER_EFFECT"),
+            "contrast" to Schema.double(description = "Layer contrast 0.2..2.2 for APPLY_LAYER_EFFECT"),
+            "clarity" to Schema.double(description = "Layer clarity -100..100 for APPLY_LAYER_EFFECT"),
+            "saturation" to Schema.double(description = "Layer saturation 0..2.2 for APPLY_LAYER_EFFECT"),
+            "shadows" to Schema.double(description = "Layer shadows -100..100 for APPLY_LAYER_EFFECT"),
+            "highlights" to Schema.double(description = "Layer highlights -100..100 for APPLY_LAYER_EFFECT"),
+            "temperature" to Schema.double(description = "Layer color temp -100..100 for APPLY_LAYER_EFFECT"),
+            "hueShiftDeg" to Schema.double(description = "Layer hue shift -180..180 for APPLY_LAYER_EFFECT"),
+            "glowRadius" to Schema.double(description = "Layer glow radius 0..24 for APPLY_LAYER_EFFECT"),
+            "dispersionAmount" to Schema.double(description = "Layer dispersion 0..1 for APPLY_LAYER_EFFECT"),
+            "reflectionMode" to Schema.string(description = "OFF, BOTTOM, TOP, LEFT, RIGHT for APPLY_LAYER_EFFECT"),
+            "vignette" to Schema.double(description = "Layer vignette 0..1 for APPLY_LAYER_EFFECT"),
+            "chromaticShift" to Schema.double(description = "Layer chromatic aberration 0..1 for APPLY_LAYER_EFFECT"),
         ),
         optionalProperties = listOf(
             "layerName", "assetName", "preset", "colorHex", "secondaryHex", "bgHex",
@@ -168,6 +191,11 @@ object AiAnimationAgent {
             "overlayMode", "letterbox", "safeZone", "hexColors", "markers", "elements", "frames",
             "sceneIndex", "transition", "offsetX", "offsetY", "scaleX", "scaleY", "rotationDeg",
             "easing", "copyBg", "mediaMode", "quality", "artStyle", "motion", "spriteFrames", "removeBg",
+            "applyToAllFrames", "insertAtBottom", "opacity", "blendMode", "clipToBelow", "zOrder",
+            "visible", "zoom", "centerX", "centerY",
+            "brightness", "contrast", "clarity", "saturation", "shadows", "highlights",
+            "temperature", "hueShiftDeg", "glowRadius", "dispersionAmount", "reflectionMode",
+            "vignette", "chromaticShift",
         ),
     )
 
@@ -210,10 +238,18 @@ object AiAnimationAgent {
                 description = "Ordered tool actions to execute on the live animation project. Empty list for CHAT, DONE, or Plan mode.",
             ),
             "plan" to planCardSchema,
+            "askUser" to Schema.obj(
+                properties = mapOf(
+                    "title" to Schema.string(description = "Short header like Visual Style or Duration"),
+                    "question" to Schema.string(description = "One clear question for the user"),
+                    "options" to Schema.array(items = Schema.string(), description = "2 to 5 selectable options"),
+                ),
+                optionalProperties = listOf("title"),
+            ),
             "achievedSummary" to Schema.array(items = Schema.string(), description = "Short bullet facts achieved this turn to remember"),
             "nextStepsSummary" to Schema.array(items = Schema.string(), description = "Short next steps to remember"),
         ),
-        optionalProperties = listOf("thought", "intent", "done", "plan", "achievedSummary", "nextStepsSummary"),
+        optionalProperties = listOf("thought", "intent", "done", "plan", "askUser", "achievedSummary", "nextStepsSummary"),
     )
 
     private val compactAgentResponseSchema = Schema.obj(
@@ -274,6 +310,29 @@ object AiAnimationAgent {
         - ADD_SCENE: Create a new separate scene (`assetName` = scene name, `frameCount`, `fps`, `bgHex`, `transition` = CUT | CROSSFADE | DIP_BLACK | WIPE_LEFT | SLIDE_LEFT | FLASH_WHITE, `copyBg`).
         - SWITCH_SCENE: Jump to an existing scene by 0-based `sceneIndex`.
         - ADD_KEYFRAME: Mark a key pose on `startFrame` (0-based) with `offsetX`, `offsetY`, `scaleX`, `scaleY`, `rotationDeg`, `easing` (LINEAR | SMOOTH | BOUNCE | HOLD), and `assetName` label.
+        - ADD_CAMERA_KEYFRAME: Cinematic anime camera move at `startFrame` (0-based) with `zoom` (1.0..3.0), `centerX` (0.05..0.95), `centerY` (0.05..0.95), `rotationDeg` (-45..45). Use pairs (e.g. F0 zoom 1.0 → F7 zoom 1.25) for smooth dramatic push-ins or pans!
+        - COPY_FRAME_TO_ALL: Clone a layer's active/specified frame across all frames so props or backgrounds never vanish mid-video.
+        - SET_LAYER_PROPERTIES: Adjust `layerName`'s `opacity`, `blendMode` (NORMAL|MULTIPLY|SCREEN|OVERLAY|DARKEN|ADD), `clipToBelow`, `visible`, or `zOrder` (TOP|BOTTOM|UP|DOWN).
+        - PAINT_ANIME_BACKDROP: Instant broadcast-quality multi-plane anime backdrop held on ALL frames at bottom (`preset` = OCEAN_FJORD | STORM_SEA | SUNSET_SKY | CYBER_CITY | ANIME_MEADOW | NIGHT_STARS | DOJO_INTERIOR | FOREST_SUNBEAM, optional `colorHex` skyTop, `secondaryHex` skyBottom, `bgHex` accent/sun, `layerName`). Use this whenever building scenic oceans, fjords, skies, cities, forests, meadows, or dojos instead of sparse 1-line placeholders!
+        - DELETE_LAYER: Delete an unwanted or placeholder layer by `layerName`.
+        - RENAME_LAYER: Rename `layerName` to `assetName`.
+        - DUPLICATE_FRAME: Copy `startFrame` (0-based) to `sceneIndex` (target 0-based frame) on `layerName` (or all layers if blank).
+        - APPLY_LAYER_EFFECT: Adjust/enhance `layerName` with `brightness`, `contrast`, `clarity`, `saturation`, `shadows`, `highlights`, `temperature`, `hueShiftDeg`, `preset` (AUTO|VIVID|CRISP_INK|CINEMA_WARM|COOL_NIGHT|SOFT_GLOW|NOIR|FADE_FILM), `glowRadius`, `colorHex`, `dispersionAmount`, `reflectionMode` (OFF|BOTTOM|TOP|LEFT|RIGHT), `vignette`, `chromaticShift`.
+        - RESIZE_TIMELINE: Set project `frameCount` (1..120) and `fps` (6..30) for full multi-second anime/cartoon videos.
+
+        Clarifying Questions (`askUser`):
+        - Before starting a brand-new full animation/video when the user hasn't specified visual style (Anime vs Cartoon vs Studio Painterly), mood, or duration, populate `askUser` with `title`, `question`, and 2-5 concise selectable `options`, set `tools=[]`, `intent="CHAT"`, and `done=true`! NEVER ask redundant questions if the user already told you or answered previously in STUDIO_MEMORY / history.
+
+        TV / Anime Production Quality Rules:
+        - NEVER leave a background or static prop on only Frame 1! Always set `applyToAllFrames=true` and `insertAtBottom=true` for skies, backgrounds, horizons, and ground planes.
+        - NEVER draw a scenic background, ocean, mountain, or character as a single lone line or circle! Always layer gradients, silhouettes, highlights, shadows, and outlines (6+ shapes for characters/props, or `PAINT_ANIME_BACKDROP` for rich environments).
+        - Build scenes like a real anime studio across multiple steps (do NOT rush into a single messy layer!):
+          1) Style/FPS/BG/Palette (`SET_DIRECTOR_STYLE`, `SET_PALETTE`)
+          2) Painted/gradient Background + Midground plates (`GENERATE_IMAGE_ASSET` `BACKGROUND` when Gemini is active, OR `PAINT_ANIME_BACKDROP` for rich editable anime matte backdrops across all frames!)
+          3) Hero character/animation (`GENERATE_IMAGE_ASSET` `SPRITE_CLIP` `STUDIO_PRO` for broadcast-grade anime clips, OR multi-keyframe `CREATE_PRODUCTION` with clean silhouette, expressive eyes/hair, clothing folds, tapered `INK`/`G_PEN` outlines, and `gradientEndHex` fills!)
+          4) Lighting & shading (`ADD_CEL_SHADE`, or shadow/rim-light layers with `blendMode="MULTIPLY"` / `"SCREEN"` and `clipToBelow=true`)
+          5) Motion & cinematography (`APPLY_SQUASH_STRETCH`, `ADD_CAMERA_KEYFRAME` push-in/pan, `ADD_PARTICLES`, `ADD_ACTION_BURST`, `ADD_TRANSITION` / `IMPACT_SHAKE`)
+          6) Storyboard beats & smooth loop (`SET_STORYBOARD_MARKERS`, `BRIDGE_LOOP`) before setting `done=true`.
 
         Routing Rules:
         - When the user asks for a "clip", "video", "animated sprite", "high quality animation", "pro character", "walk cycle clip", or "production-grade animation", emit `GENERATE_IMAGE_ASSET` with `mediaMode`=`SPRITE_CLIP` and `quality`=`STUDIO_PRO` (and optionally pair with `GENERATE_IMAGE_ASSET` `BACKGROUND` or `ADD_PARTICLES` / `SET_DIRECTOR_STYLE` for cinema polish!).
@@ -447,6 +506,8 @@ object AiAnimationAgent {
         stepObservations: List<String> = emptyList(),
         userSteeringNotes: List<String> = emptyList(),
         stepIndex: Int = 1,
+        hasImageGen: Boolean = true,
+        isLiveVisionAttachment: Boolean = false,
     ): AiAgentTurnResult {
         val primary = getOrCreateAgentModel(selectedModel)
         val fallbackOption = if (selectedModel == AiStudioModelOption.GEMINI_3_5_FLASH_LITE) {
@@ -456,13 +517,23 @@ object AiAnimationAgent {
         }
         val fallback = getOrCreateAgentModel(fallbackOption)
 
+        val mediaDirective = if (hasImageGen) {
+            "PHOTO/IMAGE GEN: Available (`GENERATE_IMAGE_ASSET` for painted backgrounds, cutouts, sprite clips)."
+        } else {
+            "PHOTO/IMAGE GEN: Unavailable/Off — rely on Vision + layered drawing tools (`PAINT_ANIME_BACKDROP`, `CREATE_PRODUCTION`, `DRAW_ARTWORK`, `ADD_CEL_SHADE`, `APPLY_LAYER_EFFECT`, `ADD_CAMERA_KEYFRAME`). Do NOT call `GENERATE_IMAGE_ASSET`."
+        }
+        val visionDirective = if (isLiveVisionAttachment && attachedFrameBitmap != null) {
+            "LIVE CANVAS VIEW ATTACHED: Inspect the actual rendered image closely for quality, overlap, composition, contrast, and missing details before deciding your next edit or finishing."
+        } else ""
+
         val modeDirective = when (chatMode) {
             AiChatMode.PLAN ->
-                "MODE=PLAN. Check EXISTING_PROJECT_STATE and STUDIO_MEMORY first. Set `thought` concisely. For pure greetings/questions set intent=\"CHAT\", done=true, tools=[], omit `plan`. For actionable planning set intent=\"PLAN\", done=true, tools=[], and populate `plan`."
+                "MODE=PLAN. $mediaDirective $visionDirective Check EXISTING_PROJECT_STATE and STUDIO_MEMORY first. Set `thought` concisely. For pure greetings/questions set intent=\"CHAT\", done=true, tools=[], omit `plan`. For actionable planning set intent=\"PLAN\", done=true, tools=[], and populate `plan`."
             AiChatMode.DRAW ->
-                "MODE=DRAW (Agent Step $stepIndex). ALWAYS think first inside `thought` after checking EXISTING_PROJECT_STATE and STUDIO_MEMORY. " +
+                "MODE=DRAW (Autonomous Agent Step $stepIndex — no fixed step limit; keep working until the whole video/scene is genuinely broadcast-quality!). $mediaDirective $visionDirective ALWAYS think first inside `thought` after checking EXISTING_PROJECT_STATE and STUDIO_MEMORY. " +
                     "For greetings/pure questions set intent=\"CHAT\", done=true, tools=[], omit `plan`. " +
-                    "For creative/edit tasks DO NOT just output a plan and stop — set intent=\"ACT\" and emit concrete `tools` to perform the work now! Set done=false if more steps remain after observing tool results, or done=true when finished."
+                    "If starting a major new video and style (Anime vs Cartoon) isn't specified yet, ask 1 concise `askUser` question with selectable options and pause with `done=true`. " +
+                    "Otherwise DO NOT just output a plan and stop — set intent=\"ACT\" and emit concrete `tools` to perform the work now! Set done=false while more layers/frames/lighting/FX/camera polish remain; set done=true only when visually verified complete."
         }
 
         val historyContent = recentHistory
@@ -745,27 +816,65 @@ object AiAnimationAgent {
                     motion = tObj.optString("motion", "").trim().uppercase(),
                     spriteFrames = tObj.optInt("spriteFrames", 4).coerceIn(4, 8),
                     removeBg = if (tObj.has("removeBg")) tObj.optBoolean("removeBg", true) else true,
+                    applyToAllFrames = tObj.optBoolean("applyToAllFrames", false),
+                    insertAtBottom = tObj.optBoolean("insertAtBottom", false),
+                    opacity = if (tObj.has("opacity")) tObj.optDouble("opacity", 1.0).toFloat().coerceIn(0.05f, 1f) else 1f,
+                    blendMode = tObj.optString("blendMode", "").trim().uppercase(),
+                    clipToBelow = tObj.optBoolean("clipToBelow", false),
+                    zOrder = tObj.optString("zOrder", "").trim().uppercase(),
+                    visible = if (tObj.has("visible")) tObj.optBoolean("visible", true) else true,
+                    zoom = if (tObj.has("zoom")) tObj.optDouble("zoom", 1.0).toFloat().coerceIn(1f, 3f) else 1f,
+                    centerX = if (tObj.has("centerX")) tObj.optDouble("centerX", 0.5).toFloat().coerceIn(0.05f, 0.95f) else 0.5f,
+                    centerY = if (tObj.has("centerY")) tObj.optDouble("centerY", 0.5).toFloat().coerceIn(0.05f, 0.95f) else 0.5f,
+                    brightness = if (tObj.has("brightness")) tObj.optDouble("brightness", 0.0).toFloat() else null,
+                    contrast = if (tObj.has("contrast")) tObj.optDouble("contrast", 1.0).toFloat() else null,
+                    clarity = if (tObj.has("clarity")) tObj.optDouble("clarity", 0.0).toFloat() else null,
+                    saturation = if (tObj.has("saturation")) tObj.optDouble("saturation", 1.0).toFloat() else null,
+                    shadows = if (tObj.has("shadows")) tObj.optDouble("shadows", 0.0).toFloat() else null,
+                    highlights = if (tObj.has("highlights")) tObj.optDouble("highlights", 0.0).toFloat() else null,
+                    temperature = if (tObj.has("temperature")) tObj.optDouble("temperature", 0.0).toFloat() else null,
+                    hueShiftDeg = if (tObj.has("hueShiftDeg")) tObj.optDouble("hueShiftDeg", 0.0).toFloat() else null,
+                    glowRadius = if (tObj.has("glowRadius")) tObj.optDouble("glowRadius", 0.0).toFloat() else null,
+                    dispersionAmount = if (tObj.has("dispersionAmount")) tObj.optDouble("dispersionAmount", 0.0).toFloat() else null,
+                    reflectionMode = tObj.optString("reflectionMode", "").trim().uppercase(),
+                    vignette = if (tObj.has("vignette")) tObj.optDouble("vignette", 0.0).toFloat() else null,
+                    chromaticShift = if (tObj.has("chromaticShift")) tObj.optDouble("chromaticShift", 0.0).toFloat() else null,
                 )
             )
         }
         val planCard = obj.optJSONObject("plan")?.let { parsePlanCard(it, isPreFlightForDraw) }
+        val questionCard = obj.optJSONObject("askUser")?.let { qObj ->
+            val qText = qObj.optString("question", "").trim()
+            val opts = parseStringArray(qObj.optJSONArray("options")).filter { it.isNotBlank() }.take(6)
+            if (qText.isNotEmpty() && opts.size >= 2) {
+                AiQuestionCardData(
+                    title = qObj.optString("title", "Quick Question").trim().ifBlank { "Quick Question" },
+                    question = qText,
+                    options = opts,
+                )
+            } else null
+        }
         val achieved = parseStringArray(obj.optJSONArray("achievedSummary"))
         val nextSteps = parseStringArray(obj.optJSONArray("nextStepsSummary"))
         val inferredIntent = when {
+            questionCard != null -> "CHAT"
             rawIntent in setOf("CHAT", "PLAN", "ACT", "DONE") -> rawIntent
             calls.isNotEmpty() -> "ACT"
             planCard != null -> "PLAN"
             else -> "CHAT"
         }
-        val isDone = if (obj.has("done")) {
+        val isDone = if (questionCard != null) {
+            true
+        } else if (obj.has("done")) {
             obj.optBoolean("done", true)
         } else {
             inferredIntent == "CHAT" || inferredIntent == "PLAN" || inferredIntent == "DONE"
         }
         return AiAgentTurnResult(
-            reply = reply.ifBlank { if (calls.isEmpty() && planCard == null) "Done!" else "" },
+            reply = reply.ifBlank { if (calls.isEmpty() && planCard == null && questionCard == null) "Done!" else "" },
             toolCalls = calls,
             planCard = planCard,
+            questionCard = questionCard,
             achievedSummary = achieved,
             nextStepsSummary = nextSteps,
             modelLabel = modelLabel,
@@ -798,6 +907,15 @@ object AiAnimationAgent {
             "SET_FPS", "SET_STYLE", "UPDATE_STYLE" -> AiToolKind.SET_DIRECTOR_STYLE
             "CLEANUP", "SMOOTH_STROKES" -> AiToolKind.CLEANUP_LAYER
             "EXPORT", "RENDER_VIDEO" -> AiToolKind.EXPORT_VIDEO
+            "ADD_CAMERA", "CAMERA_MOVE", "CAMERA_PAN", "CAMERA_ZOOM", "SET_CAMERA" -> AiToolKind.ADD_CAMERA_KEYFRAME
+            "HOLD_FRAME", "CLONE_TO_ALL", "DUPLICATE_TO_ALL" -> AiToolKind.COPY_FRAME_TO_ALL
+            "SET_LAYER", "LAYER_PROPS", "LAYER_BLEND", "REORDER_LAYER" -> AiToolKind.SET_LAYER_PROPERTIES
+            "ANIME_BACKDROP", "PAINT_BG", "CREATE_BACKDROP", "SET_BACKDROP", "PAINT_BACKGROUND", "SCENE_BACKDROP" -> AiToolKind.PAINT_ANIME_BACKDROP
+            "REMOVE_LAYER", "DROP_LAYER" -> AiToolKind.DELETE_LAYER
+            "SET_LAYER_NAME" -> AiToolKind.RENAME_LAYER
+            "COPY_FRAME", "CLONE_FRAME" -> AiToolKind.DUPLICATE_FRAME
+            "ADJUST_LAYER", "LAYER_EFFECT", "COLOR_GRADE", "SET_EFFECT", "ENHANCE_LAYER", "ADD_GLOW", "SET_ADJUST" -> AiToolKind.APPLY_LAYER_EFFECT
+            "SET_TIMELINE", "SET_DURATION", "SET_FRAME_COUNT", "EXTEND_TIMELINE" -> AiToolKind.RESIZE_TIMELINE
             else -> null
         }
     }

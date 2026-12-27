@@ -74,7 +74,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.ai.AiDefaultProviders
+import com.example.ai.AiImageGenMode
 import com.example.ai.AiImageModelOption
+import com.example.ai.AiModelRole
+import com.example.ai.AiModelRoleRef
 import com.example.ai.AiProviderConfig
 import com.example.ai.AiProviderConnectionResult
 import com.example.ai.AiProviderModelEntry
@@ -92,6 +95,7 @@ import com.example.ui.theme.StudioSurfaceHigh
 import com.example.ui.theme.StudioSurfaceHighest
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TextTertiary
 import java.util.UUID
 
 /**
@@ -109,6 +113,8 @@ fun AiProviderSettingsDialog(
     fetchModelsMessage: String?,
     onSelectActive: (providerId: String, modelId: String) -> Unit,
     onSelectImageModel: (AiImageModelOption) -> Unit,
+    onAssignRole: (AiModelRole, AiModelRoleRef?) -> Unit = { _, _ -> },
+    onSetImageGenMode: (AiImageGenMode) -> Unit = {},
     onSaveProvider: (config: AiProviderConfig, newApiKey: String?) -> Unit,
     onClearApiKey: (providerId: String) -> Unit,
     onResetBuiltIn: (providerId: String) -> Unit,
@@ -203,6 +209,8 @@ fun AiProviderSettingsDialog(
                     selectedImageModel = selectedImageModel,
                     onSelectActive = onSelectActive,
                     onSelectImageModel = onSelectImageModel,
+                    onAssignRole = onAssignRole,
+                    onSetImageGenMode = onSetImageGenMode,
                     onConfigureProvider = { cfg ->
                         onClearTransientStatus()
                         editingProvider = cfg
@@ -224,6 +232,8 @@ private fun ProviderListPage(
     selectedImageModel: AiImageModelOption,
     onSelectActive: (providerId: String, modelId: String) -> Unit,
     onSelectImageModel: (AiImageModelOption) -> Unit,
+    onAssignRole: (AiModelRole, AiModelRoleRef?) -> Unit,
+    onSetImageGenMode: (AiImageGenMode) -> Unit,
     onConfigureProvider: (AiProviderConfig) -> Unit,
     onAddCustom: () -> Unit,
     onDismiss: () -> Unit,
@@ -231,6 +241,7 @@ private fun ProviderListPage(
     val activeProvider = registry.activeProvider
     val activeModel = registry.activeModel
     val activeReady = registry.isReady(activeProvider)
+    var pickingRole by remember { mutableStateOf<AiModelRole?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Header
@@ -339,6 +350,84 @@ private fun ProviderListPage(
                         ) {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
                                 Text("Configure", color = TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "section_roles") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "MODEL ROLES & SMART FALLBACK",
+                            color = BrandPink,
+                            fontFamily = MonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (registry.imageGenMode == AiImageGenMode.AUTO) "Photo Gen On" else "Fallback: Vision + Draw",
+                            color = if (registry.imageGenMode == AiImageGenMode.AUTO) StudioSuccess else OnionPrevBlue,
+                            fontFamily = MonoFontFamily,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    AiModelRole.entries.forEach { role ->
+                        val isImageRole = role == AiModelRole.IMAGE_GEN
+                        val resolved = registry.resolveForRole(role)
+                        val isExplicit = role in registry.roleAssignments
+                        val valueLabel = when {
+                            isImageRole && registry.imageGenMode == AiImageGenMode.DISABLED -> "Off → Falls back to Vision + Draw"
+                            isImageRole -> selectedImageModel.shortName + " (Built-in)"
+                            else -> buildString {
+                                append("${resolved.provider.name} · ${resolved.model.shortDisplayLabel}")
+                                if (role == AiModelRole.VISION && resolved.isFallback) append(" (auto)")
+                                else if (!isExplicit) append(" (active)")
+                            }
+                        }
+                        Surface(
+                            onClick = { pickingRole = role },
+                            shape = RoundedCornerShape(12.dp),
+                            color = StudioSurfaceHigh,
+                            border = BorderStroke(1.dp, StudioOutline),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .testTag("ai_role_row_${role.name.lowercase()}"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = when (role) {
+                                        AiModelRole.REASONING -> Icons.Rounded.AutoAwesome
+                                        AiModelRole.DRAWING -> Icons.Rounded.Tune
+                                        AiModelRole.VISION -> Icons.Rounded.Visibility
+                                        AiModelRole.IMAGE_GEN -> Icons.Rounded.CloudDone
+                                    },
+                                    contentDescription = null,
+                                    tint = if (role == AiModelRole.IMAGE_GEN) BrandPink else OnionPrevBlue,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(role.title, color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = valueLabel,
+                                        color = TextSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text("Change", color = OnionPrevBlue, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -465,6 +554,18 @@ private fun ProviderListPage(
                 }
             }
         }
+    }
+
+    pickingRole?.let { role ->
+        AiModelRolePickerDialog(
+            role = role,
+            registry = registry,
+            selectedImageModel = selectedImageModel,
+            onSelectImageModel = onSelectImageModel,
+            onSetImageGenMode = onSetImageGenMode,
+            onAssignRole = { ref -> onAssignRole(role, ref) },
+            onDismiss = { pickingRole = null },
+        )
     }
 }
 
@@ -1129,6 +1230,149 @@ private fun ProviderEditorPage(
                     modifier = Modifier.weight(1.4f).heightIn(min = 48.dp).testTag("ai_provider_save_btn"),
                 ) {
                     Text("Save Provider", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiModelRolePickerDialog(
+    role: AiModelRole,
+    registry: AiProviderRegistryState,
+    selectedImageModel: AiImageModelOption,
+    onSelectImageModel: (AiImageModelOption) -> Unit,
+    onSetImageGenMode: (AiImageGenMode) -> Unit,
+    onAssignRole: (AiModelRoleRef?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = StudioSurface,
+            border = BorderStroke(1.dp, StudioOutline),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(role.title, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(role.description, color = TextSecondary, fontSize = 12.sp, lineHeight = 16.sp)
+                HorizontalDivider(color = StudioOutline)
+                Column(
+                    modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (role == AiModelRole.IMAGE_GEN) {
+                        AiImageGenMode.entries.forEach { mode ->
+                            val selected = registry.imageGenMode == mode
+                            Surface(
+                                onClick = {
+                                    onSetImageGenMode(mode)
+                                    onDismiss()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) BrandPink.copy(alpha = 0.16f) else StudioSurfaceHigh,
+                                border = BorderStroke(1.dp, if (selected) BrandPink else StudioOutline),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(mode.label, color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(mode.subtitle, color = TextSecondary, fontSize = 10.5.sp, lineHeight = 14.sp)
+                                }
+                            }
+                        }
+                        if (registry.imageGenMode == AiImageGenMode.AUTO) {
+                            Spacer(Modifier.height(4.dp))
+                            AiImageModelOption.entries.forEach { opt ->
+                                val chosen = opt == selectedImageModel
+                                Surface(
+                                    onClick = {
+                                        onSelectImageModel(opt)
+                                        onDismiss()
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (chosen) OnionPrevBlue.copy(alpha = 0.16f) else StudioSurfaceHigh,
+                                    border = BorderStroke(1.dp, if (chosen) OnionPrevBlue else StudioOutline),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(opt.displayName, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                        if (chosen) Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        val isAuto = role !in registry.roleAssignments
+                        Surface(
+                            onClick = {
+                                onAssignRole(null)
+                                onDismiss()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isAuto) OnionPrevBlue.copy(alpha = 0.16f) else StudioSurfaceHigh,
+                            border = BorderStroke(1.dp, if (isAuto) OnionPrevBlue else StudioOutline),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Auto (Use Active / Best Match)", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = if (role == AiModelRole.VISION) "Auto-picks a vision model if active model is text-only" else "Uses your active chat model",
+                                        color = TextSecondary,
+                                        fontSize = 10.5.sp,
+                                    )
+                                }
+                                if (isAuto) Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        val currentRef = registry.roleAssignments[role]
+                        registry.providers.filter { it.enabled }.forEach { prov ->
+                            val ready = registry.isReady(prov)
+                            prov.models
+                                .filter { mod -> role != AiModelRole.VISION || (prov.supportsVision && mod.supportsVision) }
+                                .forEach { mod ->
+                                    val chosen = currentRef?.providerId == prov.id && currentRef.modelId == mod.id
+                                    Surface(
+                                        onClick = {
+                                            onAssignRole(AiModelRoleRef(prov.id, mod.id))
+                                            onDismiss()
+                                        },
+                                        enabled = ready,
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (chosen) OnionPrevBlue.copy(alpha = 0.16f) else StudioSurfaceHigh,
+                                        border = BorderStroke(1.dp, if (chosen) OnionPrevBlue else StudioOutline),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                    ) {
+                                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "${prov.name} · ${mod.displayName}",
+                                                    color = if (ready) TextPrimary else TextTertiary,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                                Text(
+                                                    text = if (ready) (if (mod.supportsVision) "Vision + Text" else "Text / Reasoning") else "Add API key first",
+                                                    color = TextSecondary,
+                                                    fontSize = 10.sp,
+                                                )
+                                            }
+                                            if (chosen) Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                    Text("Close", color = TextPrimary)
                 }
             }
         }

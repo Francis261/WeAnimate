@@ -2660,11 +2660,12 @@ fun EditorScreen(
             } else {
                 state.aiProviderRegistry.activeModel.shortDisplayLabel
             },
-            activeModelSupportsVision = state.aiProviderRegistry.activeProvider.supportsVision && state.aiProviderRegistry.activeModel.supportsVision,
+            activeModelSupportsVision = state.aiProviderRegistry.canInspectCanvasVisually(),
             onOpenProviderSettings = { viewModel.setShowAiProviderSettings(true) },
             onCompactMemoryNow = { viewModel.compactAiMemoryNow(false) },
             onClearMemory = viewModel::clearAiMemory,
             onExecutePlan = viewModel::executeAiPlanCard,
+            onAnswerQuestion = viewModel::answerAiQuestionCard,
             onRetryMessage = viewModel::retryAiChatMessage,
             onSendMessage = viewModel::sendAiChatMessage,
             onStopGeneration = viewModel::stopAiChatTurn,
@@ -2700,6 +2701,8 @@ fun EditorScreen(
             fetchModelsMessage = state.aiProviderFetchMessage,
             onSelectActive = viewModel::selectActiveAiProviderModel,
             onSelectImageModel = viewModel::setAiImageModel,
+            onAssignRole = viewModel::setAiModelRoleAssignment,
+            onSetImageGenMode = viewModel::setAiImageGenMode,
             onSaveProvider = viewModel::saveAiProviderConfig,
             onClearApiKey = viewModel::clearAiProviderApiKey,
             onResetBuiltIn = viewModel::resetBuiltInAiProvider,

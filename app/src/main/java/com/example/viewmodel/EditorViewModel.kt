@@ -330,6 +330,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var aiChatJob: Job? = null
     private var activeLiveAiMsgId: String? = null
     private val pendingAiSteeringNotes = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private val aiRequestPacer = com.example.ai.AiRequestPacer()
     private var scrubTone: ToneGenerator? = null
     private val activeSfxPlayers = mutableListOf<MediaPlayer>()
 
@@ -6368,6 +6369,49 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         showStatus("Deleted custom provider")
     }
 
+    fun setAiModelRoleAssignment(role: com.example.ai.AiModelRole, ref: com.example.ai.AiModelRoleRef?) {
+        val store = com.example.ai.AiProviderStore(getApplication())
+        val updated = store.saveRoleAssignment(role, ref)
+        _uiState.update { it.copy(aiProviderRegistry = updated) }
+        val resolved = updated.resolveForRole(role)
+        showStatus("${role.shortLabel}: ${resolved.provider.name} · ${resolved.model.shortDisplayLabel}")
+    }
+
+    fun setAiImageGenMode(mode: com.example.ai.AiImageGenMode) {
+        val store = com.example.ai.AiProviderStore(getApplication())
+        val updated = store.saveImageGenMode(mode)
+        _uiState.update { it.copy(aiProviderRegistry = updated) }
+        showStatus(
+            if (mode == com.example.ai.AiImageGenMode.AUTO) "Photo engine: Built-in Auto"
+            else "Photo engine off — using Vision + Drawing"
+        )
+    }
+
+    fun answerAiQuestionCard(message: AiChatMessage, selectedOption: String) {
+        val answer = selectedOption.trim()
+        if (answer.isEmpty()) return
+        val card = message.questionCard ?: return
+        if (card.isAnswered) return
+        _uiState.update { st ->
+            st.copy(
+                aiChatMessages = st.aiChatMessages.map { m ->
+                    if (m.id == message.id && m.questionCard != null) {
+                        m.copy(
+                            questionCard = m.questionCard.copy(
+                                selectedOption = answer,
+                                isAnswered = true,
+                            )
+                        )
+                    } else m
+                }
+            )
+        }
+        sendAiChatMessage(
+            prompt = "${card.title}: $answer",
+            attachFrame = false,
+        )
+    }
+
     fun testAiProviderConnection(
         config: com.example.ai.AiProviderConfig,
         draftApiKey: String?,
@@ -6598,6 +6642,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             blocks: List<com.example.ai.AiToolCallBlockItem>? = null,
             modelLabel: String? = null,
             planCard: com.example.ai.AiPlanCardData? = null,
+            questionCard: com.example.ai.AiQuestionCardData? = null,
+            visionPreviewPath: String? = null,
             thinkingLabel: String? = null,
         ) {
             _uiState.update { st ->
@@ -6610,6 +6656,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                                 toolBlocks = blocks ?: msg.toolBlocks,
                                 modelLabel = modelLabel ?: msg.modelLabel,
                                 planCard = planCard ?: msg.planCard,
+                                questionCard = questionCard ?: msg.questionCard,
+                                visionPreviewPath = visionPreviewPath ?: msg.visionPreviewPath,
                             )
                         } else msg
                     },
@@ -6622,6 +6670,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         aiChatJob?.cancel()
         aiChatJob = viewModelScope.launch {
             var attachedBmp: Bitmap? = null
+            var liveCanvasBmp: Bitmap? = null
             try {
                 if (attachFrame) {
                     attachedBmp = withContext(Dispatchers.Default) {
@@ -6639,7 +6688,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
-                val maxAgentSteps = if (chatMode == com.example.ai.AiChatMode.PLAN) 1 else 5
+                val registryNow = stateInitial.aiProviderRegistry
+                val storeForKeys = com.example.ai.AiProviderStore(getApplication())
+                val hasImageGen = registryNow.hasReadyImageGenerator()
+                val visionRoleTarget = registryNow.resolveForRole(com.example.ai.AiModelRole.VISION)
+                val reasoningRoleTarget = registryNow.resolveForRole(com.example.ai.AiModelRole.REASONING)
+                val drawingRoleTarget = registryNow.resolveForRole(com.example.ai.AiModelRole.DRAWING)
+                val hasLiveVisionCapable = visionRoleTarget.provider.supportsVision && visionRoleTarget.model.supportsVision && registryNow.isReady(visionRoleTarget.provider)
+
                 val allToolBlocks = mutableListOf<com.example.ai.AiToolCallBlockItem>()
                 val allBadges = mutableListOf<com.example.ai.AiToolExecutionBadge>()
                 val stepObservations = mutableListOf<String>()
@@ -6648,9 +6704,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val collectedNextSteps = mutableListOf<String>()
                 val extraErrorTexts = mutableListOf<String>()
                 var latestPlanCard: com.example.ai.AiPlanCardData? = null
+                var latestQuestionCard: com.example.ai.AiQuestionCardData? = null
+                var latestVisionPreviewPath: String? = null
                 var finalReply = ""
                 var usedLabel = activeModelDisplayLabel
                 var nudgedToExecutePlan = false
+                var consecutiveNoProgressSteps = 0
                 var generatedImagePath: String? = null
                 var generatedFramePaths: List<String> = emptyList()
                 var generatedIsCutout = false
@@ -6672,11 +6731,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
 
-                val savedExternalKey = if (activeProvider.protocol != com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
-                    com.example.ai.AiProviderStore(getApplication()).getApiKey(activeProvider.id)
-                } else ""
-
-                for (step in 1..maxAgentSteps) {
+                // Open-ended autonomous loop in DRAW mode: keeps working until task is verified complete,
+                // the agent asks the user a question, the user taps Stop, or 4 straight steps stall with zero mutations.
+                var step = 0
+                while (true) {
+                    step++
                     val curProject = _uiState.value.project ?: project
                     val curFrameIdx = _uiState.value.currentFrameIndex.coerceIn(0, (curProject.frameCount - 1).coerceAtLeast(0))
                     val curLayerIdx = _uiState.value.activeLayerIndex.coerceIn(0, (curProject.layers.size - 1).coerceAtLeast(0))
@@ -6697,51 +6756,161 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         else pendingAiSteeringNotes.toList().also { pendingAiSteeringNotes.clear() }
                     }
 
+                    // Route each step to the configured specialized role model (Reasoning, Vision, Drawing)
+                    val stepTarget = when {
+                        chatMode == com.example.ai.AiChatMode.PLAN || step == 1 -> reasoningRoleTarget
+                        liveCanvasBmp != null && hasLiveVisionCapable && step % 2 == 0 -> visionRoleTarget
+                        else -> drawingRoleTarget
+                    }
+                    val stepProvider = stepTarget.provider
+                    val stepModel = stepTarget.model
+                    val stepGeminiOpt = if (stepProvider.protocol == com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
+                        com.example.ai.AiStudioModelOption.fromId(stepModel.id)
+                    } else selectedModel
+                    val stepExternalKey = if (stepProvider.protocol != com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
+                        storeForKeys.getApiKey(stepProvider.id)
+                    } else ""
+                    val stepImageToAttach = when {
+                        step == 1 -> attachedBmp
+                        hasLiveVisionCapable && stepProvider.supportsVision && stepModel.supportsVision -> liveCanvasBmp
+                        else -> null
+                    }
+                    val isLiveCanvasCheck = step > 1 && stepImageToAttach != null
+
+                    val roleBadge = when {
+                        isLiveCanvasCheck -> "Vision"
+                        step == 1 -> "Reasoning"
+                        else -> "Drawing"
+                    }
                     updateLiveMessage(
                         text = if (step == 1) {
                             if (chatMode == com.example.ai.AiChatMode.PLAN) "Checking canvas & drafting plan…" else "Thinking through your request…"
+                        } else if (isLiveCanvasCheck) {
+                            "Step $step ($roleBadge): inspecting live canvas & refining…"
                         } else {
-                            "Step $step: reviewing results & continuing…"
+                            "Step $step ($roleBadge): building scene…"
                         },
-                        thinkingLabel = if (step == 1) "Thinking…" else "Agent step $step/$maxAgentSteps…",
+                        thinkingLabel = if (step == 1) "Thinking…" else "Step $step · $roleBadge…",
                     )
 
-                    val turn = if (activeProvider.protocol == com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
-                        AiAnimationAgent.runDirectorTurn(
-                            userMessage = trimmed,
-                            recentHistory = recentHistory,
-                            projectSummary = projectSummary,
-                            attachedFrameBitmap = if (step == 1) attachedBmp else null,
-                            selectedModel = selectedModel,
-                            chatMode = chatMode,
-                            memoryContext = memoryContext,
-                            canvasInventory = canvasInventory,
-                            stepObservations = stepObservations,
-                            userSteeringNotes = stepSteering,
-                            stepIndex = step,
-                        )
-                    } else {
-                        com.example.ai.ExternalAiChatClient.runDirectorTurn(
-                            provider = activeProvider,
-                            model = activeProviderModel,
-                            apiKey = savedExternalKey,
-                            userMessage = trimmed,
-                            recentHistory = recentHistory,
-                            canvasInventory = canvasInventory,
-                            memoryContext = memoryContext,
-                            chatMode = chatMode,
-                            attachedFrameBitmap = if (step == 1) attachedBmp else null,
-                            stepObservations = stepObservations,
-                            userSteeringNotes = stepSteering,
-                            stepIndex = step,
-                        )
+                    var stepRetryCount = 0
+                    var lastRetryReason = ""
+                    val retryBlockTag = "RETRY_BACKOFF_STEP_$step"
+                    val turn = com.example.ai.AiRetryPolicy.executeWithPacingAndRetry(
+                        pacer = aiRequestPacer,
+                        maxRetries = com.example.ai.AiRetryPolicy.MAX_TRANSIENT_RETRIES,
+                        onPacing = { waitMs ->
+                            val waitSec = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
+                            updateLiveMessage(
+                                text = if (step == 1) "Spacing request (${waitSec}s)…" else "Step $step: spacing next request (${waitSec}s)…",
+                                thinkingLabel = "Spacing requests (${waitSec}s)…",
+                            )
+                        },
+                        onRetry = { ev ->
+                            stepRetryCount = ev.attempt
+                            lastRetryReason = ev.reason
+                            val totalSec = ((ev.delayMs + 999L) / 1000L).coerceAtLeast(1L)
+                            val retryItem = com.example.ai.AiToolCallBlockItem(
+                                toolName = retryBlockTag,
+                                displayTitle = "Auto-Retry ${ev.attempt}/${ev.maxRetries}",
+                                category = "Recovery",
+                                status = com.example.ai.AiToolCallStatus.RUNNING,
+                                summary = "Waiting ${totalSec}s · ${ev.reason.take(90)}",
+                                detailLines = listOf(
+                                    "Attempt ${ev.attempt} of ${ev.maxRetries} (${if (ev.isRateLimit) "rate limit" else "transient error"})",
+                                    ev.reason,
+                                ),
+                            )
+                            val existingIdx = allToolBlocks.indexOfFirst { it.toolName == retryBlockTag }
+                            if (existingIdx >= 0) allToolBlocks[existingIdx] = retryItem else allToolBlocks.add(retryItem)
+                            updateLiveMessage(
+                                text = "Temporary error: ${ev.reason}\nRetrying in ${totalSec}s (${ev.attempt}/${ev.maxRetries})…",
+                                blocks = allToolBlocks.toList(),
+                                thinkingLabel = "Retrying ${ev.attempt}/${ev.maxRetries} in ${totalSec}s…",
+                            )
+                        },
+                        sleeper = { totalWaitMs ->
+                            var remainingMs = totalWaitMs
+                            while (remainingMs > 0L) {
+                                val chunkMs = remainingMs.coerceAtMost(1_000L)
+                                kotlinx.coroutines.delay(chunkMs)
+                                remainingMs -= chunkMs
+                                if (remainingMs > 0L && stepRetryCount > 0) {
+                                    val secLeft = ((remainingMs + 999L) / 1000L).coerceAtLeast(1L)
+                                    val existingIdx = allToolBlocks.indexOfFirst { it.toolName == retryBlockTag }
+                                    if (existingIdx >= 0) {
+                                        allToolBlocks[existingIdx] = allToolBlocks[existingIdx].copy(
+                                            summary = "Waiting ${secLeft}s · ${lastRetryReason.take(90)}",
+                                        )
+                                    }
+                                    updateLiveMessage(
+                                        text = "Temporary error: $lastRetryReason\nRetrying in ${secLeft}s ($stepRetryCount/${com.example.ai.AiRetryPolicy.MAX_TRANSIENT_RETRIES})…",
+                                        blocks = allToolBlocks.toList(),
+                                        thinkingLabel = "Retrying $stepRetryCount/${com.example.ai.AiRetryPolicy.MAX_TRANSIENT_RETRIES} in ${secLeft}s…",
+                                    )
+                                }
+                            }
+                        },
+                    ) { attemptIdx ->
+                        if (attemptIdx > 0) {
+                            updateLiveMessage(
+                                text = "Step $step: sending retry $attemptIdx/${com.example.ai.AiRetryPolicy.MAX_TRANSIENT_RETRIES}…",
+                                thinkingLabel = "Retrying $attemptIdx/${com.example.ai.AiRetryPolicy.MAX_TRANSIENT_RETRIES}…",
+                            )
+                        }
+                        if (stepProvider.protocol == com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
+                            AiAnimationAgent.runDirectorTurn(
+                                userMessage = trimmed,
+                                recentHistory = recentHistory,
+                                projectSummary = projectSummary,
+                                attachedFrameBitmap = stepImageToAttach,
+                                selectedModel = stepGeminiOpt,
+                                chatMode = chatMode,
+                                memoryContext = memoryContext,
+                                canvasInventory = canvasInventory,
+                                stepObservations = stepObservations,
+                                userSteeringNotes = stepSteering,
+                                stepIndex = step,
+                                hasImageGen = hasImageGen,
+                                isLiveVisionAttachment = isLiveCanvasCheck,
+                            )
+                        } else {
+                            com.example.ai.ExternalAiChatClient.runDirectorTurn(
+                                provider = stepProvider,
+                                model = stepModel,
+                                apiKey = stepExternalKey,
+                                userMessage = trimmed,
+                                recentHistory = recentHistory,
+                                canvasInventory = canvasInventory,
+                                memoryContext = memoryContext,
+                                chatMode = chatMode,
+                                attachedFrameBitmap = stepImageToAttach,
+                                stepObservations = stepObservations,
+                                userSteeringNotes = stepSteering,
+                                stepIndex = step,
+                                hasImageGen = hasImageGen,
+                                isLiveVisionAttachment = isLiveCanvasCheck,
+                            )
+                        }
+                    }
+
+                    if (stepRetryCount > 0) {
+                        val existingIdx = allToolBlocks.indexOfFirst { it.toolName == retryBlockTag }
+                        if (existingIdx >= 0) {
+                            allToolBlocks[existingIdx] = allToolBlocks[existingIdx].copy(
+                                displayTitle = "Recovered (retry $stepRetryCount/${com.example.ai.AiRetryPolicy.MAX_TRANSIENT_RETRIES})",
+                                status = com.example.ai.AiToolCallStatus.DONE,
+                                summary = "Succeeded after $stepRetryCount retr${if (stepRetryCount == 1) "y" else "ies"}",
+                            )
+                            updateLiveMessage(blocks = allToolBlocks.toList())
+                        }
                     }
 
                     usedLabel = turn.modelLabel.ifBlank { activeModelDisplayLabel }
                     if (turn.thought.isNotBlank()) {
                         collectedThoughts.add(
                             if (step == 1 && turn.isDone && turn.toolCalls.isEmpty()) turn.thought
-                            else if (maxAgentSteps > 1 && (step > 1 || !turn.isDone)) "Step $step: ${turn.thought}"
+                            else if (chatMode == com.example.ai.AiChatMode.DRAW && (step > 1 || !turn.isDone)) "Step $step ($roleBadge): ${turn.thought}"
                             else turn.thought
                         )
                     }
@@ -6752,6 +6921,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     collectedNextSteps.addAll(turn.nextStepsSummary)
                     if (turn.planCard != null && (chatMode == com.example.ai.AiChatMode.PLAN || turn.intent != "CHAT")) {
                         latestPlanCard = turn.planCard
+                    }
+                    if (turn.questionCard != null) {
+                        latestQuestionCard = turn.questionCard
+                        break
                     }
 
                     // Casual chat / Q&A: finish cleanly without noisy fake tool cards.
@@ -6766,7 +6939,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
                     // Guard against models that output a plan card in Draw mode and stop without calling tools.
                     if (turn.toolCalls.isEmpty()) {
-                        if (turn.planCard != null && !nudgedToExecutePlan && step < maxAgentSteps) {
+                        consecutiveNoProgressSteps++
+                        if (turn.planCard != null && !nudgedToExecutePlan) {
                             nudgedToExecutePlan = true
                             stepObservations.add(
                                 "You outlined a plan (${turn.planCard.objective}) but emitted tools=[]. " +
@@ -6853,7 +7027,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     val perToolDurMs = if (outcome.badges.isNotEmpty()) (execDurMs / outcome.badges.size).coerceAtLeast(1L) else 0L
                     allToolBlocks.addAll(outcome.badges.map { it.toToolCallBlock().copy(durationMs = perToolDurMs) })
 
-                    if (outcome.mediaRequestsToGenerate.isNotEmpty()) {
+                    if (hasImageGen && outcome.mediaRequestsToGenerate.isNotEmpty()) {
                         updateLiveMessage(
                             text = "Rendering AI artwork (${outcome.mediaRequestsToGenerate.size})…",
                             thought = collectedThoughts.joinToString("\n"),
@@ -6883,6 +7057,53 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         val perMediaDur = if (mediaResult.badges.isNotEmpty()) (mediaDurMs / mediaResult.badges.size).coerceAtLeast(1L) else mediaDurMs
                         allToolBlocks.addAll(mediaResult.badges.map { it.toToolCallBlock().copy(durationMs = perMediaDur) })
                         extraErrorTexts.addAll(mediaResult.errors)
+                    } else if (!hasImageGen && outcome.mediaRequestsToGenerate.isNotEmpty()) {
+                        allToolBlocks.add(
+                            com.example.ai.AiToolCallBlockItem(
+                                toolName = "GENERATE_IMAGE_ASSET",
+                                displayTitle = "Image Gen Off — Using Drawing Fallback",
+                                category = "Media",
+                                status = com.example.ai.AiToolCallStatus.SKIPPED,
+                                summary = "Skipped ${outcome.mediaRequestsToGenerate.size} photo request(s); continuing with Vision + layered drawing.",
+                            ),
+                        )
+                    }
+
+                    if (projectMutated || (hasImageGen && outcome.mediaRequestsToGenerate.isNotEmpty())) {
+                        consecutiveNoProgressSteps = 0
+                    } else {
+                        consecutiveNoProgressSteps++
+                    }
+
+                    // Render live canvas snapshot after mutations so BOTH the user and the Vision model see what was drawn!
+                    val updatedProjectNow = _uiState.value.project ?: outcome.updatedProject
+                    if (projectMutated) {
+                        val previewFrameIdx = _uiState.value.currentFrameIndex.coerceIn(0, (updatedProjectNow.frameCount - 1).coerceAtLeast(0))
+                        val renderedPair = withContext(Dispatchers.Default) {
+                            runCatching {
+                                val w = 512
+                                val h = (w / updatedProjectNow.aspectRatio.coerceIn(0.5f, 2f)).toInt().coerceIn(256, 768)
+                                val bmp = CanvasRenderer.renderProjectFrameToBitmap(
+                                    project = updatedProjectNow,
+                                    frameIndex = previewFrameIdx,
+                                    width = w,
+                                    height = h,
+                                    includeOnionSkin = false,
+                                    includeGrid = false,
+                                    applyCamera = true,
+                                )
+                                val previewFile = File(getApplication<Application>().cacheDir, "ai_live_preview_${liveMsgId.take(8)}.jpg")
+                                previewFile.outputStream().use { out ->
+                                    bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                                }
+                                bmp to previewFile.absolutePath
+                            }.getOrNull()
+                        }
+                        if (renderedPair != null) {
+                            liveCanvasBmp?.recycle()
+                            liveCanvasBmp = renderedPair.first
+                            latestVisionPreviewPath = renderedPair.second
+                        }
                     }
 
                     // Build concise observation for the next step so the agent verifies its own work.
@@ -6890,21 +7111,52 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         val okTag = if (b.succeeded) "OK" else "FAIL"
                         "[$okTag] ${b.title}: ${b.detail}"
                     }.ifBlank { "No tool mutations occurred." }
-                    val updatedProjectNow = _uiState.value.project ?: outcome.updatedProject
+                    val sparseDrawWarnings = turn.toolCalls
+                        .filter { it.tool == AiToolKind.DRAW_ARTWORK && it.elements.size in 1..2 }
+                        .map { call ->
+                            "QUALITY WARNING: '${call.layerName.ifBlank { "AI Art" }}' only has ${call.elements.size} stroke(s)! " +
+                                "For TV/anime quality, upgrade backgrounds with PAINT_ANIME_BACKDROP or add rich layered shapes (gradients, silhouettes, outlines, highlights) before setting done=true."
+                        }
+                    val imageFallbackNote = if (!hasImageGen && outcome.mediaRequestsToGenerate.isNotEmpty()) {
+                        "PHOTO GEN IS OFF: Fallback to Vision + Drawing tools (`PAINT_ANIME_BACKDROP`, `CREATE_PRODUCTION`, `DRAW_ARTWORK`, `APPLY_LAYER_EFFECT`)."
+                    } else ""
                     val bgHexNow = "#%06X".format(updatedProjectNow.backgroundColorArgb and 0xFFFFFFL)
-                    stepObservations.add(
-                        "Step $step executed -> $badgeSummary | Now: ${updatedProjectNow.layers.size} layers, ${updatedProjectNow.frameCount}F @ ${updatedProjectNow.fps}fps, BG $bgHexNow."
-                    )
+                    val layerListNow = updatedProjectNow.layers.joinToString(",") { layer ->
+                        "${layer.name}(${layer.blendMode.name.lowercase()},${(layer.opacity * 100).toInt()}%)"
+                    }
+                    val visionNote = if (hasLiveVisionCapable && liveCanvasBmp != null) {
+                        "Live rendered canvas preview is attached on next Vision step."
+                    } else ""
+                    val obsLine = buildString {
+                        append("Step $step executed -> $badgeSummary | Now: ${updatedProjectNow.layers.size} layers [$layerListNow], ${updatedProjectNow.frameCount}F @ ${updatedProjectNow.fps}fps, Cam: ${updatedProjectNow.cameraKeyframes.size}kf, BG $bgHexNow.")
+                        if (sparseDrawWarnings.isNotEmpty()) {
+                            append(" ")
+                            append(sparseDrawWarnings.joinToString(" "))
+                        }
+                        if (imageFallbackNote.isNotEmpty()) {
+                            append(" ")
+                            append(imageFallbackNote)
+                        }
+                        if (visionNote.isNotEmpty()) {
+                            append(" ")
+                            append(visionNote)
+                        }
+                    }
+                    stepObservations.add(obsLine)
 
                     updateLiveMessage(
                         thought = collectedThoughts.joinToString("\n"),
                         blocks = allToolBlocks.toList(),
                         modelLabel = usedLabel,
                         planCard = latestPlanCard,
+                        visionPreviewPath = latestVisionPreviewPath,
                     )
 
                     val hasMoreSteering = pendingAiSteeringNotes.isNotEmpty()
-                    if (turn.isDone && !hasMoreSteering) {
+                    if ((turn.isDone && !hasMoreSteering) || consecutiveNoProgressSteps >= 4) {
+                        if (consecutiveNoProgressSteps >= 4 && finalReply.isBlank()) {
+                            finalReply = "Paused after several steps without further canvas changes. Tell me how you'd like to continue!"
+                        }
                         break
                     }
                 }
@@ -6914,6 +7166,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     role = AiChatRole.ASSISTANT,
                     text = finalReply.ifBlank {
                         when {
+                            latestQuestionCard != null -> latestQuestionCard.question
                             chatMode == com.example.ai.AiChatMode.PLAN -> "Here is a step-by-step plan based on your current canvas."
                             allBadges.isNotEmpty() -> "Done! Applied ${allBadges.size} studio action${if (allBadges.size == 1) "" else "s"}."
                             else -> "Done."
@@ -6923,6 +7176,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     toolBadges = allBadges,
                     toolBlocks = allToolBlocks,
                     planCard = latestPlanCard?.let { if (allBadges.isNotEmpty() && chatMode == com.example.ai.AiChatMode.DRAW) it.copy(isExecuted = true) else it },
+                    questionCard = latestQuestionCard,
+                    visionPreviewPath = latestVisionPreviewPath,
                     generatedImagePath = generatedImagePath,
                     generatedFramePaths = generatedFramePaths,
                     generatedIsCutout = generatedIsCutout,
@@ -7036,6 +7291,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } finally {
                 attachedBmp?.recycle()
+                liveCanvasBmp?.recycle()
                 pendingAiSteeringNotes.clear()
                 if (activeLiveAiMsgId == liveMsgId) {
                     activeLiveAiMsgId = null

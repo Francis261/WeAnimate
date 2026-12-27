@@ -88,12 +88,58 @@ data class AiProviderConnectionResult(
     val latencyMs: Long = 0L,
 )
 
+/**
+ * Specialized studio roles so users can pair the strongest model for each stage of production.
+ * When [IMAGE_GEN] is unavailable or disabled, the agent automatically falls back to [VISION] +
+ * layered vector/backdrop drawing tools instead of failing.
+ */
+enum class AiModelRole(val title: String, val shortLabel: String, val description: String) {
+    REASONING(
+        title = "Reasoning & Planner",
+        shortLabel = "Reasoning",
+        description = "Plans stories, checks canvas state, asks clarifying questions, and verifies progress.",
+    ),
+    DRAWING(
+        title = "Drawing & Animator",
+        shortLabel = "Drawing",
+        description = "Executes layered strokes, backdrops, keyframes, FX, lighting, and camera moves.",
+    ),
+    VISION(
+        title = "Vision Eye (Text + Image)",
+        shortLabel = "Vision",
+        description = "Inspects live rendered canvas frames after drawing to spot and fix visual issues.",
+    ),
+    IMAGE_GEN(
+        title = "Photo / Image Generator",
+        shortLabel = "Photo Gen",
+        description = "Generates painted backgrounds, characters, props, and sprite sheets (falls back to Vision + Drawing if off).",
+    ),
+}
+
+enum class AiImageGenMode(val label: String, val subtitle: String) {
+    AUTO("Built-in Photo Engine", "Uses Gemini image model for backgrounds, cutouts & clips when available"),
+    DISABLED("Off (Vision + Draw)", "Always draw editable vector layers, backdrops & keyframes using Vision feedback"),
+}
+
+data class AiModelRoleRef(
+    val providerId: String,
+    val modelId: String,
+)
+
+data class AiResolvedModelTarget(
+    val provider: AiProviderConfig,
+    val model: AiProviderModelEntry,
+    val isFallback: Boolean = false,
+)
+
 data class AiProviderRegistryState(
     val providers: List<AiProviderConfig> = AiDefaultProviders.all,
     val activeProviderId: String = AiDefaultProviders.GEMINI_ID,
     val activeModelId: String = AiStudioModelOption.DEFAULT.modelId,
     val configuredKeyIds: Set<String> = emptySet(),
     val maskedKeyHints: Map<String, String> = emptyMap(),
+    val roleAssignments: Map<AiModelRole, AiModelRoleRef> = emptyMap(),
+    val imageGenMode: AiImageGenMode = AiImageGenMode.AUTO,
 ) {
     val activeProvider: AiProviderConfig
         get() = providers.firstOrNull { it.id == activeProviderId }
@@ -107,6 +153,46 @@ data class AiProviderRegistryState(
 
     fun isReady(provider: AiProviderConfig): Boolean =
         !provider.requiresApiKey || provider.id in configuredKeyIds
+
+    /**
+     * Resolves the best ready provider/model for a specialized role:
+     * 1) Explicit user assignment (if provider exists & has key or requires none)
+     * 2) For [AiModelRole.VISION], auto-picks a ready vision-capable model if active model is text-only
+     * 3) Falls back cleanly to active chat provider/model.
+     */
+    fun resolveForRole(role: AiModelRole): AiResolvedModelTarget {
+        val explicit = roleAssignments[role]
+        if (explicit != null) {
+            val prov = providers.firstOrNull { it.id == explicit.providerId && it.enabled }
+            val mod = prov?.models?.firstOrNull { it.id == explicit.modelId }
+            if (prov != null && mod != null && isReady(prov)) {
+                val visionOk = role != AiModelRole.VISION || (prov.supportsVision && mod.supportsVision)
+                if (visionOk) return AiResolvedModelTarget(prov, mod, isFallback = false)
+            }
+        }
+        if (role == AiModelRole.VISION) {
+            if (activeProvider.supportsVision && activeModel.supportsVision) {
+                return AiResolvedModelTarget(activeProvider, activeModel, isFallback = false)
+            }
+            val autoVisionProvider = providers.firstOrNull { p ->
+                p.enabled && isReady(p) && p.supportsVision && p.models.any { it.supportsVision }
+            }
+            val autoVisionModel = autoVisionProvider?.models?.firstOrNull { it.supportsVision }
+            if (autoVisionProvider != null && autoVisionModel != null) {
+                return AiResolvedModelTarget(autoVisionProvider, autoVisionModel, isFallback = true)
+            }
+        }
+        return AiResolvedModelTarget(activeProvider, activeModel, isFallback = explicit != null)
+    }
+
+    /** True only when a photo/image generator is enabled and ready; otherwise fall back to Vision + Drawing. */
+    fun hasReadyImageGenerator(): Boolean = imageGenMode == AiImageGenMode.AUTO
+
+    /** Human-readable description of whether the active Vision role can actually see rendered canvas frames. */
+    fun canInspectCanvasVisually(): Boolean {
+        val target = resolveForRole(AiModelRole.VISION)
+        return target.provider.supportsVision && target.model.supportsVision && isReady(target.provider)
+    }
 }
 
 object AiDefaultProviders {

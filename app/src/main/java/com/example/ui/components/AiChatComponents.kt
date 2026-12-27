@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Build
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Memory
@@ -52,6 +54,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -60,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.example.ai.AiQuestionCardData
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,12 +88,14 @@ import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.OnionPrevBlue
 import com.example.ui.theme.StudioError
 import com.example.ui.theme.StudioOutline
+import com.example.ui.theme.StudioOutlineSubtle
 import com.example.ui.theme.StudioSuccess
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceHigh
 import com.example.ui.theme.StudioSurfaceHighest
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TextTertiary
 
 /**
  * Prominent Plan | Draw segmented tab switch with mode helper caption.
@@ -1064,3 +1071,161 @@ private fun MemoryBucketCard(
         }
     }
 }
+
+/**
+ * Interactive clarifying question card rendered inside the agent chat stream so the user
+ * can tap an option (e.g., Anime vs Cartoon) or write a custom preference to continue.
+ */
+@Composable
+fun AiQuestionCardView(
+    question: AiQuestionCardData,
+    isBusy: Boolean,
+    onSelectOption: (String) -> Unit,
+) {
+    var customAnswer by remember(question.id) { mutableStateOf("") }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = StudioSurfaceHigh,
+        border = BorderStroke(
+            1.dp,
+            if (question.isAnswered) StudioOutlineSubtle else OnionPrevBlue.copy(alpha = 0.55f),
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ai_question_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Icon(
+                    imageVector = if (question.isAnswered) Icons.Rounded.CheckCircle else Icons.Rounded.HelpOutline,
+                    contentDescription = null,
+                    tint = if (question.isAnswered) StudioSuccess else OnionPrevBlue,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = question.title.uppercase(),
+                    color = if (question.isAnswered) StudioSuccess else OnionPrevBlue,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = MonoFontFamily,
+                )
+            }
+
+            Text(
+                text = question.question,
+                color = TextPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 19.sp,
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                question.options.forEachIndexed { idx, opt ->
+                    val chosen = question.isAnswered && question.selectedOption == opt
+                    Surface(
+                        onClick = { if (!question.isAnswered && !isBusy) onSelectOption(opt) },
+                        enabled = !question.isAnswered && !isBusy,
+                        shape = RoundedCornerShape(10.dp),
+                        color = when {
+                            chosen -> OnionPrevBlue.copy(alpha = 0.18f)
+                            question.isAnswered -> StudioSurface
+                            else -> StudioSurface
+                        },
+                        border = BorderStroke(
+                            width = if (chosen) 1.5.dp else 1.dp,
+                            color = if (chosen) OnionPrevBlue else StudioOutline,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("ai_question_option_$idx"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = opt,
+                                color = if (question.isAnswered && !chosen) TextTertiary else TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = if (chosen) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (chosen) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "Selected option",
+                                    tint = OnionPrevBlue,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!question.isAnswered && question.allowCustom) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedTextField(
+                        value = customAnswer,
+                        onValueChange = { customAnswer = it },
+                        placeholder = {
+                            Text("Or write your own preference…", color = TextTertiary, fontSize = 12.sp)
+                        },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = OnionPrevBlue,
+                            unfocusedBorderColor = StudioOutline,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedContainerColor = StudioSurface,
+                            unfocusedContainerColor = StudioSurface,
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("ai_question_custom_input"),
+                    )
+                    IconButton(
+                        onClick = {
+                            val clean = customAnswer.trim()
+                            if (clean.isNotEmpty() && !isBusy) {
+                                onSelectOption(clean)
+                            }
+                        },
+                        enabled = customAnswer.isNotBlank() && !isBusy,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("ai_question_custom_send"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "Send custom answer",
+                            tint = if (customAnswer.isNotBlank() && !isBusy) OnionPrevBlue else TextTertiary,
+                        )
+                    }
+                }
+            } else if (question.isAnswered && !question.selectedOption.isNullOrBlank()) {
+                Text(
+                    text = "Answered: ${question.selectedOption}",
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    fontFamily = MonoFontFamily,
+                )
+            }
+        }
+    }
+}
+

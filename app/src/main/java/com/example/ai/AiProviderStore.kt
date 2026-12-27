@@ -128,6 +128,8 @@ class AiProviderStore(
             activeModelId = activeModelId,
             configuredKeyIds = keyMap.keys,
             maskedKeyHints = keyMap.mapValues { (_, v) -> maskApiKeyHint(v) },
+            roleAssignments = loadedConfig?.roleAssignments.orEmpty(),
+            imageGenMode = loadedConfig?.imageGenMode ?: AiImageGenMode.AUTO,
         )
     }
 
@@ -162,9 +164,20 @@ class AiProviderStore(
                 }
             )
         }
+        val rolesObj = JSONObject()
+        state.roleAssignments.forEach { (role, ref) ->
+            rolesObj.put(
+                role.name,
+                JSONObject()
+                    .put("providerId", ref.providerId)
+                    .put("modelId", ref.modelId),
+            )
+        }
         val root = JSONObject().apply {
             put("activeProviderId", state.activeProviderId)
             put("activeModelId", state.activeModelId)
+            put("imageGenMode", state.imageGenMode.name)
+            put("roleAssignments", rolesObj)
             put("providers", arr)
         }
         writeAtomically(configFile, root.toString())
@@ -242,10 +255,32 @@ class AiProviderStore(
         return upsertProvider(def)
     }
 
+    fun saveRoleAssignment(role: AiModelRole, ref: AiModelRoleRef?): AiProviderRegistryState {
+        val cur = loadRegistry()
+        val nextRoles = cur.roleAssignments.toMutableMap()
+        if (ref == null || ref.providerId.isBlank() || ref.modelId.isBlank()) {
+            nextRoles.remove(role)
+        } else {
+            nextRoles[role] = ref
+        }
+        val next = cur.copy(roleAssignments = nextRoles)
+        saveRegistry(next)
+        return next
+    }
+
+    fun saveImageGenMode(mode: AiImageGenMode): AiProviderRegistryState {
+        val cur = loadRegistry()
+        val next = cur.copy(imageGenMode = mode)
+        saveRegistry(next)
+        return next
+    }
+
     private data class LoadedConfig(
         val activeProviderId: String,
         val activeModelId: String,
         val providers: List<AiProviderConfig>,
+        val roleAssignments: Map<AiModelRole, AiModelRoleRef>,
+        val imageGenMode: AiImageGenMode,
     )
 
     private fun readConfigJson(): LoadedConfig? {
@@ -295,10 +330,31 @@ class AiProviderStore(
                     )
                 }
             }
+            val rolesObj = root.optJSONObject("roleAssignments")
+            val parsedRoles = buildMap<AiModelRole, AiModelRoleRef> {
+                if (rolesObj != null) {
+                    val keys = rolesObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val role = runCatching { AiModelRole.valueOf(k) }.getOrNull() ?: continue
+                        val entry = rolesObj.optJSONObject(k) ?: continue
+                        val pId = entry.optString("providerId", "").trim()
+                        val mId = entry.optString("modelId", "").trim()
+                        if (pId.isNotEmpty() && mId.isNotEmpty()) {
+                            put(role, AiModelRoleRef(pId, mId))
+                        }
+                    }
+                }
+            }
+            val imgMode = runCatching {
+                AiImageGenMode.valueOf(root.optString("imageGenMode", AiImageGenMode.AUTO.name))
+            }.getOrDefault(AiImageGenMode.AUTO)
             LoadedConfig(
                 activeProviderId = root.optString("activeProviderId", AiDefaultProviders.GEMINI_ID),
                 activeModelId = root.optString("activeModelId", AiStudioModelOption.DEFAULT.modelId),
                 providers = list,
+                roleAssignments = parsedRoles,
+                imageGenMode = imgMode,
             )
         }.getOrNull()
     }

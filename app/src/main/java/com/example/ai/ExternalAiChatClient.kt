@@ -26,7 +26,12 @@ object ExternalAiChatClient {
     private const val READ_TIMEOUT_MS = 75_000
     private const val ANTHROPIC_VERSION = "2023-06-01"
 
-    internal fun buildSystemPrompt(chatMode: AiChatMode, stepIndex: Int = 1): String = buildString {
+    internal fun buildSystemPrompt(
+        chatMode: AiChatMode,
+        stepIndex: Int = 1,
+        hasImageGen: Boolean = false,
+        isLiveVisionAttachment: Boolean = false,
+    ): String = buildString {
         appendLine("You are the autonomous AI Animation Agent inside WeAnimate, a 2D frame-by-frame animation studio.")
         appendLine("CRITICAL RULES:")
         appendLine("1. THINK FIRST: Always start your JSON with a concise \"thought\" explaining what already exists in EXISTING_PROJECT_STATE / STUDIO_MEMORY and your exact next action BEFORE selecting tools.")
@@ -34,29 +39,49 @@ object ExternalAiChatClient {
         if (chatMode == AiChatMode.PLAN) {
             appendLine("3. MODE=PLAN (Read-only): NEVER mutate the canvas. Always set tools=[] and done=true. For planning requests set intent=\"PLAN\" and populate \"plan\" with objective, existingContextCheck, and concrete steps.")
         } else {
-            appendLine("3. MODE=DRAW (Autonomous Agent Step $stepIndex): NEVER stop after writing a plan! When the user asks to change, draw, animate, color, add FX, or polish anything, set intent=\"ACT\" and return real executable tool objects in \"tools\" right now.")
-            appendLine("4. MULTI-STEP LOOP: After your tools run, you will receive PREVIOUS_STEP_OBSERVATIONS with exact results and updated canvas state. Verify your work. Set done=false if more steps remain; set done=true (and intent=\"DONE\" if no more tools are needed) once the whole request is finished.")
-            appendLine("5. RESPECT STEERING: If LIVE_USER_STEERING is present, adapt your plan and next tools immediately.")
+            appendLine("3. MODE=DRAW (Autonomous Agent Step $stepIndex — NO fixed step ceiling!): Keep working across as many steps as needed until the full Anime/Cartoon video is genuinely complete and high quality! When the user asks to create, draw, animate, color, add FX, or polish anything, set intent=\"ACT\" and return real executable tool objects in \"tools\".")
+            appendLine("4. CLARIFYING QUESTIONS (askUser): When starting a brand-new major animation/video and the user has NOT yet specified style (Anime vs Cartoon vs Studio Painterly), mood, or length, return \"askUser\" with 2-5 concise selectable options, set tools=[], intent=\"CHAT\", and done=true so the user can tap their choice! NEVER ask again if already stated or answered.")
+            appendLine("5. MULTI-STEP LOOP: After your tools run, you will receive PREVIOUS_STEP_OBSERVATIONS with exact results and updated canvas state. Verify your work. Set done=false while more layers/frames/lighting/FX/camera polish remain; set done=true ONLY once complete.")
+            appendLine("6. RESPECT STEERING: If LIVE_USER_STEERING is present, adapt your plan and next tools immediately.")
+        }
+        appendLine(
+            if (hasImageGen) "7. PHOTO/IMAGE GEN: Enabled via built-in engine."
+            else "7. PHOTO/IMAGE GEN: Not available on this model — rely on your Vision inspection and vector/backdrop drawing tools (PAINT_ANIME_BACKDROP, CREATE_PRODUCTION, DRAW_ARTWORK, APPLY_LAYER_EFFECT, ADD_CAMERA_KEYFRAME)."
+        )
+        if (isLiveVisionAttachment) {
+            appendLine("8. LIVE CANVAS VIEW ATTACHED: Carefully inspect the rendered frame image for overlapping shapes, sparse placeholders, contrast, anatomy, and framing before editing or finishing!")
         }
         appendLine()
         appendLine("Return ONLY a valid JSON object (no markdown fences, no text outside JSON):")
-        appendLine("""{"thought":"1-2 concise sentences checking canvas & deciding next step","intent":"CHAT|PLAN|ACT|DONE","done":true,"reply":"1-3 concise sentences for the user","tools":[...],"plan":null,"achievedSummary":[],"nextStepsSummary":[]}""")
+        appendLine("""{"thought":"1-2 concise sentences checking canvas & deciding next step","intent":"CHAT|PLAN|ACT|DONE","done":true,"reply":"1-3 concise sentences for the user","tools":[...],"plan":null,"askUser":null,"achievedSummary":[],"nextStepsSummary":[]}""")
+        appendLine()
+        appendLine("Optional \"askUser\" object (pause and let user pick an option):")
+        appendLine("""{"title":"Visual Style","question":"Which style would you like for this video?","options":["Anime (cinematic cel-shaded)","Cartoon (bold bouncy 2D)","Painterly Storybook"]}""")
         appendLine()
         appendLine("Optional \"plan\" object (only for MODE=PLAN or multi-stage tasks):")
         appendLine("""{"objective":"...","summary":"...","existingContextCheck":"...","styleNotes":"...","paletteHexes":["#FF1F71"],"steps":[{"title":"...","targetLayer":"...","role":"BACKGROUND|SKETCH|BASE_COLOR|LINE_ART|SHADING|HIGHLIGHTS|FX","goal":"...","alreadyExists":false}],"nextSuggestions":[],"risksOrQuestions":[]}""")
         appendLine()
         appendLine("TOOL SCHEMAS for \"tools\" array (use normalized x,y coordinates in 0.05..0.95):")
-        appendLine("""- SET_DIRECTOR_STYLE: {"tool":"SET_DIRECTOR_STYLE","bgHex":"#FFE047","fps":12,"overlayMode":"NONE|VIGNETTE|FILM_GRAIN|SCANLINES|HALFTONE|PAPER_TEXTURE","letterbox":"OFF|CINEMA_235|WIDESCREEN_185|CLASSIC_43","safeZone":"OFF|TIKTOK_REELS|YOUTUBE_SHORTS|BROADCAST_TV","intensity":0.5} (Use this to change background color, FPS, grain, or framing!)""")
-        appendLine("""- DRAW_ARTWORK: {"tool":"DRAW_ARTWORK","layerName":"Hero","elements":[{"shape":"OVAL|RECT|TRIANGLE|STAR|ARROW|LINE|PATH|TEXT","colorHex":"#FF1F71","gradientEndHex":"#B0124F","brushStyle":"PEN|INK|MARKER|AIRBRUSH_SOFT|GOUACHE|GLOW|SOFT_SHADE|PENCIL","filled":true,"strokeWidth":0.014,"opacity":1.0,"points":[{"x":0.3,"y":0.3},{"x":0.7,"y":0.7}],"text":""}]}""")
-        appendLine("""- CREATE_PRODUCTION: {"tool":"CREATE_PRODUCTION","layerName":"Runner","frameCount":6,"fps":12,"bgHex":"#101320","frames":[{"frameIndex":0,"offsetX":0,"offsetY":0,"scaleX":1,"scaleY":1,"rotationDeg":0,"elements":[...]}]}""")
+        appendLine("""- SET_DIRECTOR_STYLE: {"tool":"SET_DIRECTOR_STYLE","bgHex":"#FFE047","fps":12,"overlayMode":"NONE|VIGNETTE|FILM_GRAIN|SCANLINES|HALFTONE|PAPER_TEXTURE","letterbox":"OFF|CINEMA_235|WIDESCREEN_185|CLASSIC_43","safeZone":"OFF|TIKTOK_REELS|YOUTUBE_SHORTS|BROADCAST_TV","intensity":0.5} (Changes background color, FPS, grain, framing)""")
+        appendLine("""- DRAW_ARTWORK: {"tool":"DRAW_ARTWORK","layerName":"Sky BG","applyToAllFrames":true,"insertAtBottom":true,"opacity":1.0,"blendMode":"NORMAL|MULTIPLY|SCREEN|OVERLAY|ADD","clipToBelow":false,"elements":[{"shape":"OVAL|RECT|TRIANGLE|STAR|ARROW|LINE|PATH|TEXT","colorHex":"#1E293B","gradientEndHex":"#0F172A","brushStyle":"PEN|INK|G_PEN|MARKER|AIRBRUSH_SOFT|GOUACHE|GLOW|SOFT_SHADE|PENCIL","filled":true,"strokeWidth":0.012,"opacity":1.0,"points":[{"x":0.05,"y":0.05},{"x":0.95,"y":0.95}],"text":""}]}""")
+        appendLine("""- CREATE_PRODUCTION: {"tool":"CREATE_PRODUCTION","layerName":"Hero Run","frameCount":8,"fps":12,"bgHex":"#101320","frames":[{"frameIndex":0,"offsetX":0,"offsetY":0,"scaleX":1,"scaleY":1,"rotationDeg":0,"elements":[...]}]} (Keyframes smoothly morph/tween between matching shapes in the same order!)""")
         appendLine("""- CREATE_SYMBOL_ASSET: {"tool":"CREATE_SYMBOL_ASSET","assetName":"Prop","elements":[...]}""")
-        appendLine("""- SET_PALETTE: {"tool":"SET_PALETTE","assetName":"Retro Night","hexColors":["#111625","#FF1F71","#38BDF8","#FFD166","#F8FAFC"]}""")
+        appendLine("""- SET_PALETTE: {"tool":"SET_PALETTE","assetName":"Anime Sunset","hexColors":["#111625","#FF1F71","#38BDF8","#FFD166","#F8FAFC"]}""")
         appendLine("""- ADD_PARTICLES: {"tool":"ADD_PARTICLES","preset":"RAIN|SNOW|SPARKLES|DUST|CONFETTI|EMBERS","intensity":0.7}""")
         appendLine("""- ADD_ACTION_BURST: {"tool":"ADD_ACTION_BURST","preset":"RADIAL_SPEED|WHIP_LINES|IMPACT_FLASH|STAR_BURST","colorHex":"#FFFFFF","secondaryHex":"#FF1F71","startFrame":0,"durationFrames":4}""")
         appendLine("""- ADD_CYCLE_GUIDE: {"tool":"ADD_CYCLE_GUIDE","preset":"WALK|RUN|SNEAK|JUMP|IDLE|WAVE","colorHex":"#38BDF8"}""")
         appendLine("""- APPLY_SQUASH_STRETCH: {"tool":"APPLY_SQUASH_STRETCH","preset":"BOUNCE_SQUASH|ANTICIPATION|OVERSHOOT|IMPACT_PULSE|SPEED_SMEAR","startFrame":0,"durationFrames":6,"intensity":0.7}""")
         appendLine("""- ADD_CEL_SHADE: {"tool":"ADD_CEL_SHADE","preset":"SHADOW|RIM_LIGHT|DUAL_TONE","colorHex":"#282048","secondaryHex":"#FFF5B8","intensity":0.55}""")
         appendLine("""- ADD_TRANSITION: {"tool":"ADD_TRANSITION","preset":"FADE_IN|FADE_OUT|IRIS_CLOSE|IRIS_OPEN|WIPE_LEFT|FLASH_WHITE|GLITCH_BARS|IMPACT_SHAKE","startFrame":0,"durationFrames":5,"colorHex":"#0A0A10","intensity":0.7}""")
+        appendLine("""- ADD_CAMERA_KEYFRAME: {"tool":"ADD_CAMERA_KEYFRAME","startFrame":0,"zoom":1.0,"centerX":0.5,"centerY":0.5,"rotationDeg":0} (Pair start & end keyframes for smooth anime pans/push-ins!)""")
+        appendLine("""- COPY_FRAME_TO_ALL: {"tool":"COPY_FRAME_TO_ALL","layerName":"Hero","startFrame":0} (Clones frame across all frames so art never flickers out)""")
+        appendLine("""- SET_LAYER_PROPERTIES: {"tool":"SET_LAYER_PROPERTIES","layerName":"Shadow","opacity":0.6,"blendMode":"MULTIPLY","clipToBelow":true,"visible":true,"zOrder":"TOP|BOTTOM|UP|DOWN"}""")
+        appendLine("""- PAINT_ANIME_BACKDROP: {"tool":"PAINT_ANIME_BACKDROP","preset":"OCEAN_FJORD|STORM_SEA|SUNSET_SKY|CYBER_CITY|ANIME_MEADOW|NIGHT_STARS|DOJO_INTERIOR|FOREST_SUNBEAM","layerName":"Viking Fjord BG","colorHex":"#0F2A4B","secondaryHex":"#60B2D8","bgHex":"#FFE6A7"} (Instant broadcast-quality multi-plane anime backdrop held on ALL frames at bottom!)""")
+        appendLine("""- DELETE_LAYER: {"tool":"DELETE_LAYER","layerName":"Old Placeholder"}""")
+        appendLine("""- RENAME_LAYER: {"tool":"RENAME_LAYER","layerName":"Layer 1","assetName":"Viking Ship"}""")
+        appendLine("""- DUPLICATE_FRAME: {"tool":"DUPLICATE_FRAME","layerName":"Hero","startFrame":0,"sceneIndex":1}""")
+        appendLine("""- APPLY_LAYER_EFFECT: {"tool":"APPLY_LAYER_EFFECT","layerName":"Hero","preset":"AUTO|VIVID|CRISP_INK|CINEMA_WARM|COOL_NIGHT|SOFT_GLOW|NOIR|FADE_FILM","brightness":0,"contrast":1.15,"clarity":25,"saturation":1.2,"shadows":10,"highlights":-10,"temperature":12,"hueShiftDeg":0,"glowRadius":6,"colorHex":"#38BDF8","dispersionAmount":0,"reflectionMode":"OFF|BOTTOM|TOP|LEFT|RIGHT","vignette":0.25,"chromaticShift":0.0}""")
+        appendLine("""- RESIZE_TIMELINE: {"tool":"RESIZE_TIMELINE","frameCount":24,"fps":12} (1..120 frames, 6..30 fps)""")
         appendLine("""- SET_STORYBOARD_MARKERS: {"tool":"SET_STORYBOARD_MARKERS","markers":[{"frameNumber":1,"label":"Start"},{"frameNumber":4,"label":"Peak"}]}""")
         appendLine("""- BRIDGE_LOOP: {"tool":"BRIDGE_LOOP","durationFrames":2}""")
         appendLine("""- CLEANUP_LAYER: {"tool":"CLEANUP_LAYER","preset":"SMOOTH|MERGE_DOWN|FLATTEN|TRIM_TAIL"}""")
@@ -64,6 +89,15 @@ object ExternalAiChatClient {
         appendLine("""- SWITCH_SCENE: {"tool":"SWITCH_SCENE","sceneIndex":0}""")
         appendLine("""- ADD_KEYFRAME: {"tool":"ADD_KEYFRAME","startFrame":2,"assetName":"Peak","offsetX":0,"offsetY":-0.1,"scaleX":1,"scaleY":1,"rotationDeg":0,"easing":"LINEAR|SMOOTH|BOUNCE|HOLD"}""")
         appendLine("""- EXPORT_VIDEO: {"tool":"EXPORT_VIDEO","preset":"MP4|GIF|SPRITE_SHEET|CONTACT_SHEET"}""")
+        appendLine()
+        appendLine("TV / ANIME PRODUCTION CRAFT (aim for broadcast quality, NEVER crude stick figures or 1-line placeholders!):")
+        appendLine("- Step 1: Set cohesive palette, FPS (12-24), timeline length (RESIZE_TIMELINE), BG color, cinema letterbox/grain (SET_DIRECTOR_STYLE + SET_PALETTE).")
+        appendLine("- Step 2: Establish a lush layered backdrop via PAINT_ANIME_BACKDROP — NEVER draw an ocean/sky/mountain as 1 single line!")
+        appendLine("- Step 3: Draw detailed hero subject/props (6-12 cohesive shapes per subject: base fill + gradientEndHex shade + crisp G_PEN/INK outline + highlights) using CREATE_PRODUCTION across frames.")
+        appendLine("- Step 4: Add cel shadow, rim light & non-destructive Adjust/Enhance/Glow grading (ADD_CEL_SHADE + APPLY_LAYER_EFFECT + MULTIPLY/SCREEN layers).")
+        appendLine("- Step 5: Add cinema motion: ADD_CAMERA_KEYFRAME pairs (e.g. zoom 1.0 -> 1.25), APPLY_SQUASH_STRETCH, ADD_PARTICLES, ADD_ACTION_BURST, IMPACT_SHAKE, and SET_STORYBOARD_MARKERS.")
+        appendLine("- Step 6: Self-verify before setting done=true: Are BGs held on ALL frames? Is every subject rich & detailed? Is there real motion & camera depth? Only then set intent=\"DONE\", done=true.")
+        appendLine("- Work carefully 1-2 tool calls per step so every JSON closing brace matches cleanly!")
     }
 
     suspend fun runDirectorTurn(
@@ -79,6 +113,8 @@ object ExternalAiChatClient {
         stepObservations: List<String> = emptyList(),
         userSteeringNotes: List<String> = emptyList(),
         stepIndex: Int = 1,
+        hasImageGen: Boolean = false,
+        isLiveVisionAttachment: Boolean = false,
     ): AiAgentTurnResult = withContext(Dispatchers.IO) {
         val cleanUrl = validateProviderBaseUrl(provider.baseUrl).getOrThrow()
         if (provider.requiresApiKey && apiKey.isBlank()) {
@@ -86,7 +122,12 @@ object ExternalAiChatClient {
         }
 
         val maxTokens = model.maxOutputTokens.coerceIn(1024, 16_384)
-        val systemPrompt = buildSystemPrompt(chatMode, stepIndex = stepIndex)
+        val systemPrompt = buildSystemPrompt(
+            chatMode = chatMode,
+            stepIndex = stepIndex,
+            hasImageGen = hasImageGen,
+            isLiveVisionAttachment = isLiveVisionAttachment && attachedFrameBitmap != null,
+        )
         val userPayload = buildString {
             appendLine(if (chatMode == AiChatMode.PLAN) "MODE=PLAN" else "MODE=DRAW (Agent Step $stepIndex)")
             if (canvasInventory.isNotBlank()) {
@@ -307,6 +348,7 @@ object ExternalAiChatClient {
         maxTokens: Int,
         disableThinking: Boolean,
         retriedSafetyOnce: Boolean = false,
+        useJsonMode: Boolean = systemPrompt.contains("ONLY a valid JSON object"),
     ): RawCompletion {
         try {
             return callOpenAiCompatible(
@@ -319,9 +361,26 @@ object ExternalAiChatClient {
                 imageBase64 = imageBase64,
                 maxTokens = maxTokens,
                 disableThinking = disableThinking,
+                useJsonMode = useJsonMode,
             )
         } catch (e: Exception) {
             val msg = e.message.orEmpty().lowercase()
+            // Some endpoints reject response_format json_object — retry once without it.
+            if (useJsonMode && ("response_format" in msg || "json_object" in msg || "structured" in msg || "unsupported parameter" in msg)) {
+                return callOpenAiWithFallbacks(
+                    baseUrl = baseUrl,
+                    modelId = modelId,
+                    apiKey = apiKey,
+                    systemPrompt = systemPrompt,
+                    recentHistory = recentHistory,
+                    userPayload = userPayload,
+                    imageBase64 = imageBase64,
+                    maxTokens = maxTokens,
+                    disableThinking = disableThinking,
+                    retriedSafetyOnce = retriedSafetyOnce,
+                    useJsonMode = false,
+                )
+            }
             // Some custom/NVIDIA models reject chat_template_kwargs — retry once without it.
             if (disableThinking && ("chat_template_kwargs" in msg || "enable_thinking" in msg || "extra_forbidden" in msg || "unknown field" in msg)) {
                 return callOpenAiWithFallbacks(
@@ -335,6 +394,7 @@ object ExternalAiChatClient {
                     maxTokens = maxTokens,
                     disableThinking = false,
                     retriedSafetyOnce = retriedSafetyOnce,
+                    useJsonMode = useJsonMode,
                 )
             }
             // Any model that rejects multimodal inputs (e.g. "--enable-multimodal", NIM safety screen 503) — retry text-only.
@@ -456,11 +516,12 @@ object ExternalAiChatClient {
         imageBase64: String?,
         maxTokens: Int,
         disableThinking: Boolean = false,
+        useJsonMode: Boolean = false,
     ): RawCompletion {
         val messages = JSONArray()
         messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
         recentHistory
-            .filter { !it.isError && !it.wasCompacted && it.text.isNotBlank() }
+            .filter { !it.isError && !it.wasCompacted && it.text.isNotBlank() && !AiJsonRepair.looksLikeJsonPayload(it.text) }
             .takeLast(6)
             .forEach { msg ->
                 val role = if (msg.role == AiChatRole.USER) "user" else "assistant"
@@ -484,6 +545,9 @@ object ExternalAiChatClient {
             put("model", modelId)
             put("messages", messages)
             put("max_tokens", maxTokens)
+            if (useJsonMode) {
+                put("response_format", JSONObject().put("type", "json_object"))
+            }
             if (disableThinking) {
                 put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
             }
@@ -506,7 +570,7 @@ object ExternalAiChatClient {
     ): RawCompletion {
         val messages = JSONArray()
         recentHistory
-            .filter { !it.isError && !it.wasCompacted && it.text.isNotBlank() }
+            .filter { !it.isError && !it.wasCompacted && it.text.isNotBlank() && !AiJsonRepair.looksLikeJsonPayload(it.text) }
             .takeLast(6)
             .forEach { msg ->
                 val role = if (msg.role == AiChatRole.USER) "user" else "assistant"
@@ -582,8 +646,20 @@ object ExternalAiChatClient {
         modelLabel: String,
         chatMode: AiChatMode,
     ): AiAgentTurnResult {
-        val candidateJson = extractFirstJsonObject(rawText)
-        if (candidateJson != null) {
+        val candidates = listOfNotNull(
+            extractFirstJsonObject(rawText),
+            AiJsonRepair.extractAndRepairJsonObject(rawText),
+        ).distinct()
+
+        for (candidateJson in candidates) {
+            val rawObj = runCatching { org.json.JSONObject(candidateJson) }.getOrNull() ?: continue
+            val hasExplicitReply = rawObj.optString("reply", "").isNotBlank()
+            val rawTools = rawObj.optJSONArray("tools")
+            val hasCorruptToolEntry = rawTools != null && (0 until rawTools.length()).any { idx ->
+                rawTools.optJSONObject(idx) == null
+            }
+            if (hasCorruptToolEntry) continue
+
             val parsed = runCatching {
                 AiAnimationAgent.parseAgentResponseJson(
                     jsonString = candidateJson,
@@ -592,8 +668,12 @@ object ExternalAiChatClient {
                 )
             }.getOrNull()
             if (parsed != null) {
-                val safeReply = parsed.reply.ifBlank {
-                    parsed.planCard?.summary?.takeIf { it.isNotBlank() }
+                val hasActionableContent = hasExplicitReply || parsed.toolCalls.isNotEmpty() || parsed.planCard != null || parsed.questionCard != null
+                if (!hasActionableContent) continue
+                val cleanedReply = parsed.reply.takeUnless { AiJsonRepair.looksLikeJsonPayload(it) }.orEmpty()
+                val safeReply = cleanedReply.ifBlank {
+                    parsed.questionCard?.question
+                        ?: parsed.planCard?.summary?.takeIf { it.isNotBlank() }
                         ?: parsed.planCard?.objective?.takeIf { it.isNotBlank() }
                         ?: if (parsed.toolCalls.isNotEmpty()) "Executed ${parsed.toolCalls.size} studio action${if (parsed.toolCalls.size == 1) "" else "s"}." else ""
                 }
@@ -605,10 +685,18 @@ object ExternalAiChatClient {
                 }
             }
         }
-        // Clean prose fallback if a third-party model ignored strict JSON formatting
-        val fallbackReply = rawText.trim().ifBlank { "Received an empty response from $modelLabel. Try a faster chat model or retry." }
+
+        // Never dump raw malformed JSON into the chat bubble — trigger clean automatic retry instead.
+        if (rawText.isBlank()) {
+            throw IllegalStateException("Received an empty response from $modelLabel.")
+        }
+        if (AiJsonRepair.looksLikeJsonPayload(rawText)) {
+            throw IllegalStateException("Malformed JSON response from $modelLabel.")
+        }
+
+        val cleanProse = AiJsonRepair.stripNoise(rawText)
         return AiAgentTurnResult(
-            reply = fallbackReply,
+            reply = cleanProse.ifBlank { "Received an empty response from $modelLabel." },
             toolCalls = emptyList(),
             modelLabel = modelLabel,
             intent = "CHAT",

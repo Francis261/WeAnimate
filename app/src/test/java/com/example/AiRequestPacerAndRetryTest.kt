@@ -1,0 +1,360 @@
+package com.example
+
+import com.example.ai.AiAnimationAgent
+import com.example.ai.AiAnimeBackdropEngine
+import com.example.ai.AiChatMode
+import com.example.ai.AiExhaustedRetriesException
+import com.example.ai.AiJsonRepair
+import com.example.ai.AiRequestPacer
+import com.example.ai.AiRetryEvent
+import com.example.ai.AiRetryPolicy
+import com.example.ai.AiToolCall
+import com.example.ai.AiToolExecutor
+import com.example.ai.AiToolKind
+import com.example.ai.AiVectorElementSpec
+import com.example.ai.AiVectorPoint
+import com.example.ai.ExternalAiChatClient
+import com.example.data.model.ProjectData
+import com.example.data.model.FrameData
+import com.example.data.model.LayerBlendMode
+import com.example.data.model.LayerData
+import com.example.data.model.NormalizedPoint
+import com.example.data.model.StrokeElement
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class AiRequestPacerAndRetryTest {
+
+    private fun sampleProject(): ProjectData {
+        val stroke = StrokeElement(
+            points = listOf(NormalizedPoint(0.2f, 0.2f), NormalizedPoint(0.5f, 0.5f)),
+            colorArgb = 0xFFFF1F71L,
+            strokeWidthNorm = 0.01f,
+        )
+        return ProjectData(
+            title = "Test Anime",
+            frameCount = 6,
+            fps = 12,
+            layers = listOf(
+                LayerData(
+                    name = "Hero",
+                    frames = List(6) { idx ->
+                        if (idx == 0) FrameData(elements = listOf(stroke)) else FrameData()
+                    },
+                )
+            ),
+        )
+    }
+
+    @Test
+    fun jsonRepair_fixesMissingFinalBraceFromScreenshotPayload() {
+        val brokenFromScreenshot = """
+            {"thought":"Verified existing assets and layers; need to establish Act 1 opening sequence with cinematic Viking setting","intent":"ACT","done":false,"reply":"Let's build the opening shot of Act 1 - a cinematic aerial view of the Viking kingdom","tools":
+            [{"tool":"DRAW_ARTWORK","layerName":"Act1_Ocean","elements":
+            [{"shape":"LINE","colorHex":"#38BDF8","brushStyle":"PEN","filled":false,"strokeWidth":0.014,"opacity":1.0,"points":[{"x":0.2,"y":0.3},{"x":0.8,"y":0.7}]}]}]
+        """.trimIndent()
+
+        val parsed = ExternalAiChatClient.parseFlexibleTurnResponse(
+            rawText = brokenFromScreenshot,
+            modelLabel = "NVIDIA · Nemotron 3 nano 30b",
+            chatMode = AiChatMode.DRAW,
+        )
+
+        assertEquals("ACT", parsed.intent)
+        assertFalse(parsed.isDone)
+        assertEquals(1, parsed.toolCalls.size)
+        assertEquals(AiToolKind.DRAW_ARTWORK, parsed.toolCalls.first().tool)
+        assertEquals("Act1_Ocean", parsed.toolCalls.first().layerName)
+        assertFalse(AiJsonRepair.looksLikeJsonPayload(parsed.reply))
+        assertTrue(parsed.reply.contains("Viking kingdom"))
+    }
+
+    @Test
+    fun jsonRepair_stripsThinkBlockMarkdownFenceAndTrailingCommas() {
+        val messy = """
+            <think>Checking layer stack first.</think>
+            ```json
+            {"thought":"Ready","intent":"ACT","done":true,"reply":"Painted ocean backdrop.","tools":[{"tool":"ANIME_BACKDROP","preset":"VIKING_FJORD",},],}
+            ```
+        """.trimIndent()
+
+        val parsed = ExternalAiChatClient.parseFlexibleTurnResponse(
+            rawText = messy,
+            modelLabel = "TestModel",
+            chatMode = AiChatMode.DRAW,
+        )
+
+        assertEquals(1, parsed.toolCalls.size)
+        assertEquals(AiToolKind.PAINT_ANIME_BACKDROP, parsed.toolCalls.first().tool)
+        assertEquals("Painted ocean backdrop.", parsed.reply)
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun parseFlexibleTurnResponse_throwsOnUnrecoverableJsonInsteadOfDumpingRawText() {
+        ExternalAiChatClient.parseFlexibleTurnResponse(
+            rawText = """{"thought":"corrupt","tools":[INVALID_TOKEN""",
+            modelLabel = "TestModel",
+            chatMode = AiChatMode.DRAW,
+        )
+    }
+
+    @Test
+    fun retryPolicy_classifiesTransientVsPermanentErrors() {
+        assertTrue(AiRetryPolicy.isRetryableAiError(IllegalStateException("Rate limit or quota reached (HTTP 429).")))
+        assertTrue(AiRetryPolicy.isRetryableAiError(IllegalStateException("Provider temporarily unavailable (HTTP 503).")))
+        assertTrue(AiRetryPolicy.isRetryableAiError(IllegalStateException("Request timed out")))
+        assertTrue(AiRetryPolicy.isRetryableAiError(IllegalStateException("Content safety screening is temporarily unavailable")))
+        assertTrue(AiRetryPolicy.isRetryableAiError(IllegalStateException("Received an empty response")))
+        assertTrue(AiRetryPolicy.isRetryableAiError(IllegalStateException("Malformed JSON response from model.")))
+        assertTrue(AiRetryPolicy.isRetryableAiError(IllegalStateException("Stopped due to MAX_TOKENS")))
+
+        assertFalse(AiRetryPolicy.isRetryableAiError(IllegalStateException("Authentication failed (HTTP 401).")))
+        assertFalse(AiRetryPolicy.isRetryableAiError(IllegalStateException("Authentication failed (HTTP 403).")))
+        assertFalse(AiRetryPolicy.isRetryableAiError(IllegalStateException("No API key saved for NVIDIA.")))
+        assertFalse(AiRetryPolicy.isRetryableAiError(IllegalStateException("Function 'abc': Not found for account 'xyz'")))
+        assertFalse(AiRetryPolicy.isRetryableAiError(IllegalStateException("Model retired (HTTP 410)")))
+        assertFalse(AiRetryPolicy.isRetryableAiError(IllegalStateException("Base URL must start with https://")))
+        assertFalse(AiRetryPolicy.isRetryableAiError(IllegalStateException("App Check rejected this request.")))
+        assertFalse(AiRetryPolicy.isRetryableAiError(CancellationException("cancelled")))
+    }
+
+    @Test
+    fun retryPolicy_computesProgressiveBackoffAcrossTenAttempts() {
+        val normal1 = AiRetryPolicy.computeRetryDelayMs(1, isRateLimit = false)
+        val normal10 = AiRetryPolicy.computeRetryDelayMs(10, isRateLimit = false)
+        val rate1 = AiRetryPolicy.computeRetryDelayMs(1, isRateLimit = true)
+        val rate10 = AiRetryPolicy.computeRetryDelayMs(10, isRateLimit = true)
+
+        assertTrue(normal1 in 2_000L..4_000L)
+        assertTrue(normal10 >= normal1)
+        assertTrue(rate1 > normal1)
+        assertTrue(rate10 > normal10)
+    }
+
+    @Test
+    fun executeWithPacingAndRetry_enforcesGapAndRecoversOnAttemptFour() = runBlocking {
+        var fakeNow = 1_000L
+        val pacedWaits = mutableListOf<Long>()
+        val retryEvents = mutableListOf<AiRetryEvent>()
+        val pacer = AiRequestPacer(
+            minGapMs = 1_600L,
+            clockMs = { fakeNow },
+            sleeper = { ms ->
+                pacedWaits.add(ms)
+                fakeNow += ms
+            },
+        )
+
+        var calls = 0
+        val result = AiRetryPolicy.executeWithPacingAndRetry(
+            pacer = pacer,
+            maxRetries = 10,
+            sleeper = { ms -> fakeNow += ms },
+            onRetry = { retryEvents.add(it) },
+        ) {
+            calls++
+            if (calls < 4) {
+                throw IllegalStateException("Provider temporarily unavailable (HTTP 503).")
+            }
+            "OK"
+        }
+
+        assertEquals("OK", result)
+        assertEquals(4, calls)
+        assertEquals(3, retryEvents.size)
+        assertEquals(1, retryEvents[0].attempt)
+        assertEquals(3, retryEvents[2].attempt)
+
+        // Second consecutive turn immediately after should wait full 1.6s pacing gap
+        AiRetryPolicy.executeWithPacingAndRetry(
+            pacer = pacer,
+            maxRetries = 10,
+            sleeper = { ms -> fakeNow += ms },
+        ) { "OK2" }
+        assertTrue(pacedWaits.any { it == 1_600L })
+    }
+
+    @Test
+    fun executeWithPacingAndRetry_stopsImmediatelyOnPermanentAuthError() = runBlocking {
+        val pacer = AiRequestPacer(minGapMs = 0L, sleeper = {})
+        var calls = 0
+        var caught: Throwable? = null
+        try {
+            AiRetryPolicy.executeWithPacingAndRetry(
+                pacer = pacer,
+                maxRetries = 10,
+                sleeper = {},
+            ) {
+                calls++
+                throw IllegalStateException("Authentication failed (HTTP 401).")
+            }
+        } catch (e: Throwable) {
+            caught = e
+        }
+        assertNotNull(caught)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun executeWithPacingAndRetry_exhaustsExactlyTenRetriesAndReportsReason() = runBlocking {
+        val pacer = AiRequestPacer(minGapMs = 0L, sleeper = {})
+        var calls = 0
+        var caught: AiExhaustedRetriesException? = null
+        try {
+            AiRetryPolicy.executeWithPacingAndRetry(
+                pacer = pacer,
+                maxRetries = 10,
+                sleeper = {},
+            ) {
+                calls++
+                throw IllegalStateException("Rate limit or quota reached (HTTP 429).")
+            }
+        } catch (e: AiExhaustedRetriesException) {
+            caught = e
+        }
+        val exhausted = requireNotNull(caught)
+        assertEquals(11, calls)
+        assertEquals(10, exhausted.maxRetries)
+        assertEquals(11, exhausted.attemptsMade)
+        assertTrue(exhausted.message.orEmpty().contains("10 retries"))
+        assertTrue(exhausted.message.orEmpty().contains("429"))
+    }
+
+    @Test
+    fun animeBackdropEngine_generatesLayeredBroadcastVectors() {
+        val (resolved, elements) = AiAnimeBackdropEngine.generateBackdrop("viking fjord ocean")
+        assertEquals("OCEAN_FJORD", resolved)
+        assertTrue("Expected rich multi-plane backdrop, got ${elements.size}", elements.size >= 25)
+        for (preset in AiAnimeBackdropEngine.SUPPORTED_PRESETS) {
+            val (name, list) = AiAnimeBackdropEngine.generateBackdrop(preset)
+            assertEquals(preset, name)
+            assertTrue("Preset $preset should emit rich layers, got ${list.size}", list.size >= 15)
+        }
+    }
+
+    @Test
+    fun toolExecutor_supportsBackdropHeldLayersBlendCameraAndNamedColors() {
+        assertEquals(0xFFFFE047L, AiToolExecutor.parseNamedOrHexColor("yellow"))
+
+        val project = sampleProject()
+        val outcome = AiToolExecutor.executeBatch(
+            initialProject = project,
+            currentFrameIndex = 0,
+            activeLayerIndex = 0,
+            calls = listOf(
+                AiToolCall(
+                    tool = AiToolKind.PAINT_ANIME_BACKDROP,
+                    preset = "OCEAN_FJORD",
+                    layerName = "Viking Sky BG",
+                ),
+                AiToolCall(
+                    tool = AiToolKind.DRAW_ARTWORK,
+                    layerName = "Rim Glow",
+                    applyToAllFrames = true,
+                    insertAtBottom = false,
+                    blendMode = "MULTIPLY",
+                    opacity = 0.65f,
+                    elements = listOf(
+                        AiVectorElementSpec(
+                            shape = "OVAL",
+                            colorHex = "#282048",
+                            filled = true,
+                            points = listOf(AiVectorPoint(0.2f, 0.2f), AiVectorPoint(0.8f, 0.8f)),
+                        )
+                    ),
+                ),
+                AiToolCall(
+                    tool = AiToolKind.ADD_CAMERA_KEYFRAME,
+                    startFrame = 0,
+                    zoom = 1.0f,
+                    centerX = 0.5f,
+                    centerY = 0.5f,
+                ),
+                AiToolCall(
+                    tool = AiToolKind.ADD_CAMERA_KEYFRAME,
+                    startFrame = 5,
+                    zoom = 1.35f,
+                    centerX = 0.52f,
+                    centerY = 0.44f,
+                ),
+                AiToolCall(
+                    tool = AiToolKind.COPY_FRAME_TO_ALL,
+                    layerName = "Hero",
+                    startFrame = 0,
+                ),
+                AiToolCall(
+                    tool = AiToolKind.SET_LAYER_PROPERTIES,
+                    layerName = "Rim Glow",
+                    clipToBelow = true,
+                    zOrder = "BOTTOM",
+                    opacity = 0.5f,
+                    blendMode = "SCREEN",
+                ),
+            ),
+        )
+
+        val updated = outcome.updatedProject
+        assertEquals(3, updated.layers.size)
+        // Rim Glow was moved to bottom via SET_LAYER_PROPERTIES
+        assertEquals("Rim Glow", updated.layers.first().name)
+        assertTrue(updated.layers.first().clipToLayerBelow)
+        assertEquals(LayerBlendMode.SCREEN, updated.layers.first().blendMode)
+
+        // Backdrop spans all 6 frames
+        val bg = updated.layers.first { it.name == "Viking Sky BG" }
+        assertTrue(bg.frames.all { it.elements.size >= 25 })
+
+        // Hero copied from F1 across all 6 frames
+        val hero = updated.layers.first { it.name == "Hero" }
+        assertTrue(hero.frames.all { it.elements.size == 1 })
+
+        // Camera keyframes created cleanly
+        assertEquals(2, updated.cameraKeyframes.size)
+        assertEquals(1.35f, updated.cameraKeyframes.last().zoom, 0.01f)
+    }
+
+    @Test
+    fun parseAgentResponseJson_parsesNewFieldsAndAliases() {
+        val json = """
+            {
+              "thought":"Checking existing layers before creating camera move and backdrop",
+              "intent":"ACT",
+              "done":false,
+              "reply":"Adding anime backdrop and dramatic push-in.",
+              "tools":[
+                {"tool":"ANIME_BACKDROP","preset":"SUNSET_SKY","layerName":"Sunset BG"},
+                {"tool":"ADD_CAMERA","startFrame":4,"zoom":1.4,"centerX":0.48,"centerY":0.45},
+                {"tool":"HOLD_FRAME","layerName":"Hero","startFrame":0},
+                {"tool":"SET_LAYER","layerName":"Shadow","blendMode":"MULTIPLY","clipToBelow":true,"zOrder":"BOTTOM","opacity":0.55},
+                {"tool":"DRAW_ARTWORK","layerName":"Clouds","applyToAllFrames":true,"insertAtBottom":true,"blendMode":"SCREEN","elements":[{"shape":"OVAL","colorHex":"#FFFFFF","filled":true,"points":[{"x":0.1,"y":0.1},{"x":0.4,"y":0.2}]}]}
+              ]
+            }
+        """.trimIndent()
+
+        val result = AiAnimationAgent.parseAgentResponseJson(json, modelLabel = "TestModel")
+        assertEquals(5, result.toolCalls.size)
+        assertEquals(AiToolKind.PAINT_ANIME_BACKDROP, result.toolCalls[0].tool)
+        assertEquals(AiToolKind.ADD_CAMERA_KEYFRAME, result.toolCalls[1].tool)
+        assertEquals(1.4f, result.toolCalls[1].zoom, 0.01f)
+        assertEquals(0.48f, result.toolCalls[1].centerX, 0.01f)
+        assertEquals(0.45f, result.toolCalls[1].centerY, 0.01f)
+        assertEquals(AiToolKind.COPY_FRAME_TO_ALL, result.toolCalls[2].tool)
+        assertEquals(AiToolKind.SET_LAYER_PROPERTIES, result.toolCalls[3].tool)
+        assertEquals("MULTIPLY", result.toolCalls[3].blendMode)
+        assertTrue(result.toolCalls[3].clipToBelow)
+        assertEquals("BOTTOM", result.toolCalls[3].zOrder)
+        assertTrue(result.toolCalls[4].applyToAllFrames)
+        assertTrue(result.toolCalls[4].insertAtBottom)
+        assertEquals("SCREEN", result.toolCalls[4].blendMode)
+    }
+}

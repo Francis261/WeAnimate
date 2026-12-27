@@ -1,16 +1,20 @@
 package com.example.ai
 
 import com.example.data.model.ActionBurstPreset
+import com.example.data.model.CameraKeyframe
 import com.example.data.model.CelShadeMode
 import com.example.data.model.CyclePreset
+import com.example.data.model.EnhancePreset
 import com.example.data.model.FrameData
 import com.example.data.model.FrameTag
 import com.example.data.model.KeyframeEasing
+import com.example.data.model.LayerBlendMode
 import com.example.data.model.LayerData
 import com.example.data.model.LayerTransform
 import com.example.data.model.LetterboxPreset
 import com.example.data.model.ParticlePreset
 import com.example.data.model.ProjectData
+import com.example.data.model.ReflectionMode
 import com.example.data.model.SafeZoneMode
 import com.example.data.model.SceneMarker
 import com.example.data.model.SceneTransition
@@ -83,17 +87,41 @@ object AiToolExecutor {
                     } else {
                         val layerName = call.layerName.ifBlank { "AI Art" }
                         val targetIdx = currentFrameIndex.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
+                        val blend = parseBlendMode(call.blendMode)
+                        val spanAll = call.applyToAllFrames ||
+                            layerName.contains("background", ignoreCase = true) ||
+                            layerName.contains("bg ", ignoreCase = true) ||
+                            layerName.equals("bg", ignoreCase = true) ||
+                            layerName.contains("sky", ignoreCase = true)
                         val frames = List(project.frameCount) { fIdx ->
-                            if (fIdx == targetIdx) FrameData(elements = elements) else FrameData()
+                            if (spanAll || fIdx == targetIdx) {
+                                FrameData(elements = elements.map { it.copy(id = java.util.UUID.randomUUID().toString()) })
+                            } else {
+                                FrameData()
+                            }
                         }
-                        val newLayer = LayerData(name = layerName, frames = frames)
-                        project = project.copy(layers = project.layers + newLayer)
-                        layerHint = project.layers.lastIndex
+                        val newLayer = LayerData(
+                            name = layerName,
+                            frames = frames,
+                            opacity = call.opacity.coerceIn(0.05f, 1f),
+                            blendMode = blend,
+                            clipToLayerBelow = call.clipToBelow,
+                        )
+                        val insertBottom = call.insertAtBottom ||
+                            layerName.contains("background", ignoreCase = true) ||
+                            layerName.contains("bg ", ignoreCase = true) ||
+                            layerName.equals("bg", ignoreCase = true) ||
+                            layerName.contains("sky", ignoreCase = true)
+                        val nextLayers = if (insertBottom) listOf(newLayer) + project.layers else project.layers + newLayer
+                        project = project.copy(layers = nextLayers)
+                        layerHint = if (insertBottom) 0 else nextLayers.lastIndex
+                        val spanLabel = if (spanAll) "all ${project.frameCount}F" else "F${targetIdx + 1}"
+                        val blendLabel = if (blend != LayerBlendMode.NORMAL) " · ${blend.label}" else ""
                         badges.add(
                             AiToolExecutionBadge(
                                 kind = call.tool,
                                 title = "Drew \"$layerName\"",
-                                detail = "${elements.size} editable vector strokes on F${targetIdx + 1}",
+                                detail = "${elements.size} strokes on $spanLabel$blendLabel",
                             )
                         )
                     }
@@ -102,7 +130,7 @@ object AiToolExecutor {
                 AiToolKind.CREATE_PRODUCTION -> {
                     val targetCount = if (call.frameCount in 4..24) call.frameCount else project.frameCount.coerceIn(8, 16)
                     val targetFps = if (call.fps in 6..30) call.fps else project.fps
-                    val bgArgb = AiAnimationAgent.parseHexColor(call.bgHex) ?: project.backgroundColorArgb
+                    val bgArgb = parseNamedOrHexColor(call.bgHex) ?: project.backgroundColorArgb
 
                     // Resize existing layers safely if project frameCount grew
                     val resizedExisting = project.layers.map { layer ->
@@ -337,9 +365,9 @@ object AiToolExecutor {
 
                 AiToolKind.SET_DIRECTOR_STYLE -> {
                     val notes = mutableListOf<String>()
-                    AiAnimationAgent.parseHexColor(call.bgHex)?.let {
+                    parseNamedOrHexColor(call.bgHex)?.let {
                         project = project.copy(backgroundColorArgb = it)
-                        notes.add("BG ${call.bgHex}")
+                        notes.add("BG #${"%06X".format(it and 0xFFFFFFL)}")
                     }
                     if (call.fps in 6..30) {
                         project = project.copy(fps = call.fps)
@@ -491,6 +519,264 @@ object AiToolExecutor {
                         )
                     }
                 }
+
+                AiToolKind.ADD_CAMERA_KEYFRAME -> {
+                    val targetFrame = if (call.startFrame >= 0) {
+                        call.startFrame.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
+                    } else {
+                        currentFrameIndex.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
+                    }
+                    val kf = CameraKeyframe(
+                        frameIndex = targetFrame,
+                        centerX = call.centerX.coerceIn(0.05f, 0.95f),
+                        centerY = call.centerY.coerceIn(0.05f, 0.95f),
+                        zoom = call.zoom.coerceIn(1.0f, 3.0f),
+                        rotationDeg = call.rotationDeg.coerceIn(-45f, 45f),
+                    )
+                    val nextCams = (project.cameraKeyframes.filterNot { it.frameIndex == targetFrame } + kf)
+                        .sortedBy { it.frameIndex }
+                    project = project.copy(cameraKeyframes = nextCams)
+                    jumpToFrame = targetFrame
+                    badges.add(
+                        AiToolExecutionBadge(
+                            kind = call.tool,
+                            title = "Camera F${targetFrame + 1}",
+                            detail = "${"%.2f".format(kf.zoom)}x zoom · center (${"%.2f".format(kf.centerX)}, ${"%.2f".format(kf.centerY)})",
+                        )
+                    )
+                }
+
+                AiToolKind.COPY_FRAME_TO_ALL -> {
+                    val layerIdx = resolveLayerIndex(project, call.layerName, layerHint ?: activeLayerIndex)
+                    val layer = project.layers.getOrNull(layerIdx)
+                    if (layer != null) {
+                        val srcIdx = if (call.startFrame >= 0) {
+                            call.startFrame.coerceIn(0, (layer.frames.size - 1).coerceAtLeast(0))
+                        } else {
+                            currentFrameIndex.coerceIn(0, (layer.frames.size - 1).coerceAtLeast(0))
+                        }
+                        val srcFrame = layer.frames.getOrNull(srcIdx)
+                        if (srcFrame != null) {
+                            val filled = List(project.frameCount) {
+                                srcFrame.copy(
+                                    elements = srcFrame.elements.map { el -> el.copy(id = java.util.UUID.randomUUID().toString()) },
+                                )
+                            }
+                            val updatedLayers = project.layers.toMutableList()
+                            updatedLayers[layerIdx] = layer.copy(frames = filled)
+                            project = project.copy(layers = updatedLayers)
+                            badges.add(
+                                AiToolExecutionBadge(
+                                    kind = call.tool,
+                                    title = "Held \"${layer.name}\"",
+                                    detail = "Copied F${srcIdx + 1} across all ${project.frameCount} frames",
+                                )
+                            )
+                        }
+                    }
+                }
+
+                AiToolKind.SET_LAYER_PROPERTIES -> {
+                    val idx = resolveLayerIndex(project, call.layerName, layerHint ?: activeLayerIndex)
+                    val layer = project.layers.getOrNull(idx)
+                    if (layer != null) {
+                        val updatedLayers = project.layers.toMutableList()
+                        val notes = mutableListOf<String>()
+                        val nextBlend = if (call.blendMode.isNotBlank()) parseBlendMode(call.blendMode).also { notes.add(it.label) } else layer.blendMode
+                        val nextOpacity = call.opacity.coerceIn(0.05f, 1f)
+                        if (kotlin.math.abs(nextOpacity - layer.opacity) > 0.01f) notes.add("${(nextOpacity * 100).toInt()}%")
+                        val nextClip = if (call.clipToBelow != layer.clipToLayerBelow) call.clipToBelow.also { if (it) notes.add("Clipped") } else layer.clipToLayerBelow
+                        val nextVis = call.visible
+                        if (!nextVis) notes.add("Hidden")
+                        updatedLayers[idx] = layer.copy(
+                            opacity = nextOpacity,
+                            blendMode = nextBlend,
+                            clipToLayerBelow = nextClip,
+                            isVisible = nextVis,
+                        )
+                        var finalIdx = idx
+                        val item = updatedLayers.removeAt(idx)
+                        finalIdx = when (call.zOrder.uppercase()) {
+                            "BOTTOM", "BACK" -> 0.also { notes.add("Back") }
+                            "TOP", "FRONT" -> updatedLayers.size.also { notes.add("Front") }
+                            "DOWN" -> (idx - 1).coerceAtLeast(0).also { notes.add("Down") }
+                            "UP" -> (idx + 1).coerceAtMost(updatedLayers.size).also { notes.add("Up") }
+                            else -> idx
+                        }
+                        updatedLayers.add(finalIdx, item)
+                        project = project.copy(layers = updatedLayers)
+                        layerHint = finalIdx
+                        badges.add(
+                            AiToolExecutionBadge(
+                                kind = call.tool,
+                                title = "Styled \"${item.name}\"",
+                                detail = notes.ifEmpty { listOf("Updated properties") }.joinToString(" · "),
+                            )
+                        )
+                    } else {
+                        badges.add(AiToolExecutionBadge(kind = call.tool, title = "Layer not found", detail = call.layerName.ifBlank { "No active layer" }, succeeded = false))
+                    }
+                }
+                AiToolKind.PAINT_ANIME_BACKDROP -> {
+                    val requestedPreset = call.preset.ifBlank { call.prompt.ifBlank { call.layerName } }
+                    val (resolvedPreset, elements) = AiAnimeBackdropEngine.generateBackdrop(
+                        preset = requestedPreset,
+                        primaryHex = call.colorHex,
+                        secondaryHex = call.secondaryHex,
+                        accentHex = call.bgHex,
+                    )
+                    val layerName = call.layerName.ifBlank {
+                        resolvedPreset.split('_').joinToString(" ") { w ->
+                            w.lowercase().replaceFirstChar { it.uppercase() }
+                        } + " BG"
+                    }
+                    val frames = List(project.frameCount) {
+                        FrameData(elements = elements.map { it.copy(id = java.util.UUID.randomUUID().toString()) })
+                    }
+                    val bgLayer = LayerData(
+                        name = layerName,
+                        frames = frames,
+                        opacity = call.opacity.coerceIn(0.2f, 1f),
+                        blendMode = parseBlendMode(call.blendMode),
+                    )
+                    val nextLayers = listOf(bgLayer) + project.layers
+                    project = project.copy(layers = nextLayers)
+                    layerHint = 0
+                    badges.add(
+                        AiToolExecutionBadge(
+                            kind = call.tool,
+                            title = "Painted \"$layerName\"",
+                            detail = "$resolvedPreset · ${elements.size} layered strokes across all ${project.frameCount}F",
+                        )
+                    )
+                }
+
+                AiToolKind.DELETE_LAYER -> {
+                    if (project.layers.size <= 1) {
+                        badges.add(AiToolExecutionBadge(kind = call.tool, title = "Kept last layer", detail = "A scene needs at least 1 layer", succeeded = false))
+                    } else {
+                        val idx = resolveLayerIndex(project, call.layerName, layerHint ?: activeLayerIndex)
+                        val target = project.layers.getOrNull(idx)
+                        if (target != null) {
+                            val remaining = project.layers.filterIndexed { i, _ -> i != idx }
+                            project = project.copy(layers = remaining)
+                            layerHint = idx.coerceIn(0, remaining.lastIndex)
+                            badges.add(AiToolExecutionBadge(kind = call.tool, title = "Deleted \"${target.name}\"", detail = "${remaining.size} layers remaining"))
+                        } else {
+                            badges.add(AiToolExecutionBadge(kind = call.tool, title = "Layer not found", detail = call.layerName, succeeded = false))
+                        }
+                    }
+                }
+
+                AiToolKind.RENAME_LAYER -> {
+                    val idx = resolveLayerIndex(project, call.layerName, layerHint ?: activeLayerIndex)
+                    val newName = call.assetName.ifBlank { call.prompt }.trim().take(28)
+                    val target = project.layers.getOrNull(idx)
+                    if (target != null && newName.isNotEmpty()) {
+                        val updatedLayers = project.layers.toMutableList()
+                        updatedLayers[idx] = target.copy(name = newName)
+                        project = project.copy(layers = updatedLayers)
+                        layerHint = idx
+                        badges.add(AiToolExecutionBadge(kind = call.tool, title = "Renamed layer", detail = "\"${target.name}\" → \"$newName\""))
+                    } else {
+                        badges.add(AiToolExecutionBadge(kind = call.tool, title = "Rename skipped", detail = "Provide layerName and new assetName", succeeded = false))
+                    }
+                }
+
+                AiToolKind.DUPLICATE_FRAME -> {
+                    val maxF = (project.frameCount - 1).coerceAtLeast(0)
+                    val srcF = if (call.startFrame >= 0) call.startFrame.coerceIn(0, maxF) else currentFrameIndex.coerceIn(0, maxF)
+                    val dstF = if (call.sceneIndex >= 0) call.sceneIndex.coerceIn(0, maxF) else (srcF + 1).coerceIn(0, maxF)
+                    val targetLayerIdx = if (call.layerName.isNotBlank()) resolveLayerIndex(project, call.layerName, layerHint ?: activeLayerIndex) else -1
+                    val updatedLayers = project.layers.mapIndexed { lIdx, layer ->
+                        if (targetLayerIdx >= 0 && lIdx != targetLayerIdx) {
+                            layer
+                        } else {
+                            val srcFrame = layer.frames.getOrNull(srcF) ?: FrameData()
+                            val cloned = srcFrame.copy(elements = srcFrame.elements.map { it.copy(id = java.util.UUID.randomUUID().toString()) })
+                            val nextFrames = layer.frames.toMutableList()
+                            while (nextFrames.size <= dstF) nextFrames.add(FrameData())
+                            nextFrames[dstF] = cloned
+                            layer.copy(frames = nextFrames)
+                        }
+                    }
+                    project = project.copy(layers = updatedLayers)
+                    jumpToFrame = dstF
+                    badges.add(
+                        AiToolExecutionBadge(
+                            kind = call.tool,
+                            title = "Duplicated F${srcF + 1} → F${dstF + 1}",
+                            detail = if (targetLayerIdx >= 0) "Layer \"${updatedLayers[targetLayerIdx].name}\"" else "All layers",
+                        )
+                    )
+                }
+
+                AiToolKind.APPLY_LAYER_EFFECT -> {
+                    val idx = resolveLayerIndex(project, call.layerName, layerHint ?: activeLayerIndex)
+                    val target = project.layers.getOrNull(idx)
+                    if (target != null) {
+                        val cur = target.effects
+                        val nextPreset = if (call.preset.isNotBlank()) {
+                            runCatching { EnhancePreset.valueOf(call.preset.trim().uppercase()) }.getOrDefault(cur.enhancePreset)
+                        } else cur.enhancePreset
+                        val nextReflect = if (call.reflectionMode.isNotBlank()) {
+                            runCatching { ReflectionMode.valueOf(call.reflectionMode.trim().uppercase()) }.getOrDefault(cur.reflectionMode)
+                        } else cur.reflectionMode
+                        val nextGlowColor = parseNamedOrHexColor(call.colorHex) ?: cur.glowColorArgb
+                        val updatedFx = cur.copy(
+                            brightness = call.brightness?.coerceIn(-100f, 100f) ?: cur.brightness,
+                            contrast = call.contrast?.coerceIn(0.2f, 2.2f) ?: cur.contrast,
+                            clarity = call.clarity?.coerceIn(-100f, 100f) ?: cur.clarity,
+                            saturation = call.saturation?.coerceIn(0f, 2.2f) ?: cur.saturation,
+                            shadows = call.shadows?.coerceIn(-100f, 100f) ?: cur.shadows,
+                            highlights = call.highlights?.coerceIn(-100f, 100f) ?: cur.highlights,
+                            temperature = call.temperature?.coerceIn(-100f, 100f) ?: cur.temperature,
+                            hueShiftDeg = call.hueShiftDeg?.coerceIn(-180f, 180f) ?: cur.hueShiftDeg,
+                            enhancePreset = nextPreset,
+                            enhanceStrength = if (call.preset.isNotBlank()) call.intensity.coerceIn(0.1f, 1f) else cur.enhanceStrength,
+                            glowRadius = call.glowRadius?.coerceIn(0f, 24f) ?: cur.glowRadius,
+                            glowColorArgb = nextGlowColor,
+                            dispersionAmount = call.dispersionAmount?.coerceIn(0f, 1f) ?: cur.dispersionAmount,
+                            reflectionMode = nextReflect,
+                            vignette = call.vignette?.coerceIn(0f, 1f) ?: cur.vignette,
+                            chromaticShift = call.chromaticShift?.coerceIn(0f, 1f) ?: cur.chromaticShift,
+                        )
+                        val updatedLayers = project.layers.toMutableList()
+                        updatedLayers[idx] = target.copy(effects = updatedFx)
+                        project = project.copy(layers = updatedLayers)
+                        layerHint = idx
+                        val notes = buildList {
+                            if (nextPreset != EnhancePreset.NONE) add(nextPreset.label)
+                            if (call.brightness != null || call.contrast != null || call.saturation != null) add("Adjust")
+                            if (call.glowRadius != null && call.glowRadius > 0f) add("Glow")
+                            if (call.dispersionAmount != null && call.dispersionAmount > 0f) add("Disperse")
+                            if (nextReflect != ReflectionMode.OFF) add("Reflect")
+                            if (call.chromaticShift != null && call.chromaticShift > 0f) add("Chromatic")
+                            if (call.vignette != null && call.vignette > 0f) add("Vignette")
+                        }.ifEmpty { listOf("Updated FX") }
+                        badges.add(AiToolExecutionBadge(kind = call.tool, title = "FX on \"${target.name}\"", detail = notes.joinToString(" · ")))
+                    } else {
+                        badges.add(AiToolExecutionBadge(kind = call.tool, title = "Layer not found", detail = call.layerName, succeeded = false))
+                    }
+                }
+
+                AiToolKind.RESIZE_TIMELINE -> {
+                    val nextCount = if (call.frameCount in 1..120) call.frameCount else project.frameCount
+                    val nextFps = if (call.fps in 6..30) call.fps else project.fps
+                    val resizedLayers = project.layers.map { layer ->
+                        val padded = layer.frames.toMutableList()
+                        while (padded.size < nextCount) padded.add(FrameData())
+                        layer.copy(frames = padded.take(nextCount))
+                    }
+                    project = project.copy(frameCount = nextCount, fps = nextFps, layers = resizedLayers)
+                    badges.add(
+                        AiToolExecutionBadge(
+                            kind = call.tool,
+                            title = "Timeline ${nextCount}F @ ${nextFps}fps",
+                            detail = "${"%.1f".format(nextCount.toFloat() / nextFps.coerceAtLeast(1))}s duration",
+                        )
+                    )
+                }
             }
         }
 
@@ -586,6 +872,46 @@ object AiToolExecutor {
     }
 
     private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+    private fun parseBlendMode(raw: String): LayerBlendMode {
+        val clean = raw.trim().uppercase()
+        return runCatching { LayerBlendMode.valueOf(clean) }.getOrDefault(LayerBlendMode.NORMAL)
+    }
+
+    private fun resolveLayerIndex(project: ProjectData, layerName: String, fallbackIdx: Int): Int {
+        if (project.layers.isEmpty()) return 0
+        val clean = layerName.trim()
+        if (clean.isNotEmpty()) {
+            val exact = project.layers.indexOfFirst { it.name.equals(clean, ignoreCase = true) }
+            if (exact >= 0) return exact
+            val partial = project.layers.indexOfFirst { it.name.contains(clean, ignoreCase = true) }
+            if (partial >= 0) return partial
+        }
+        return fallbackIdx.coerceIn(0, project.layers.lastIndex)
+    }
+
+    internal fun parseNamedOrHexColor(raw: String): Long? {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return null
+        AiAnimationAgent.parseHexColor(clean)?.let { return it }
+        return when (clean.lowercase()) {
+            "white" -> 0xFFFFFFFFL
+            "black" -> 0xFF0E1016L
+            "yellow", "gold", "sun", "amber" -> 0xFFFFE047L
+            "red", "crimson" -> 0xFFEF4444L
+            "pink", "magenta" -> 0xFFFF1F71L
+            "blue", "sky", "sky blue" -> 0xFF38BDF8L
+            "navy", "dark blue", "night", "night sky", "midnight" -> 0xFF0F172AL
+            "purple", "violet", "indigo" -> 0xFF7C3AEDL
+            "green", "emerald" -> 0xFF10B981L
+            "orange", "sunset", "sunset orange" -> 0xFFF97316L
+            "cyan", "teal", "aqua" -> 0xFF06B6D4L
+            "gray", "grey" -> 0xFF64748BL
+            "cream", "beige", "warm white" -> 0xFFFFF8E7L
+            "brown" -> 0xFF78350FL
+            else -> null
+        }
+    }
 
     private fun mapParticlePreset(raw: String): ParticlePreset = when (raw.uppercase()) {
         "SNOW" -> ParticlePreset.SNOW

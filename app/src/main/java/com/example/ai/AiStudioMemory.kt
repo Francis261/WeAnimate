@@ -624,13 +624,16 @@ fun Throwable.isMaxTokenStop(): Boolean {
 }
 
 fun formatFriendlyAiError(e: Throwable): String {
+    if (e is AiExhaustedRetriesException) {
+        return e.message ?: "Stopped after ${e.maxRetries} retries. Reason: ${e.lastReason}"
+    }
     val raw = e.localizedMessage?.trim().orEmpty()
     val lower = raw.lowercase()
     return when {
         e.isMaxTokenStop() ->
             "Response reached the model output limit. Tap Compact & Retry or switch to a shorter step."
-        "quota" in lower || "billing" in lower || "blaze" in lower || "429" in lower ->
-            "AI quota reached or billing required. Try Gemini 3.5 Flash-Lite or retry shortly."
+        "quota" in lower || "billing" in lower || "blaze" in lower || "429" in lower || "rate limit" in lower ->
+            "Rate limit or quota reached (HTTP 429). Wait briefly or switch models in Settings."
         "app check" in lower ->
             "App Check rejected this request. Verify App Check setup for this build."
         "timeout" in lower || "deadline" in lower ->

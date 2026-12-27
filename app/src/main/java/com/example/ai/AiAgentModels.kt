@@ -28,6 +28,15 @@ enum class AiToolKind(val label: String) {
     ADD_SCENE("Add Scene"),
     SWITCH_SCENE("Switch Scene"),
     ADD_KEYFRAME("Add Keyframe"),
+    ADD_CAMERA_KEYFRAME("Camera Move"),
+    COPY_FRAME_TO_ALL("Hold Across Frames"),
+    SET_LAYER_PROPERTIES("Layer Style"),
+    PAINT_ANIME_BACKDROP("Anime Backdrop"),
+    DELETE_LAYER("Delete Layer"),
+    RENAME_LAYER("Rename Layer"),
+    DUPLICATE_FRAME("Duplicate Frame"),
+    APPLY_LAYER_EFFECT("Adjust & FX"),
+    RESIZE_TIMELINE("Resize Timeline"),
 }
 
 data class AiToolExecutionBadge(
@@ -42,14 +51,15 @@ data class AiToolExecutionBadge(
         toolName = kind.name,
         displayTitle = title.ifBlank { kind.label },
         category = when (kind) {
-            AiToolKind.DRAW_ARTWORK, AiToolKind.CREATE_PRODUCTION -> "Draw"
+            AiToolKind.DRAW_ARTWORK, AiToolKind.CREATE_PRODUCTION, AiToolKind.PAINT_ANIME_BACKDROP -> "Draw"
             AiToolKind.CREATE_SYMBOL_ASSET -> "Asset"
             AiToolKind.GENERATE_IMAGE_ASSET -> "Media"
-            AiToolKind.SET_PALETTE, AiToolKind.ADD_CEL_SHADE, AiToolKind.SET_DIRECTOR_STYLE -> "Style"
+            AiToolKind.SET_PALETTE, AiToolKind.ADD_CEL_SHADE, AiToolKind.SET_DIRECTOR_STYLE, AiToolKind.SET_LAYER_PROPERTIES, AiToolKind.APPLY_LAYER_EFFECT -> "Style"
             AiToolKind.ADD_PARTICLES, AiToolKind.ADD_ACTION_BURST, AiToolKind.ADD_TRANSITION -> "FX"
-            AiToolKind.ADD_CYCLE_GUIDE, AiToolKind.APPLY_SQUASH_STRETCH, AiToolKind.ADD_KEYFRAME, AiToolKind.BRIDGE_LOOP -> "Motion"
-            AiToolKind.ADD_SCENE, AiToolKind.SWITCH_SCENE, AiToolKind.SET_STORYBOARD_MARKERS -> "Scene"
-            AiToolKind.CLEANUP_LAYER -> "Edit"
+            AiToolKind.ADD_CYCLE_GUIDE, AiToolKind.APPLY_SQUASH_STRETCH, AiToolKind.ADD_KEYFRAME, AiToolKind.BRIDGE_LOOP, AiToolKind.COPY_FRAME_TO_ALL, AiToolKind.DUPLICATE_FRAME -> "Motion"
+            AiToolKind.ADD_CAMERA_KEYFRAME -> "Camera"
+            AiToolKind.ADD_SCENE, AiToolKind.SWITCH_SCENE, AiToolKind.SET_STORYBOARD_MARKERS, AiToolKind.RESIZE_TIMELINE -> "Scene"
+            AiToolKind.CLEANUP_LAYER, AiToolKind.DELETE_LAYER, AiToolKind.RENAME_LAYER -> "Edit"
             AiToolKind.EXPORT_VIDEO -> "Export"
             AiToolKind.CRITIQUE_FRAME -> "Vision"
         },
@@ -71,6 +81,7 @@ data class AiChatMessage(
     val toolBadges: List<AiToolExecutionBadge> = emptyList(),
     val toolBlocks: List<AiToolCallBlockItem> = emptyList(),
     val planCard: AiPlanCardData? = null,
+    val questionCard: AiQuestionCardData? = null,
     val attachedFrameLabel: String? = null,
     val visionPreviewPath: String? = null,
     val generatedImagePath: String? = null,
@@ -161,12 +172,51 @@ data class AiToolCall(
     val motion: String = "", // WALK | RUN | IDLE | JUMP | ATTACK | CAST | FX_BURST | CUSTOM
     val spriteFrames: Int = 4, // 4 | 6 | 8
     val removeBg: Boolean = true,
+    val applyToAllFrames: Boolean = false,
+    val insertAtBottom: Boolean = false,
+    val opacity: Float = 1f,
+    val blendMode: String = "",
+    val clipToBelow: Boolean = false,
+    val zOrder: String = "", // TOP | BOTTOM | UP | DOWN
+    val visible: Boolean = true,
+    val zoom: Float = 1f,
+    val centerX: Float = 0.5f,
+    val centerY: Float = 0.5f,
+    // Adjust & Creative FX params for APPLY_LAYER_EFFECT
+    val brightness: Float? = null,     // -100..100
+    val contrast: Float? = null,       // 0.2..2.2
+    val clarity: Float? = null,        // -100..100
+    val saturation: Float? = null,     // 0..2.2
+    val shadows: Float? = null,        // -100..100
+    val highlights: Float? = null,     // -100..100
+    val temperature: Float? = null,    // -100..100
+    val hueShiftDeg: Float? = null,    // -180..180
+    val glowRadius: Float? = null,     // 0..24
+    val dispersionAmount: Float? = null, // 0..1
+    val reflectionMode: String = "",   // OFF|BOTTOM|TOP|LEFT|RIGHT
+    val vignette: Float? = null,       // 0..1
+    val chromaticShift: Float? = null, // 0..1
+)
+
+/**
+ * Interactive clarifying question rendered inside chat with one-tap selectable options
+ * (e.g., Anime vs Cartoon, mood, length, camera style).
+ */
+data class AiQuestionCardData(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String = "Quick Question",
+    val question: String,
+    val options: List<String>,
+    val allowCustom: Boolean = true,
+    val selectedOption: String? = null,
+    val isAnswered: Boolean = false,
 )
 
 data class AiAgentTurnResult(
     val reply: String,
     val toolCalls: List<AiToolCall>,
     val planCard: AiPlanCardData? = null,
+    val questionCard: AiQuestionCardData? = null,
     val achievedSummary: List<String> = emptyList(),
     val nextStepsSummary: List<String> = emptyList(),
     val modelLabel: String = "",
