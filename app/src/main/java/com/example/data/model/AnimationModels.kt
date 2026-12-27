@@ -660,6 +660,7 @@ data class BrushTrackerTag(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
     val badgeColorArgb: Long = 0xFF00E5A3L,
+    val skipOnExport: Boolean = false,
 )
 
 /**
@@ -702,6 +703,7 @@ data class LayerData(
     val parentLayerId: String? = null,
     val trimStartFrame: Int? = null,
     val trimEndFrame: Int? = null,
+    val trackerTagId: String? = null,
 ) {
     fun effectiveTrimStart(frameCount: Int): Int =
         (trimStartFrame ?: 0).coerceIn(0, (frameCount - 1).coerceAtLeast(0))
@@ -743,6 +745,7 @@ data class AudioTrackData(
     val trimStartMs: Long = 0L,
     val trimEndMs: Long? = null,
     val startFrameOffset: Int = 0,
+    val trackerTagId: String? = null,
 ) {
     val effectiveTrimStartMs: Long
         get() = trimStartMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
@@ -767,6 +770,7 @@ data class SfxClip(
     val frameIndex: Int,
     val volume: Float = 1f,
     val isMuted: Boolean = false,
+    val trackerTagId: String? = null,
 )
 
 data class SymbolItem(
@@ -782,6 +786,7 @@ data class SymbolItem(
     val fps: Int = 12,
     val isTransparentBg: Boolean = true,
     val backgroundColorArgb: Long? = null,
+    val defaultTrackerTagId: String? = null,
 ) {
     val isAnimated: Boolean get() = frames.size > 1
 }
@@ -932,6 +937,7 @@ data class ProjectData(
     val loopOutFrame: Int? = null,
     val sceneMarkers: List<SceneMarker> = emptyList(),
     val referenceImagePath: String? = null,
+    val referenceImageTagId: String? = null,
     val guideConfig: GuideConfig = GuideConfig(),
     val screenOverlay: ScreenOverlayConfig = ScreenOverlayConfig(),
     val modelSheetPreset: ModelSheetPreset = ModelSheetPreset.OFF,

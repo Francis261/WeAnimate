@@ -77,6 +77,7 @@ fun TransitionsDialog(
     var intensity by remember { mutableFloatStateOf(0.7f) }
 
     val colorOptions = listOf(0xFF0A0A10L, 0xFFFFFFFFL, 0xFFFF1F71L, 0xFF1D1030L)
+    var showColorPicker by remember { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -181,8 +182,14 @@ fun TransitionsDialog(
                         )
                     }
                 } else if (preset != TransitionPreset.FLASH_WHITE && preset != TransitionPreset.GLITCH_BARS) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Matte Color", color = TextSecondary, fontSize = 12.sp)
+                        CustomColorPickerSwatchButton(
+                            currentColorArgb = colorArgb,
+                            onClick = { showColorPicker = true },
+                            testTag = "transition_custom_color_picker_btn",
+                            contentDescription = "Pick custom transition color",
+                        )
                         colorOptions.forEach { argb ->
                             Box(
                                 modifier = Modifier
@@ -215,5 +222,15 @@ fun TransitionsDialog(
                 }
             }
         }
+    }
+    if (showColorPicker) {
+        ColorPickerDialog(
+            initialColorArgb = colorArgb,
+            savedPalette = colorOptions,
+            onDismiss = { showColorPicker = false },
+            onColorSelected = { colorArgb = it },
+            onSaveToPalette = {},
+            onRemoveFromPalette = {},
+        )
     }
 }

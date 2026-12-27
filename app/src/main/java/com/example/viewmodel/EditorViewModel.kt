@@ -309,7 +309,7 @@ data class EditorUiState(
 )
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository = AnimationRepository(application)
+    internal val repository = AnimationRepository(application)
     private val audioPlayer = TimelineAudioPlayer()
     private val voiceoverPlayer = TimelineAudioPlayer()
     private val voiceRecorder = VoiceRecorderEngine()
@@ -317,7 +317,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var scrubTone: ToneGenerator? = null
     private val activeSfxPlayers = mutableListOf<MediaPlayer>()
 
-    private val _uiState = MutableStateFlow(
+    internal val _uiState = MutableStateFlow(
         EditorUiState(
             savedPalette = repository.getCustomPalette(),
             stylusOnlyMode = repository.isStylusOnlyMode(),
@@ -417,7 +417,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun commitMutation(
+    internal fun commitMutation(
         recordUndo: Boolean = true,
         historyLabel: String = "Edit canvas",
         transform: (ProjectData) -> ProjectData,
@@ -1197,7 +1197,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // Individual Stroke & Lasso Multi-Selection Manipulation
-    private fun currentSelectionIds(state: EditorUiState): Set<String> {
+    internal fun currentSelectionIds(state: EditorUiState): Set<String> {
         return buildSet {
             state.selectedElementId?.let { add(it) }
             addAll(state.selectedElementIds)
@@ -1279,7 +1279,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun isLayerSelectable(
+    internal fun isLayerSelectable(
         state: EditorUiState,
         layerIdx: Int,
         layer: LayerData,
@@ -1289,7 +1289,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         layer.isFrameInTrimRange(state.currentFrameIndex, frameCount) &&
         (state.viewDrawingsLayerIndex == null || state.viewDrawingsLayerIndex == layerIdx)
 
-    private fun expandIdsForState(state: EditorUiState, frame: FrameData, ids: Set<String>): Set<String> =
+    internal fun expandIdsForState(state: EditorUiState, frame: FrameData, ids: Set<String>): Set<String> =
         if (state.selectedLassoPolygon.isNotEmpty()) ids else expandToGroupIds(frame, ids)
 
     private fun isSelectionLocked(state: EditorUiState): Boolean {
@@ -3067,7 +3067,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun stopPlayback() {
+    internal fun stopPlayback() {
         playbackJob?.cancel()
         playbackJob = null
         audioPlayer.pause()
@@ -4464,83 +4464,26 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ---- Invisible Brush / Paint Tracker Tags ----
-    private val trackerBadgePalette = listOf(
-        0xFF00E5A3L,
-        0xFFFF1F71L,
-        0xFF3E95FFL,
-        0xFFFFB800L,
-        0xFF9C6BFFL,
-        0xFFFF6E40L,
-    )
-
-    fun setActiveBrushTag(tagId: String?) {
-        _uiState.update { it.copy(activeBrushTagId = tagId) }
-        val tagName = _uiState.value.project?.trackerTags?.firstOrNull { it.id == tagId }?.name
-        showStatus(if (tagName != null) "Brush tag: $tagName" else "Brush tag: Off")
-    }
-
-    fun createTrackerTag(name: String, badgeColorArgb: Long? = null): String? {
-        val clean = name.trim().take(24)
-        if (clean.isEmpty()) return null
-        val project = _uiState.value.project ?: return null
-        val existing = project.trackerTags.firstOrNull { it.name.equals(clean, ignoreCase = true) }
-        if (existing != null) {
-            _uiState.update { it.copy(activeBrushTagId = existing.id) }
-            showStatus("Using tag \"${existing.name}\"")
-            return existing.id
-        }
-        val color = badgeColorArgb ?: trackerBadgePalette[project.trackerTags.size % trackerBadgePalette.size]
-        val tag = BrushTrackerTag(name = clean, badgeColorArgb = color)
-        commitMutation(recordUndo = true, historyLabel = "Add Tracker Tag") { p ->
-            p.copy(trackerTags = p.trackerTags + tag)
-        }
-        _uiState.update { it.copy(activeBrushTagId = tag.id) }
-        showStatus("Created tag \"${tag.name}\" (active)")
-        return tag.id
-    }
-
-    fun deleteTrackerTag(tagId: String) {
-        commitMutation(recordUndo = true, historyLabel = "Remove Tracker Tag") { p ->
-            val nextTags = p.trackerTags.filterNot { it.id == tagId }
-            val nextLayers = p.layers.map { l ->
-                l.copy(
-                    tagEffectRules = l.tagEffectRules.filterNot { it.tagId == tagId },
-                    frames = l.frames.map { fr ->
-                        if (fr.elements.any { it.trackerTagId == tagId }) {
-                            fr.copy(elements = fr.elements.map { el -> if (el.trackerTagId == tagId) el.copy(trackerTagId = null) else el })
-                        } else fr
-                    },
-                )
-            }
-            p.copy(trackerTags = nextTags, layers = nextLayers)
-        }
-        _uiState.update { if (it.activeBrushTagId == tagId) it.copy(activeBrushTagId = null) else it }
-        showStatus("Deleted tracker tag")
-    }
-
-    fun selectElementsByTrackerTag(tagId: String) {
-        val state = _uiState.value
-        val project = state.project ?: return
-        val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
-        val frame = layer.frames.getOrNull(state.currentFrameIndex) ?: return
-        val matches = com.example.engine.FxIsolationEngine.findElementsByTag(frame, tagId)
-        val tagName = project.trackerTags.firstOrNull { it.id == tagId }?.name ?: "Tag"
-        if (matches.isEmpty()) {
-            showStatus("No \"$tagName\" strokes on F${state.currentFrameIndex + 1}")
-            return
-        }
-        _uiState.update {
-            it.copy(
-                activeTool = DrawingTool.SELECT,
-                selectMode = SelectMode.LASSO,
-                selectedElementId = null,
-                selectedElementIds = matches,
-                selectedLassoPolygon = emptyList(),
-            )
-        }
-        showStatus("Selected ${matches.size} \"$tagName\" item${if (matches.size == 1) "" else "s"}")
-    }
+    // ---- Tag Tracker (delegated to EditorViewModelTagOps.kt) ----
+    fun setActiveBrushTag(tagId: String?) = setActiveBrushTagImpl(tagId)
+    fun generateUniqueTrackerTagName(prefix: String = "Tag"): String = generateUniqueTrackerTagNameImpl(prefix)
+    fun createTrackerTag(name: String, badgeColorArgb: Long? = null): String? = createTrackerTagImpl(name, badgeColorArgb)
+    fun renameTrackerTag(tagId: String, newName: String): Boolean = renameTrackerTagImpl(tagId, newName)
+    fun updateTrackerTagColor(tagId: String, badgeColorArgb: Long) = updateTrackerTagColorImpl(tagId, badgeColorArgb)
+    fun assignFrameElementTag(layerIndex: Int, frameIndex: Int, elementId: String, tagId: String?) = assignFrameElementTagImpl(layerIndex, frameIndex, elementId, tagId)
+    fun assignTagToUsage(entry: com.example.engine.TagUsageEntry, newTagId: String?) = assignTagToUsageImpl(entry, newTagId)
+    fun jumpToTagUsage(entry: com.example.engine.TagUsageEntry) = jumpToTagUsageImpl(entry)
+    fun deleteTrackerTag(tagId: String) = deleteTrackerTagImpl(tagId)
+    fun selectElementsByTrackerTag(tagId: String) = selectElementsByTrackerTagImpl(tagId)
+    fun assignLayerTrackerTag(layerIndex: Int, tagId: String?) = assignLayerTrackerTagImpl(layerIndex, tagId)
+    fun assignAudioTrackerTag(tagId: String?) = assignAudioTrackerTagImpl(tagId)
+    fun assignVoiceoverTrackerTag(tagId: String?) = assignVoiceoverTrackerTagImpl(tagId)
+    fun assignReferenceTrackerTag(tagId: String?) = assignReferenceTrackerTagImpl(tagId)
+    fun toggleTrackerTagSkipOnExport(tagId: String) = toggleTrackerTagSkipOnExportImpl(tagId)
+    fun recolorAllByTrackerTag(tagId: String, colorArgb: Long) = recolorAllByTrackerTagImpl(tagId, colorArgb)
+    fun setHiddenAllByTrackerTag(tagId: String, hidden: Boolean) = setHiddenAllByTrackerTagImpl(tagId, hidden)
+    fun setMutedAllByTrackerTag(tagId: String, muted: Boolean) = setMutedAllByTrackerTagImpl(tagId, muted)
+    fun prepareSelectionForTagFxStudio(tagId: String): Boolean = prepareSelectionForTagFxStudioImpl(tagId)
 
     fun deleteFxPreset(presetId: String) {
         val updated = _uiState.value.savedFxPresets.filterNot { it.id == presetId }
@@ -5268,555 +5211,41 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(pressureCurve = clamped) }
     }
 
-    // Wave 5: Reusable Pose & Prop Symbol Library
-    fun saveSelectionAsSymbol(name: String) {
-        val state = _uiState.value
-        val project = state.project ?: return
-        val frameIdx = state.currentFrameIndex
-        val selIds = currentSelectionIds(state)
-        val sourceEls = if (selIds.isNotEmpty()) {
-            val gathered = mutableListOf<StrokeElement>()
-            project.layers.forEachIndexed { idx, layer ->
-                if (!isLayerSelectable(state, idx, layer, project.frameCount)) return@forEachIndexed
-                val f = layer.frames.getOrNull(frameIdx) ?: return@forEachIndexed
-                val expanded = expandIdsForState(state, f, selIds)
-                val resolvedT = SceneSequenceEngine.resolveHierarchyTransform(project.layers, idx, frameIdx)
-                f.elements.filter { it.id in expanded }.forEach { el ->
-                    val pts = if (project.layers.size > 1) {
-                        el.points.map { com.example.engine.LassoEngine.transformPointToCanvas(it, resolvedT) }
-                    } else el.points
-                    gathered.add(el.copy(points = pts))
-                }
-            }
-            gathered
-        } else {
-            val frame = project.layers.getOrNull(state.activeLayerIndex)?.frames?.getOrNull(frameIdx) ?: return
-            frame.elements.filter { !it.isEraser && it.fillBitmapPath == null && it.fillColorArgb == null }
-        }
-        if (sourceEls.isEmpty()) {
-            showStatus("Draw or select strokes first")
-            return
-        }
-        val sym = SymbolItem(
-            name = name.trim().ifBlank { "Pose ${_uiState.value.symbols.size + 1}" }.take(24),
-            elements = sourceEls.map { it.copy(id = UUID.randomUUID().toString()) },
-        )
-        val updated = listOf(sym) + state.symbols
-        repository.saveSymbols(updated)
-        _uiState.update { it.copy(symbols = updated) }
-        showStatus("Saved symbol \"${sym.name}\"")
-    }
-
-    /**
-     * Saves the currently selected single element or single grouped selection directly to
-     * My Assets. Multi-item selections must be grouped first; exact already-saved copies
-     * are skipped so the toolbar Save button stays inactive until something changes.
-     */
-    fun saveSelectedDrawingToMyAssets() {
-        val state = _uiState.value
-        val project = state.project ?: return
-        val frame = project.layers.getOrNull(state.activeLayerIndex)?.frames?.getOrNull(state.currentFrameIndex) ?: return
-        val selIds = currentSelectionIds(state)
-        val selectedEls = frame.elements.filter { it.id in selIds }
-        if (selectedEls.isEmpty()) {
-            showStatus("Select a drawing or grouped items first")
-            return
-        }
-        val distinctGroups = selectedEls.mapNotNull { it.groupId }.distinct()
-        val isSingleGroup = selectedEls.size > 1 && distinctGroups.size == 1 && selectedEls.all { it.groupId == distinctGroups.first() }
-        if (selectedEls.size > 1 && !isSingleGroup) {
-            showStatus("Group selected items first to save as an asset")
-            return
-        }
-        if (com.example.engine.AssetSignature.isAlreadySaved(selectedEls, state.symbols.map { it.elements })) {
-            showStatus("Already saved to My Assets")
-            return
-        }
-        val nextNum = state.symbols.size + 1
-        val autoName = if (isSingleGroup) {
-            "Group (${selectedEls.size}) #$nextNum"
-        } else {
-            val base = com.example.engine.AssetSignature.describeElement(selectedEls.first())
-                .substringBefore(" (")
-                .take(16)
-            "$base #$nextNum"
-        }.take(24)
-        val symGroupId = if (isSingleGroup) "grp_${UUID.randomUUID().toString().take(8)}" else null
-        val sym = SymbolItem(
-            name = autoName,
-            elements = selectedEls.map {
-                it.copy(
-                    id = UUID.randomUUID().toString(),
-                    groupId = symGroupId,
-                    isLocked = false,
-                )
-            },
-        )
-        val updated = listOf(sym) + state.symbols
-        repository.saveSymbols(updated)
-        _uiState.update {
-            it.copy(
-                symbols = updated,
-                lastLinkedAssetId = sym.id,
-                lastLinkedSelectionIds = selectedEls.map { el -> el.id }.toSet(),
-                lastSavedNewAssetId = sym.id,
-            )
-        }
-        showStatus("Saved \"$autoName\" to My Assets")
-    }
-
-    fun clearLastSavedNewAssetId() {
-        _uiState.update { it.copy(lastSavedNewAssetId = null) }
-    }
-
-    fun renameAndMoveSymbol(symbolId: String, newName: String, folder: String) {
-        val cleanName = newName.trim().ifBlank { return }.take(28)
-        val cleanFolder = folder.trim().take(24)
-        val updated = _uiState.value.symbols.map {
-            if (it.id == symbolId) it.copy(name = cleanName, folder = cleanFolder) else it
-        }
-        repository.saveSymbols(updated)
-        _uiState.update { it.copy(symbols = updated, lastSavedNewAssetId = null) }
-        showStatus(if (cleanFolder.isEmpty()) "Saved as \"$cleanName\"" else "Saved \"$cleanName\" in $cleanFolder")
-    }
-
-    fun updateSymbolElementsFromSelection(symbolId: String) {
-        val state = _uiState.value
-        val project = state.project ?: return
-        val existing = state.symbols.firstOrNull { it.id == symbolId } ?: run {
-            saveSelectedDrawingToMyAssets()
-            return
-        }
-        val frame = project.layers.getOrNull(state.activeLayerIndex)?.frames?.getOrNull(state.currentFrameIndex) ?: return
-        val selIds = currentSelectionIds(state)
-        val selectedEls = frame.elements.filter { it.id in selIds }
-        if (selectedEls.isEmpty()) return
-        val distinctGroups = selectedEls.mapNotNull { it.groupId }.distinct()
-        val isSingleGroup = selectedEls.size > 1 && distinctGroups.size == 1 && selectedEls.all { it.groupId == distinctGroups.first() }
-        if (selectedEls.size > 1 && !isSingleGroup) {
-            showStatus("Group selected items first to update asset")
-            return
-        }
-        val symGroupId = if (isSingleGroup) "grp_${UUID.randomUUID().toString().take(8)}" else null
-        val updatedSym = existing.copy(
-            elements = selectedEls.map {
-                it.copy(
-                    id = UUID.randomUUID().toString(),
-                    groupId = symGroupId,
-                    isLocked = false,
-                )
-            },
-        )
-        val updatedList = state.symbols.map { if (it.id == symbolId) updatedSym else it }
-        repository.saveSymbols(updatedList)
-        _uiState.update {
-            it.copy(
-                symbols = updatedList,
-                lastLinkedAssetId = updatedSym.id,
-                lastLinkedSelectionIds = selectedEls.map { el -> el.id }.toSet(),
-            )
-        }
-        showStatus("Updated \"${updatedSym.name}\" in My Assets")
-    }
-
-    fun reorderElementInSymbol(symbolId: String, fromIndex: Int, toIndex: Int) {
-        val state = _uiState.value
-        val target = state.symbols.firstOrNull { it.id == symbolId } ?: return
-        if (fromIndex !in target.elements.indices || toIndex !in target.elements.indices || fromIndex == toIndex) return
-        val mutable = target.elements.toMutableList()
-        val moved = mutable.removeAt(fromIndex)
-        mutable.add(toIndex, moved)
-        val updated = state.symbols.map { if (it.id == symbolId) it.copy(elements = mutable) else it }
-        repository.saveSymbols(updated)
-        _uiState.update { it.copy(symbols = updated) }
-    }
-
-    fun removeElementFromSymbol(symbolId: String, elementIndex: Int) {
-        val state = _uiState.value
-        val target = state.symbols.firstOrNull { it.id == symbolId } ?: return
-        if (elementIndex !in target.elements.indices) return
-        val remaining = target.elements.toMutableList().apply { removeAt(elementIndex) }
-        val updated = if (remaining.isEmpty()) {
-            state.symbols.filterNot { it.id == symbolId }
-        } else {
-            val singleGroupId = if (remaining.size == 1) null else remaining.firstNotNullOfOrNull { it.groupId }
-            val normalized = if (remaining.size == 1) remaining.map { it.copy(groupId = null) }
-            else remaining.map { it.copy(groupId = singleGroupId ?: it.groupId) }
-            state.symbols.map { if (it.id == symbolId) it.copy(elements = normalized) else it }
-        }
-        repository.saveSymbols(updated)
-        val msg = if (remaining.isEmpty()) "Deleted empty asset \"${target.name}\"" else "Removed item from \"${target.name}\""
-        _uiState.update {
-            it.copy(
-                symbols = updated,
-                pendingAssetUndoSnapshot = state.symbols,
-                pendingAssetUndoLabel = msg,
-            )
-        }
-        showStatus(msg)
-    }
-
-    fun extractElementAsNewSymbol(symbolId: String, elementIndex: Int) {
-        val state = _uiState.value
-        val target = state.symbols.firstOrNull { it.id == symbolId } ?: return
-        val el = target.elements.getOrNull(elementIndex) ?: return
-        val nextNum = state.symbols.size + 1
-        val base = com.example.engine.AssetSignature.describeElement(el).substringBefore(" (").take(14)
-        val name = "$base #$nextNum".take(24)
-        val extracted = SymbolItem(
-            name = name,
-            elements = listOf(el.copy(id = UUID.randomUUID().toString(), groupId = null, isLocked = false)),
-            folder = target.folder,
-        )
-        val updated = listOf(extracted) + state.symbols
-        repository.saveSymbols(updated)
-        _uiState.update { it.copy(symbols = updated) }
-        showStatus("Saved \"$name\" as a single asset")
-    }
-
-    fun insertSymbol(symbol: SymbolItem) {
-        if (!symbol.imagePath.isNullOrBlank()) {
-            commitMutation(recordUndo = true, historyLabel = "Insert Photo Asset") { p ->
-                val photoLayer = LayerData(
-                    name = symbol.name.take(24),
-                    frames = List(p.frameCount) { FrameData() },
-                    staticImagePath = symbol.imagePath,
-                )
-                p.copy(layers = p.layers + photoLayer)
-            }
-            _uiState.update {
-                it.copy(
-                    activeLayerIndex = (_uiState.value.project?.layers?.lastIndex ?: 0).coerceAtLeast(0),
-                    showAssetLibrarySheet = false,
-                )
-            }
-            showStatus("Added \"${symbol.name}\" to canvas")
-            return
-        }
-        if (symbol.isAnimated) {
-            val state = _uiState.value
-            val project = state.project ?: return
-            val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
-            if (layer.isLocked) {
-                showStatus("Layer \"${layer.name}\" is locked")
-                return
-            }
-            val startFrame = state.currentFrameIndex
-            val neededFrames = (startFrame + symbol.frames.size).coerceAtLeast(project.frameCount)
-            commitMutation(recordUndo = true, historyLabel = "Insert Animated Asset") { p ->
-                val updatedLayers = p.layers.toMutableList()
-                val targetLayer = updatedLayers[state.activeLayerIndex]
-                val frames = ensureFrameListSize(targetLayer.frames, neededFrames)
-                symbol.frames.forEachIndexed { offset, assetFrame ->
-                    val dstIdx = startFrame + offset
-                    if (dstIdx in frames.indices) {
-                        val existing = frames[dstIdx]
-                        val groupId = if (assetFrame.elements.size > 1) "grp_${UUID.randomUUID().toString().take(8)}" else null
-                        val freshEls = assetFrame.elements.map { el ->
-                            el.copy(
-                                id = UUID.randomUUID().toString(),
-                                groupId = el.groupId ?: groupId,
-                                isLocked = false,
-                            )
-                        }
-                        frames[dstIdx] = existing.copy(
-                            elements = existing.elements + freshEls,
-                            holdCount = existing.holdCount.coerceAtLeast(assetFrame.holdCount),
-                        )
-                    }
-                }
-                updatedLayers[state.activeLayerIndex] = targetLayer.copy(frames = frames)
-                val bgUpdated = if (!symbol.isTransparentBg && symbol.backgroundColorArgb != null) {
-                    symbol.backgroundColorArgb
-                } else p.backgroundColorArgb
-                p.copy(
-                    layers = updatedLayers,
-                    frameCount = neededFrames,
-                    backgroundColorArgb = bgUpdated,
-                )
-            }
-            _uiState.update { it.copy(showAssetLibrarySheet = false) }
-            val bgLabel = if (symbol.isTransparentBg) " (transparent)" else ""
-            showStatus("Inserted \"${symbol.name}\" (${symbol.frames.size}f)$bgLabel at F${startFrame + 1}")
-            return
-        }
-        insertElementsToCanvas(
-            elements = symbol.elements,
-            label = symbol.name,
-            closeSheets = true,
-            sourceSymbolId = symbol.id,
-        )
-    }
-
+    // Wave 5: Reusable Pose & Prop Symbol Library (delegated to EditorViewModelAssetOps.kt)
+    fun saveSelectionAsSymbol(name: String) = saveSelectionAsSymbolImpl(name)
+    fun saveSelectedDrawingToMyAssets() = saveSelectedDrawingToMyAssetsImpl()
+    fun clearLastSavedNewAssetId() = clearLastSavedNewAssetIdImpl()
+    fun renameAndMoveSymbol(symbolId: String, newName: String, folder: String) = renameAndMoveSymbolImpl(symbolId, newName, folder)
+    fun updateSymbolElementsFromSelection(symbolId: String) = updateSymbolElementsFromSelectionImpl(symbolId)
+    fun reorderElementInSymbol(symbolId: String, fromIndex: Int, toIndex: Int) = reorderElementInSymbolImpl(symbolId, fromIndex, toIndex)
+    fun removeElementFromSymbol(symbolId: String, elementIndex: Int) = removeElementFromSymbolImpl(symbolId, elementIndex)
+    fun extractElementAsNewSymbol(symbolId: String, elementIndex: Int) = extractElementAsNewSymbolImpl(symbolId, elementIndex)
+    fun insertSymbol(symbol: SymbolItem) = insertSymbolImpl(symbol)
     fun saveAnimationOrCellsAsAsset(
         name: String,
         removeBackground: Boolean,
         selectedCellsOnly: Boolean,
         exportFile: Boolean,
         onExportedFile: (java.io.File) -> Unit = {},
-    ) {
-        val state = _uiState.value
-        val project = state.project ?: return
-        val cells = if (selectedCellsOnly) state.selectedTimelineCells else emptySet()
-        if (selectedCellsOnly && cells.isEmpty()) {
-            showStatus("Select timeline frames first")
-            return
-        }
-        val asset = AssetPackageEngine.buildAssetFromProjectOrCells(
-            project = project,
-            name = name,
-            removeBackground = removeBackground,
-            selectedCells = cells,
-            folder = "Animations",
-        )
-        val updated = listOf(asset) + _uiState.value.symbols
-        _uiState.update {
-            it.copy(
-                symbols = updated,
-                selectedTimelineCells = if (selectedCellsOnly) emptySet() else it.selectedTimelineCells,
-            )
-        }
-        repository.saveSymbols(updated)
-
-        if (exportFile) {
-            val outDir = java.io.File(getApplication<Application>().cacheDir, "exported_assets")
-            val exported = runCatching {
-                AssetPackageEngine.exportAssetToFile(asset, outDir, removeBackground)
-            }.getOrNull()
-            if (exported != null) {
-                showStatus("Saved & exported \"${asset.name}\" (${asset.frames.size}f)")
-                onExportedFile(exported)
-                return
-            }
-        }
-        val bgHint = if (removeBackground) "no BG" else "with BG"
-        showStatus("Saved \"${asset.name}\" (${asset.frames.size}f · $bgHint) to My Assets")
-    }
-
-    fun exportSymbolAsPackage(
-        symbol: SymbolItem,
-        onExportedFile: (java.io.File) -> Unit,
-    ) {
-        val outDir = java.io.File(getApplication<Application>().cacheDir, "exported_assets")
-        val exported = runCatching {
-            AssetPackageEngine.exportAssetToFile(symbol, outDir, symbol.isTransparentBg)
-        }.getOrNull()
-        if (exported != null) {
-            showStatus("Exported \"${symbol.name}\" (.weasset.json)")
-            onExportedFile(exported)
-        } else {
-            showStatus("Could not export asset file")
-        }
-    }
-
-    fun importAssetPackageFromUri(uri: Uri) {
-        viewModelScope.launch {
-            val ctx = getApplication<Application>()
-            val imported = withContext(Dispatchers.IO) {
-                val imgDir = java.io.File(ctx.filesDir, "imported_assets")
-                ctx.contentResolver.openInputStream(uri)?.use { stream ->
-                    AssetPackageEngine.importAssetFromStream(ctx, stream, imgDir, "Imported Asset")
-                }
-            }
-            if (imported != null) {
-                val updated = listOf(imported) + _uiState.value.symbols
-                _uiState.update { it.copy(symbols = updated) }
-                repository.saveSymbols(updated)
-                val info = if (imported.isAnimated) "${imported.frames.size}f" else "${imported.elements.size} items"
-                showStatus("Imported \"${imported.name}\" ($info) to My Assets")
-            } else {
-                showStatus("Invalid asset file — choose a .weasset.json export")
-            }
-        }
-    }
-
+    ) = saveAnimationOrCellsAsAssetImpl(name, removeBackground, selectedCellsOnly, exportFile, onExportedFile)
+    fun exportSymbolAsPackage(symbol: SymbolItem, onExportedFile: (java.io.File) -> Unit) = exportSymbolAsPackageImpl(symbol, onExportedFile)
+    fun importAssetPackageFromUri(uri: Uri) = importAssetPackageFromUriImpl(uri)
     fun insertElementsToCanvas(
         elements: List<StrokeElement>,
         label: String,
         closeSheets: Boolean = true,
         sourceSymbolId: String? = null,
-    ) {
-        if (elements.isEmpty()) return
-        val state = _uiState.value
-        val project = state.project ?: return
-        val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
-        if (layer.isLocked) {
-            showStatus("Layer \"${layer.name}\" is locked")
-            return
-        }
-        val assetGroupId = if (elements.size > 1) "grp_${UUID.randomUUID().toString().take(8)}" else null
-        val stamped = elements.map {
-            it.copy(
-                id = UUID.randomUUID().toString(),
-                groupId = assetGroupId,
-                isLocked = false,
-            )
-        }
-        commitMutation(recordUndo = true) { p ->
-            val updated = p.layers.toMutableList()
-            val target = updated[state.activeLayerIndex]
-            val frames = ensureFrameListSize(target.frames, p.frameCount)
-            val frame = frames[state.currentFrameIndex]
-            frames[state.currentFrameIndex] = frame.copy(elements = frame.elements + stamped)
-            updated[state.activeLayerIndex] = target.copy(frames = frames)
-            p.copy(layers = updated)
-        }
-        val stampedIds = stamped.map { el -> el.id }.toSet()
-        _uiState.update {
-            it.copy(
-                activeTool = DrawingTool.SELECT,
-                selectMode = if (it.selectMode == SelectMode.LAYER) SelectMode.STROKE else it.selectMode,
-                selectedElementId = if (stamped.size == 1) stamped.first().id else null,
-                selectedElementIds = if (stamped.size > 1) stampedIds else emptySet(),
-                lastLinkedAssetId = sourceSymbolId,
-                lastLinkedSelectionIds = if (sourceSymbolId != null) stampedIds else emptySet(),
-                showSymbolDialog = if (closeSheets) false else it.showSymbolDialog,
-                showAssetLibrarySheet = if (closeSheets) false else it.showAssetLibrarySheet,
-            )
-        }
-        showStatus(
-            if (stamped.size > 1) "Inserted \"$label\" (grouped — drag to move)"
-            else "Inserted \"$label\""
-        )
-    }
-
-    fun deleteSymbol(symbolId: String) {
-        val prev = _uiState.value.symbols
-        val removed = prev.firstOrNull { it.id == symbolId } ?: return
-        val updated = prev.filterNot { it.id == symbolId }
-        repository.saveSymbols(updated)
-        val msg = "Deleted \"${removed.name}\""
-        _uiState.update {
-            it.copy(
-                symbols = updated,
-                pendingAssetUndoSnapshot = prev,
-                pendingAssetUndoLabel = msg,
-            )
-        }
-        showStatus(msg)
-    }
-
-    fun undoLastAssetMutation() {
-        val snapshot = _uiState.value.pendingAssetUndoSnapshot ?: return
-        repository.saveSymbols(snapshot)
-        _uiState.update {
-            it.copy(
-                symbols = snapshot,
-                pendingAssetUndoSnapshot = null,
-                pendingAssetUndoLabel = null,
-            )
-        }
-        showStatus("Restored asset")
-    }
-
-    fun clearPendingAssetUndo() {
-        _uiState.update {
-            it.copy(
-                pendingAssetUndoSnapshot = null,
-                pendingAssetUndoLabel = null,
-            )
-        }
-    }
-
-    fun togglePinSymbol(symbolId: String) {
-        val target = _uiState.value.symbols.firstOrNull { it.id == symbolId } ?: return
-        val nextPinned = !target.isPinned
-        val updated = _uiState.value.symbols.map {
-            if (it.id == symbolId) it.copy(isPinned = nextPinned) else it
-        }
-        repository.saveSymbols(updated)
-        _uiState.update { it.copy(symbols = updated) }
-        showStatus(if (nextPinned) "Pinned \"${target.name}\"" else "Unpinned \"${target.name}\"")
-    }
-
-    fun mergeSelectedSymbols(symbolIds: Set<String>, name: String, folder: String = "") {
-        val state = _uiState.value
-        val toMerge = state.symbols.filter { it.id in symbolIds }
-        val merged = com.example.engine.AssetSignature.mergeSymbols(toMerge, name, folder) ?: run {
-            showStatus("Select at least 2 assets to merge")
-            return
-        }
-        val updated = listOf(merged) + state.symbols
-        repository.saveSymbols(updated)
-        _uiState.update { it.copy(symbols = updated) }
-        showStatus("Merged ${toMerge.size} assets into \"${merged.name}\"")
-    }
-
-    fun renameSymbol(symbolId: String, newName: String) {
-        val clean = newName.trim().ifBlank { return }.take(28)
-        val updated = _uiState.value.symbols.map { if (it.id == symbolId) it.copy(name = clean) else it }
-        repository.saveSymbols(updated)
-        _uiState.update { it.copy(symbols = updated) }
-        showStatus("Renamed asset to \"$clean\"")
-    }
-
-    fun updateSymbolFolder(symbolId: String, folder: String) {
-        val clean = folder.trim().take(24)
-        val updated = _uiState.value.symbols.map { if (it.id == symbolId) it.copy(folder = clean) else it }
-        repository.saveSymbols(updated)
-        _uiState.update { it.copy(symbols = updated) }
-        showStatus(if (clean.isEmpty()) "Removed folder tag" else "Moved to \"$clean\"")
-    }
-
-    fun duplicateSymbol(symbol: SymbolItem) {
-        val copy = symbol.copy(
-            id = UUID.randomUUID().toString(),
-            name = "${symbol.name.take(20)} Copy",
-            elements = symbol.elements.map { it.copy(id = UUID.randomUUID().toString()) },
-            createdAt = System.currentTimeMillis(),
-        )
-        val updated = listOf(copy) + _uiState.value.symbols
-        repository.saveSymbols(updated)
-        _uiState.update { it.copy(symbols = updated) }
-        showStatus("Duplicated \"${symbol.name}\"")
-    }
-
-    fun exportSymbolAsPng(symbol: SymbolItem) {
-        val ctx = getApplication<Application>()
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val size = 512
-                val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
-                val canvas = android.graphics.Canvas(bmp)
-                val layer = LayerData(name = symbol.name, frames = listOf(FrameData(elements = symbol.elements)))
-                CanvasRenderer.drawLayerFrame(
-                    canvas = canvas,
-                    layer = layer,
-                    frameIndex = 0,
-                    width = size.toFloat(),
-                    height = size.toFloat(),
-                    tintColorArgb = null,
-                    alphaMultiplier = 1f,
-                )
-                val safeName = symbol.name.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "asset" }
-                val outFile = java.io.File(repository.exportsDir, "${safeName}_${System.currentTimeMillis()}.png")
-                java.io.FileOutputStream(outFile).use { out ->
-                    bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
-                }
-                bmp.recycle()
-                val uri = androidx.core.content.FileProvider.getUriForFile(
-                    ctx,
-                    "${ctx.packageName}.fileprovider",
-                    outFile,
-                )
-                val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                    type = "image/png"
-                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                val chooser = android.content.Intent.createChooser(share, "Share ${symbol.name} PNG").apply {
-                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                withContext(Dispatchers.Main) {
-                    ctx.startActivity(chooser)
-                    showStatus("Exported \"${symbol.name}\" as PNG")
-                }
-            }.onFailure {
-                withContext(Dispatchers.Main) { showStatus("Could not export PNG") }
-            }
-        }
-    }
+    ) = insertElementsToCanvasImpl(elements, label, closeSheets, sourceSymbolId)
+    fun deleteSymbol(symbolId: String) = deleteSymbolImpl(symbolId)
+    fun undoLastAssetMutation() = undoLastAssetMutationImpl()
+    fun clearPendingAssetUndo() = clearPendingAssetUndoImpl()
+    fun togglePinSymbol(symbolId: String) = togglePinSymbolImpl(symbolId)
+    fun mergeSelectedSymbols(symbolIds: Set<String>, name: String, folder: String = "") = mergeSelectedSymbolsImpl(symbolIds, name, folder)
+    fun renameSymbol(symbolId: String, newName: String) = renameSymbolImpl(symbolId, newName)
+    fun updateSymbolFolder(symbolId: String, folder: String) = updateSymbolFolderImpl(symbolId, folder)
+    fun updateSymbolTrackerTag(symbolId: String, tagId: String?) = updateSymbolTrackerTagImpl(symbolId, tagId)
+    fun duplicateSymbol(symbol: SymbolItem) = duplicateSymbolImpl(symbol)
+    fun exportSymbolAsPng(symbol: SymbolItem) = exportSymbolAsPngImpl(symbol)
 
     fun importStickerImage(uri: Uri) {
         val project = _uiState.value.project ?: return
@@ -6514,91 +5943,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         showStatus(if (removed > 0) "Trimmed $removed empty tail frame(s)" else "No empty tail frames found")
     }
 
-    fun exportContactSheetPng(exportTrimmedOnly: Boolean = false) {
-        val state = _uiState.value
-        val project = state.project ?: return
-        val (rangeStart, rangeEnd) = project.resolveExportFrameRange(
-            activeLayerIndex = state.activeLayerIndex,
-            linkTrimAllLayers = state.linkTrimAllLayers,
-            exportTrimmedOnly = exportTrimmedOnly,
-        )
-        val rangeFrames = (rangeStart..rangeEnd).toList()
-        val sheetProject = if (exportTrimmedOnly && rangeFrames.size < project.frameCount) {
-            project.copy(
-                frameCount = rangeFrames.size,
-                layers = project.layers.map { l ->
-                    val newTrimStart = l.trimStartFrame?.let { (it - rangeStart).coerceIn(0, rangeFrames.lastIndex) }
-                    val newTrimEnd = l.trimEndFrame?.let { (it - rangeStart).coerceIn(newTrimStart ?: 0, rangeFrames.lastIndex) }
-                    l.copy(
-                        frames = rangeFrames.map { idx -> l.frames.getOrNull(idx) ?: FrameData() },
-                        trimStartFrame = newTrimStart,
-                        trimEndFrame = newTrimEnd,
-                    )
-                },
-                loopInFrame = null,
-                loopOutFrame = null,
-            )
-        } else project
-        _uiState.update { it.copy(isBusy = true, showLayerCleanupDialog = false) }
-        viewModelScope.launch {
-            val file = withContext(Dispatchers.IO) {
-                runCatching {
-                    val out = java.io.File(repository.exportsDir, "${project.title.replace(" ", "_")}_sheet_${System.currentTimeMillis()}.png")
-                    ContactSheetExporter.exportContactSheet(sheetProject, out, columns = 4)
-                }.getOrNull()
-            }
-            _uiState.update { it.copy(isBusy = false) }
-            if (file != null) {
-                showStatus("Saved Contact Sheet PNG (${file.name})")
-            } else {
-                showStatus("Could not render contact sheet")
-            }
-        }
-    }
-
-    fun runQuickBatchExport() {
-        val project = _uiState.value.project ?: return
-        stopPlayback()
-        _uiState.update { it.copy(showLayerCleanupDialog = false, isBusy = true) }
-        viewModelScope.launch {
-            val doneCount = withContext(Dispatchers.IO) {
-                var saved = 0
-                val outSheet = java.io.File(repository.exportsDir, "${project.title.replace(" ", "_")}_batch_sheet_${System.currentTimeMillis()}.png")
-                if (runCatching { ContactSheetExporter.exportContactSheet(project, outSheet, 4) }.isSuccess) saved++
-                val gifOut = java.io.File(repository.exportsDir, "${project.title.replace(" ", "_")}_batch_${System.currentTimeMillis()}.gif")
-                val gifW = 360
-                val gifH = (gifW / project.aspectRatio.coerceIn(0.5f, 2f)).toInt().coerceAtLeast(16)
-                val baseDelayCentis = (100.0 / project.fps.coerceIn(1, 50)).roundToInt().coerceAtLeast(2)
-                val gifDelays = (0 until project.frameCount).map { idx ->
-                    (baseDelayCentis * project.effectiveHoldForFrame(idx)).coerceAtLeast(2)
-                }
-                val encoded = runCatching {
-                    GifEncoder.encode(
-                        outputFile = gifOut,
-                        width = gifW,
-                        height = gifH,
-                        fps = project.fps,
-                        loopForever = true,
-                        frameCount = project.frameCount,
-                        frameProvider = { idx ->
-                            CanvasRenderer.renderProjectFrameToBitmap(
-                                project = project,
-                                frameIndex = idx,
-                                width = gifW,
-                                height = gifH,
-                                applyCamera = true,
-                            )
-                        },
-                        frameDelaysCentis = gifDelays,
-                    )
-                }.isSuccess
-                if (encoded) saved++
-                saved
-            }
-            _uiState.update { it.copy(isBusy = false) }
-            showStatus("Batch export saved $doneCount assets (Contact Sheet + GIF)!")
-        }
-    }
+    // Export helpers (delegated to EditorViewModelExportOps.kt)
+    fun exportContactSheetPng(exportTrimmedOnly: Boolean = false) = exportContactSheetPngImpl(exportTrimmedOnly)
+    fun runQuickBatchExport() = runQuickBatchExportImpl()
 
     // --- Wave 9 actions ---
     fun setShowSquashDialog(show: Boolean) = _uiState.update { it.copy(showSquashDialog = show) }
@@ -7348,9 +6695,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearStatusMessage() = _uiState.update { it.copy(statusMessage = null) }
     fun notifyStatus(msg: String) = showStatus(msg)
-    private fun showStatus(msg: String) = _uiState.update { it.copy(statusMessage = msg) }
+    internal fun showStatus(msg: String) = _uiState.update { it.copy(statusMessage = msg) }
 
-    // Real GIF, MP4, and Sprite Sheet PNG Export (honors frame holds, CineCam, blend modes & audio muxing!)
+    // Real GIF, MP4, and Sprite Sheet PNG Export (delegated to EditorViewModelExportOps.kt)
     fun exportAnimation(
         format: ExportFormat,
         resolution: ExportResolution,
@@ -7362,304 +6709,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         aspectOverride: Float? = null,
         exportAllScenes: Boolean = true,
         exportTrimmedOnly: Boolean = false,
-    ) {
-        val snapshot = _uiState.value
-        val project = snapshot.project ?: return
-        val activeLayerIdx = snapshot.activeLayerIndex
-        val linkAll = snapshot.linkTrimAllLayers
-        stopPlayback()
-        _uiState.update { it.copy(exportState = ExportUiState.Rendering(format, 0.02f)) }
-
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val shortEdge = resolution.shortEdge
-                    val targetAspect = (aspectOverride ?: project.aspectRatio).coerceIn(0.4f, 2.5f)
-                    val (rawW, rawH) = if (targetAspect >= 1f) {
-                        (shortEdge * targetAspect).toInt() to shortEdge
-                    } else {
-                        shortEdge to (shortEdge / targetAspect).toInt()
-                    }
-                    val maxEdge = when (format) {
-                        ExportFormat.GIF -> 640
-                        ExportFormat.SPRITE_SHEET -> 512
-                        ExportFormat.MP4, ExportFormat.TIMELAPSE -> 1920
-                    }
-                    val scale = if (maxOf(rawW, rawH) > maxEdge) maxEdge.toFloat() / maxOf(rawW, rawH) else 1f
-                    var outW = ((rawW * scale).toInt() / 2) * 2
-                    var outH = ((rawH * scale).toInt() / 2) * 2
-
-                    val safeTitle = project.title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24).ifBlank { "animation" }
-                    val prefix = if (format == ExportFormat.TIMELAPSE) "${safeTitle}_timelapse" else safeTitle
-                    val fileName = "${prefix}_${System.currentTimeMillis()}.${format.extension}"
-                    val outFile = File(repository.exportsDir, fileName)
-
-                    val allScenesList = project.normalizedScenes()
-                    val stitchAllScenes = !exportTrimmedOnly && exportAllScenes && allScenesList.size > 1 && (format == ExportFormat.MP4 || format == ExportFormat.GIF)
-
-                    val (rangeStart, rangeEnd) = project.resolveExportFrameRange(
-                        activeLayerIndex = activeLayerIdx,
-                        linkTrimAllLayers = linkAll,
-                        exportTrimmedOnly = exportTrimmedOnly,
-                    )
-                    val rangeFrames = (rangeStart..rangeEnd).toList()
-
-                    val renderSceneFrame: (ProjectData, Int) -> Bitmap = { targetProj, fIdx ->
-                        val bmp = CanvasRenderer.renderProjectFrameToBitmap(
-                            project = targetProj,
-                            frameIndex = fIdx,
-                            width = outW,
-                            height = outH,
-                            includeOnionSkin = false,
-                            includeGrid = false,
-                            applyCamera = true,
-                        )
-                        if (watermarkText.isNotBlank() && format != ExportFormat.SPRITE_SHEET) {
-                            CanvasRenderer.drawWatermark(bmp, watermarkText)
-                        }
-                        bmp
-                    }
-
-                    // Build flat export sequence including optional scene-to-scene visual transitions
-                    data class ExportStep(
-                        val isTransition: Boolean,
-                        val sceneProj: ProjectData,
-                        val localFrame: Int,
-                        val holdCount: Int,
-                        val nextSceneProj: ProjectData? = null,
-                        val transition: SceneTransition = SceneTransition.CUT,
-                        val progress: Float = 0f,
-                    )
-
-                    val stitchSteps = if (stitchAllScenes) {
-                        buildList {
-                            allScenesList.forEachIndexed { sIdx, scene ->
-                                val sProj = project.projectWithActiveScene(allScenesList, sIdx)
-                                for (fIdx in 0 until scene.frameCount) {
-                                    add(ExportStep(false, sProj, fIdx, sProj.effectiveHoldForFrame(fIdx)))
-                                }
-                                if (sIdx < allScenesList.lastIndex && scene.transitionOut != SceneTransition.CUT) {
-                                    val nextProj = project.projectWithActiveScene(allScenesList, sIdx + 1)
-                                    val trFrames = scene.transitionFrames.coerceIn(2, 12)
-                                    for (tIdx in 1..trFrames) {
-                                        val prog = tIdx.toFloat() / (trFrames + 1).toFloat()
-                                        add(
-                                            ExportStep(
-                                                isTransition = true,
-                                                sceneProj = sProj,
-                                                localFrame = (scene.frameCount - 1).coerceAtLeast(0),
-                                                holdCount = 1,
-                                                nextSceneProj = nextProj,
-                                                transition = scene.transitionOut,
-                                                progress = prog,
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    } else emptyList()
-
-                    val frameProvider: (Int) -> Bitmap = { idx ->
-                        if (stitchAllScenes && stitchSteps.isNotEmpty()) {
-                            val step = stitchSteps[idx.coerceIn(0, stitchSteps.lastIndex)]
-                            if (step.isTransition && step.nextSceneProj != null) {
-                                val fromBmp = renderSceneFrame(step.sceneProj, step.localFrame)
-                                val toBmp = renderSceneFrame(step.nextSceneProj, 0)
-                                val blended = SceneSequenceEngine.renderTransitionBitmap(fromBmp, toBmp, step.transition, step.progress)
-                                fromBmp.recycle()
-                                toBmp.recycle()
-                                blended
-                            } else {
-                                renderSceneFrame(step.sceneProj, step.localFrame)
-                            }
-                        } else {
-                            renderSceneFrame(project, idx)
-                        }
-                    }
-
-                    val expandedIndices = if (stitchAllScenes && stitchSteps.isNotEmpty()) {
-                        buildList {
-                            stitchSteps.forEachIndexed { globalIdx, st ->
-                                repeat(st.holdCount) { add(globalIdx) }
-                            }
-                        }
-                    } else {
-                        buildList {
-                            for (i in rangeFrames) {
-                                repeat(project.effectiveHoldForFrame(i)) { add(i) }
-                            }
-                        }
-                    }
-
-                    var exportedFrameCount = expandedIndices.size
-
-                    when (format) {
-                        ExportFormat.GIF -> {
-                            val baseDelay = (100.0 / fps.coerceIn(1, 50)).roundToInt().coerceAtLeast(2)
-                            if (stitchAllScenes && stitchSteps.isNotEmpty()) {
-                                val delays = stitchSteps.map { (baseDelay * it.holdCount).coerceAtLeast(2) }
-                                GifEncoder.encode(
-                                    outputFile = outFile,
-                                    width = outW,
-                                    height = outH,
-                                    fps = fps,
-                                    loopForever = true,
-                                    frameCount = stitchSteps.size,
-                                    frameProvider = { idx -> frameProvider(idx) },
-                                    frameDelaysCentis = delays,
-                                    onProgress = { prog ->
-                                        _uiState.update { it.copy(exportState = ExportUiState.Rendering(format, prog)) }
-                                    },
-                                )
-                                exportedFrameCount = stitchSteps.size
-                            } else {
-                                val delays = rangeFrames.map { idx ->
-                                    (baseDelay * project.effectiveHoldForFrame(idx)).coerceAtLeast(2)
-                                }
-                                GifEncoder.encode(
-                                    outputFile = outFile,
-                                    width = outW,
-                                    height = outH,
-                                    fps = fps,
-                                    loopForever = true,
-                                    frameCount = rangeFrames.size,
-                                    frameProvider = { localIdx -> renderSceneFrame(project, rangeFrames[localIdx]) },
-                                    frameDelaysCentis = delays,
-                                    onProgress = { prog ->
-                                        _uiState.update { it.copy(exportState = ExportUiState.Rendering(format, prog)) }
-                                    },
-                                )
-                                exportedFrameCount = rangeFrames.size
-                            }
-                        }
-                        ExportFormat.MP4 -> {
-                            val tmpMixedAudio = File(repository.exportsDir, "mix_${System.currentTimeMillis()}.m4a")
-                            val mixedAudio = runCatching {
-                                AudioMixerEngine.buildMixedAudioFile(
-                                    outputM4a = tmpMixedAudio,
-                                    project = project,
-                                    exportFps = fps,
-                                    exportAllScenes = stitchAllScenes,
-                                    loopCount = loopCount.coerceAtLeast(1),
-                                )
-                            }.getOrNull()
-                            val audioPath = mixedAudio?.absolutePath
-                                ?: project.audioTrack?.takeIf { !it.isMuted }?.filePath
-                            try {
-                                Mp4Exporter.encode(
-                                    outputFile = outFile,
-                                    width = outW,
-                                    height = outH,
-                                    fps = fps,
-                                    loopCount = loopCount,
-                                    frameCount = if (stitchAllScenes) stitchSteps.size else project.frameCount,
-                                    frameProvider = frameProvider,
-                                    expandedFrameIndices = expandedIndices,
-                                    audioFilePath = audioPath,
-                                    onProgress = { prog ->
-                                        _uiState.update { it.copy(exportState = ExportUiState.Rendering(format, prog)) }
-                                    },
-                                )
-                            } finally {
-                                tmpMixedAudio.delete()
-                            }
-                            exportedFrameCount = expandedIndices.size * loopCount.coerceAtLeast(1)
-                        }
-                        ExportFormat.TIMELAPSE -> {
-                            val totalSteps = TimelapseEngine.totalStepCount(project, rangeStart, rangeEnd)
-                            Mp4Exporter.encode(
-                                outputFile = outFile,
-                                width = outW,
-                                height = outH,
-                                fps = fps.coerceIn(6, 24),
-                                loopCount = 1,
-                                frameCount = totalSteps,
-                                frameProvider = { stepIdx ->
-                                    TimelapseEngine.renderStep(project, stepIdx, outW, outH, rangeStart, rangeEnd)
-                                },
-                                onProgress = { prog ->
-                                    _uiState.update { it.copy(exportState = ExportUiState.Rendering(format, prog)) }
-                                },
-                            )
-                            exportedFrameCount = totalSteps
-                        }
-                        ExportFormat.SPRITE_SHEET -> {
-                            val slicedProject = if (exportTrimmedOnly && rangeFrames.size < project.frameCount) {
-                                project.copy(
-                                    frameCount = rangeFrames.size,
-                                    layers = project.layers.map { l ->
-                                        val newTrimStart = l.trimStartFrame?.let { (it - rangeStart).coerceIn(0, rangeFrames.lastIndex) }
-                                        val newTrimEnd = l.trimEndFrame?.let { (it - rangeStart).coerceIn(newTrimStart ?: 0, rangeFrames.lastIndex) }
-                                        l.copy(
-                                            frames = rangeFrames.map { idx -> l.frames.getOrNull(idx) ?: FrameData() },
-                                            trimStartFrame = newTrimStart,
-                                            trimEndFrame = newTrimEnd,
-                                        )
-                                    },
-                                    loopInFrame = null,
-                                    loopOutFrame = null,
-                                )
-                            } else project
-                            val (sheetW, sheetH) = SpriteSheetExporter.encode(
-                                outputFile = outFile,
-                                project = slicedProject,
-                                cellWidth = outW,
-                                cellHeight = outH,
-                                layout = spriteLayout,
-                                transparentBg = transparentSpriteBg,
-                                onProgress = { prog ->
-                                    _uiState.update { it.copy(exportState = ExportUiState.Rendering(format, prog)) }
-                                },
-                            )
-                            outW = sheetW
-                            outH = sheetH
-                            exportedFrameCount = slicedProject.frameCount
-                        }
-                    }
-
-                    val thumbFile = File(repository.exportsDir, "thumb_${System.currentTimeMillis()}.png")
-                    val thumbBmp = CanvasRenderer.renderProjectFrameToBitmap(
-                        project = project,
-                        frameIndex = ((rangeStart + rangeEnd) / 2).coerceIn(0, (project.frameCount - 1).coerceAtLeast(0)),
-                        width = 360,
-                        height = (360f / project.aspectRatio).toInt().coerceIn(200, 640),
-                        includeOnionSkin = false,
-                        includeGrid = false,
-                        applyCamera = true,
-                    )
-                    FileOutputStream(thumbFile).use { out ->
-                        thumbBmp.compress(Bitmap.CompressFormat.PNG, 90, out)
-                    }
-                    thumbBmp.recycle()
-
-                    val movie = ExportedMovie(
-                        projectId = project.id,
-                        title = if (format == ExportFormat.TIMELAPSE) "${project.title} (Timelapse)" else project.title,
-                        format = format,
-                        filePath = outFile.absolutePath,
-                        thumbnailPath = thumbFile.absolutePath,
-                        width = outW,
-                        height = outH,
-                        fps = fps,
-                        frameCount = exportedFrameCount,
-                        fileSizeBytes = outFile.length(),
-                    )
-                    repository.recordExportedMovie(movie)
-                    movie
-                }
-            }
-
-            result.fold(
-                onSuccess = { movie -> _uiState.update { it.copy(exportState = ExportUiState.Completed(movie)) } },
-                onFailure = { error ->
-                    _uiState.update {
-                        it.copy(exportState = ExportUiState.Error(error.message ?: "Export failed. Try a lower resolution."))
-                    }
-                },
-            )
-        }
-    }
+    ) = exportAnimationImpl(
+        format = format,
+        resolution = resolution,
+        fps = fps,
+        loopCount = loopCount,
+        spriteLayout = spriteLayout,
+        transparentSpriteBg = transparentSpriteBg,
+        watermarkText = watermarkText,
+        aspectOverride = aspectOverride,
+        exportAllScenes = exportAllScenes,
+        exportTrimmedOnly = exportTrimmedOnly,
+    )
 
     // Frame Contents Inspector (deep z-index & per-drawing management)
     fun openFrameContentsSheet(layerIdx: Int? = null, frameIdx: Int? = null) {
@@ -7878,7 +6939,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         return project.copy(layers = layers)
     }
 
-    private fun ensureFrameListSize(frames: List<FrameData>, targetSize: Int): MutableList<FrameData> {
+    internal fun ensureFrameListSize(frames: List<FrameData>, targetSize: Int): MutableList<FrameData> {
         val list = frames.toMutableList()
         while (list.size < targetSize) list.add(FrameData())
         return list

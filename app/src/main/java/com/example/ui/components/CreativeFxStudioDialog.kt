@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Transform
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
@@ -63,15 +64,20 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,6 +87,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.BrushStyle
 import com.example.data.model.DispersionStyle
+import com.example.data.model.DrawingTool
 import com.example.data.model.EnhancePreset
 import com.example.data.model.FrameData
 import com.example.data.model.KeyframeEasing
@@ -91,9 +98,13 @@ import com.example.data.model.LayerTransform
 import com.example.data.model.NormalizedPoint
 import com.example.data.model.ReflectionMode
 import com.example.data.model.SavedFxPreset
+import com.example.data.model.SelectMode
 import com.example.data.model.StrokeElement
+import com.example.data.model.VirtualControllerStore
 import com.example.engine.CanvasRenderer
 import com.example.engine.CreativeEffectsEngine
+import com.example.engine.DrawingControllerManager
+import com.example.engine.DrawingInputDispatcher
 import com.example.engine.FxCrossLayerContext
 import com.example.engine.FxHistogramData
 import com.example.engine.FxIsolationEngine
@@ -103,6 +114,7 @@ import com.example.engine.FxViewMode
 import com.example.engine.FxWorkspaceTool
 import com.example.engine.LassoEngine
 import com.example.engine.LassoSplitResult
+import com.example.ui.components.vdc.VirtualControllerOverlayHost
 import com.example.ui.theme.BrandPink
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.OnionPrevBlue
@@ -113,9 +125,19 @@ import com.example.ui.theme.StudioSurfaceHigh
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
+import kotlin.math.max
 import kotlin.math.roundToInt
+
+private enum class FxColorPickerTarget {
+    NONE,
+    BRUSH_OR_FILL,
+    GLOW,
+    SHADOW,
+}
 
 enum class CreativeFxTab(val label: String, val icon: ImageVector) {
     ADJUST("Adjust", Icons.Rounded.Tune),
@@ -223,8 +245,16 @@ fun CreativeFxStudioDialog(
     onBakeCornerPerspectiveSelection: (cornersNorm: List<NormalizedPoint>) -> Unit,
     onBakeDispersionSelection: (LayerEffectConfig) -> Unit,
     onBakeReflectionSelection: (LayerEffectConfig) -> Unit,
+    savedPalette: List<Long> = emptyList(),
+    onSaveToPalette: (Long) -> Unit = {},
+    onRemoveFromPalette: (Long) -> Unit = {},
+    virtualControllerManager: DrawingControllerManager? = null,
+    virtualControllerStore: VirtualControllerStore? = null,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val initialFrame = remember(layer.id, frameIndex) {
         layer.frames.getOrNull(frameIndex) ?: FrameData()
     }
@@ -300,6 +330,8 @@ fun CreativeFxStudioDialog(
     var brushStyle by remember { mutableStateOf(initialBrushStyle) }
     var brushOpacity by remember { mutableFloatStateOf(initialBrushOpacity.coerceIn(0.05f, 1f)) }
     var brushStabilizer by remember { mutableFloatStateOf(initialBrushStabilizer.coerceIn(0f, 1f)) }
+    var fillTolerance by remember { mutableIntStateOf(48) }
+    var colorPickerTarget by remember { mutableStateOf(FxColorPickerTarget.NONE) }
     var isCommitting by remember { mutableStateOf(false) }
 
     // Preview zoom & pan
@@ -307,20 +339,41 @@ fun CreativeFxStudioDialog(
     var previewPanX by remember { mutableFloatStateOf(0f) }
     var previewPanY by remember { mutableFloatStateOf(0f) }
 
-    // Session undo stack for lasso / box / tap / paint / erase / move / mask edits
+    // Session undo & redo stacks for lasso / box / tap / paint / fill / erase / move / mask edits
     val undoStack = remember(layer.id, frameIndex) { mutableStateListOf<FxSessionSnapshot>() }
+    val redoStack = remember(layer.id, frameIndex) { mutableStateListOf<FxSessionSnapshot>() }
+    fun currentSnapshot(): FxSessionSnapshot = FxSessionSnapshot(
+        frame = workingFrame,
+        selectedIds = workingSelectedIds,
+        polygons = workingPolygons,
+        paintStrokes = isolatedPaintStrokes,
+        didModifyElements = didModifyElements,
+        maskSettings = maskSettings,
+    )
+    fun applySnapshot(snap: FxSessionSnapshot) {
+        workingFrame = snap.frame
+        workingSelectedIds = snap.selectedIds
+        workingPolygons = snap.polygons
+        isolatedPaintStrokes = snap.paintStrokes
+        didModifyElements = snap.didModifyElements
+        maskSettings = snap.maskSettings
+    }
     fun pushUndoSnapshot() {
-        undoStack.add(
-            FxSessionSnapshot(
-                frame = workingFrame,
-                selectedIds = workingSelectedIds,
-                polygons = workingPolygons,
-                paintStrokes = isolatedPaintStrokes,
-                didModifyElements = didModifyElements,
-                maskSettings = maskSettings,
-            )
-        )
+        undoStack.add(currentSnapshot())
         if (undoStack.size > 30) undoStack.removeAt(0)
+        redoStack.clear()
+    }
+    fun performSessionUndo() {
+        if (undoStack.isNotEmpty()) {
+            redoStack.add(currentSnapshot())
+            applySnapshot(undoStack.removeAt(undoStack.lastIndex))
+        }
+    }
+    fun performSessionRedo() {
+        if (redoStack.isNotEmpty()) {
+            undoStack.add(currentSnapshot())
+            applySnapshot(redoStack.removeAt(redoStack.lastIndex))
+        }
     }
 
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
@@ -392,6 +445,14 @@ fun CreativeFxStudioDialog(
     var previewBuffers by remember { mutableStateOf<FxPreviewBuffers?>(null) }
     DisposableEffect(Unit) {
         onDispose { previewBuffers?.recycleAll() }
+    }
+    val handleEyedropperSample: (NormalizedPoint) -> Unit = { pt ->
+        val sampled = FxIsolationEngine.sampleBitmapColorAt(
+            bitmap = previewBuffers?.overlayCompositeBitmap,
+            canvasNorm = pt,
+            fallbackArgb = canvasBackgroundArgb,
+        )
+        brushColorArgb = sampled
     }
     LaunchedEffect(
         layer.id,
@@ -522,6 +583,36 @@ fun CreativeFxStudioDialog(
         }
     }
 
+    val handlePaintFillTap: (NormalizedPoint) -> Unit = { tapCanvasPt ->
+        scope.launch {
+            val fillDir = File(context.cacheDir, "fx_fills")
+            val snapFrame = workingFrame
+            val snapStrokes = isolatedPaintStrokes
+            val snapPolys = if (effectiveIsolated) workingPolygons else emptyList()
+            val fillEl = withContext(Dispatchers.Default) {
+                FxIsolationEngine.floodFillWorkingFrameToElement(
+                    layer = layer,
+                    workingFrame = snapFrame,
+                    existingPaintStrokes = snapStrokes,
+                    frameIndex = frameIndex,
+                    resolvedTransform = resolvedTransform,
+                    tapCanvasNorm = tapCanvasPt,
+                    fillColorArgb = brushColorArgb,
+                    opacity = brushOpacity,
+                    canvasBackgroundArgb = canvasBackgroundArgb,
+                    selectionMaskPolygons = snapPolys,
+                    outputDir = fillDir,
+                    aspectRatio = previewAspect,
+                    tolerance = fillTolerance,
+                )
+            }
+            if (fillEl != null) {
+                pushUndoSnapshot()
+                isolatedPaintStrokes = isolatedPaintStrokes + fillEl
+            }
+        }
+    }
+
     var moveUndoRecorded by remember { mutableStateOf(false) }
     val handleMoveDelta: (Float, Float, Boolean) -> Unit = { dx, dy, finished ->
         if (finished) {
@@ -558,6 +649,8 @@ fun CreativeFxStudioDialog(
         workingSelectedIds = initialSelectedIds
         workingPolygons = if (initialLassoPolygon.size >= 3) listOf(initialLassoPolygon) else emptyList()
         undoStack.clear()
+        redoStack.clear()
+        redoStack.clear()
         if (!effectiveIsolated) onResetEffects()
     }
 
@@ -772,6 +865,27 @@ fun CreativeFxStudioDialog(
                                 )
                             }
                         }
+                        if (virtualControllerManager != null && virtualControllerStore != null) {
+                            val vdcOn = virtualControllerStore.enabled
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (vdcOn) STUDIO_EMERALD.copy(alpha = 0.22f) else StudioSurfaceHigh,
+                                border = BorderStroke(1.dp, if (vdcOn) STUDIO_EMERALD else StudioOutlineSubtle),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .clickable { virtualControllerManager.setEnabled(!vdcOn) }
+                                    .testTag("fx_vdc_toggle_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SportsEsports,
+                                    contentDescription = if (vdcOn) "Hide Drawing Controller" else "Show Drawing Controller",
+                                    tint = if (vdcOn) STUDIO_EMERALD else TextSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp).size(18.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        }
                         IconButton(
                             onClick = { if (!isCommitting) onDismiss() },
                             modifier = Modifier.testTag("fx_studio_close"),
@@ -907,31 +1021,26 @@ fun CreativeFxStudioDialog(
                             lassoOp = lassoOp,
                             hasSelection = hasSelection,
                             canUndoSession = undoStack.isNotEmpty(),
+                            canRedoSession = redoStack.isNotEmpty(),
                             brushColorArgb = brushColorArgb,
                             brushSizeNorm = brushSizeNorm,
                             brushStyle = brushStyle,
                             brushOpacity = brushOpacity,
                             brushStabilizer = brushStabilizer,
+                            fillTolerance = fillTolerance,
                             quickBrushes = quickBrushes,
                             zoom = previewZoom,
                             onSelectTool = { activeTool = it },
                             onChangeLassoOp = { lassoOp = it },
                             onSelectBrushColor = { brushColorArgb = it },
+                            onOpenColorPicker = { colorPickerTarget = FxColorPickerTarget.BRUSH_OR_FILL },
                             onChangeBrushSize = { brushSizeNorm = it },
                             onSelectBrushStyle = { brushStyle = it },
                             onChangeBrushOpacity = { brushOpacity = it },
                             onChangeBrushStabilizer = { brushStabilizer = it },
-                            onUndoSession = {
-                                if (undoStack.isNotEmpty()) {
-                                    val snap = undoStack.removeAt(undoStack.lastIndex)
-                                    workingFrame = snap.frame
-                                    workingSelectedIds = snap.selectedIds
-                                    workingPolygons = snap.polygons
-                                    isolatedPaintStrokes = snap.paintStrokes
-                                    didModifyElements = snap.didModifyElements
-                                    maskSettings = snap.maskSettings
-                                }
-                            },
+                            onChangeFillTolerance = { fillTolerance = it },
+                            onUndoSession = { performSessionUndo() },
+                            onRedoSession = { performSessionRedo() },
                             onResetZoom = {
                                 previewZoom = 1f
                                 previewPanX = 0f
@@ -971,8 +1080,12 @@ fun CreativeFxStudioDialog(
                             },
                             onLassoComplete = handleLassoComplete,
                             onTapPickElement = handleTapPickElement,
+                            onPaintFillTap = handlePaintFillTap,
+                            onEyedropperSample = handleEyedropperSample,
                             onPaintStrokeComplete = handlePaintComplete,
                             onMoveSelectionDelta = handleMoveDelta,
+                            virtualControllerManager = virtualControllerManager,
+                            virtualControllerStore = virtualControllerStore,
                             modifier = mod,
                         )
                     }
@@ -1028,6 +1141,8 @@ fun CreativeFxStudioDialog(
                                         },
                                         onBakeDispersionSelection = onBakeDispersionSelection,
                                         onBakeReflectionSelection = onBakeReflectionSelection,
+                                        onOpenGlowColorPicker = { colorPickerTarget = FxColorPickerTarget.GLOW },
+                                        onOpenShadowColorPicker = { colorPickerTarget = FxColorPickerTarget.SHADOW },
                                     )
                                 }
                             }
@@ -1070,6 +1185,8 @@ fun CreativeFxStudioDialog(
                                     },
                                     onBakeDispersionSelection = onBakeDispersionSelection,
                                     onBakeReflectionSelection = onBakeReflectionSelection,
+                                    onOpenGlowColorPicker = { colorPickerTarget = FxColorPickerTarget.GLOW },
+                                    onOpenShadowColorPicker = { colorPickerTarget = FxColorPickerTarget.SHADOW },
                                 )
                             }
                         }
@@ -1202,7 +1319,125 @@ fun CreativeFxStudioDialog(
                     }
                 }
             }
+
+            // Virtual Drawing Controller overlay scoped inside FX Studio dialog
+            if (virtualControllerManager != null && virtualControllerStore != null && virtualControllerStore.enabled) {
+                val fxVdcTool = when (activeTool) {
+                    FxWorkspaceTool.ERASER -> DrawingTool.ERASER
+                    FxWorkspaceTool.PAINT_FILL -> DrawingTool.FILL
+                    FxWorkspaceTool.EYEDROPPER -> DrawingTool.EYEDROPPER
+                    FxWorkspaceTool.LASSO, FxWorkspaceTool.RECT_SELECT -> DrawingTool.SELECT
+                    FxWorkspaceTool.STROKE_PICK -> DrawingTool.SELECT
+                    FxWorkspaceTool.MOVE -> DrawingTool.SELECT
+                    else -> DrawingTool.DRAW
+                }
+                val fxVdcSelectMode = when (activeTool) {
+                    FxWorkspaceTool.LASSO, FxWorkspaceTool.RECT_SELECT -> SelectMode.LASSO
+                    else -> SelectMode.STROKE
+                }
+                VirtualControllerOverlayHost(
+                    manager = virtualControllerManager,
+                    store = virtualControllerStore,
+                    isPlaying = false,
+                    brushSnapshot = {
+                        DrawingInputDispatcher.BrushSnapshot(
+                            tool = fxVdcTool,
+                            colorArgb = brushColorArgb,
+                            sizeNorm = brushSizeNorm,
+                            opacity = brushOpacity,
+                            style = brushStyle,
+                            shapeKind = com.example.data.model.ShapeKind.LINE,
+                            shapeFilled = false,
+                            gradientStyle = com.example.data.model.GradientStyle.NONE,
+                            gradientEndColorArgb = brushColorArgb,
+                            guideConfig = com.example.data.model.GuideConfig(),
+                        )
+                    },
+                    onStrokeCommit = { stroke ->
+                        if (stroke.points.isNotEmpty()) {
+                            handlePaintComplete(stroke.points, stroke.isEraser)
+                        }
+                    },
+                    onFillTap = { x, y -> handlePaintFillTap(NormalizedPoint(x, y)) },
+                    onEyedropperTap = { x, y -> handleEyedropperSample(NormalizedPoint(x, y)) },
+                    onSelectTap = { x, y -> handleTapPickElement(NormalizedPoint(x, y)) },
+                    activeTool = fxVdcTool,
+                    activeSelectMode = fxVdcSelectMode,
+                    onLassoCommit = { poly -> handleLassoComplete(poly) },
+                    onSelectDrag = { dx, dy -> handleMoveDelta(dx, dy, false) },
+                    onSelectDragStart = {},
+                    onTextTap = { _, _ -> },
+                    hasSelectedElement = { hasSelection },
+                    selectedCount = effectiveSelectedCount,
+                    onSelectionAction = {},
+                    onUndo = { performSessionUndo() },
+                    onZoomPanDelta = { zFactor, panDelta ->
+                        val (nz, npx, npy) = FxIsolationEngine.computeFocalZoomPan(
+                            currentZoom = previewZoom,
+                            currentPanX = previewPanX,
+                            currentPanY = previewPanY,
+                            zoomFactor = zFactor,
+                            panDeltaX = panDelta.x,
+                            panDeltaY = panDelta.y,
+                            centroidX = 270f,
+                            centroidY = 180f,
+                            viewportW = 540f,
+                            viewportH = 360f,
+                        )
+                        previewZoom = nz
+                        previewPanX = npx
+                        previewPanY = npy
+                    },
+                    onSmudgeStart = { _, _ -> },
+                    onUniversalAction = { action ->
+                        if (virtualControllerStore.universal.hapticFeedback) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        virtualControllerManager.executeAction(
+                            action = action,
+                            onUndo = { performSessionUndo() },
+                            onRedo = { performSessionRedo() },
+                            onAdjustBrushSize = { delta -> brushSizeNorm = (brushSizeNorm + delta).coerceIn(0.004f, 0.08f) },
+                            onAdjustBrushOpacity = { delta -> brushOpacity = (brushOpacity + delta).coerceIn(0.05f, 1f) },
+                            onOpenColorPicker = { colorPickerTarget = FxColorPickerTarget.BRUSH_OR_FILL },
+                            onZoomDelta = { factor -> previewZoom = (previewZoom * factor).coerceIn(0.7f, 6.0f) },
+                            onResetZoomPan = { previewZoom = 1f; previewPanX = 0f; previewPanY = 0f },
+                            onFlipH = {},
+                            onSelectDrawTool = { activeTool = FxWorkspaceTool.BRUSH },
+                            onSelectEraserTool = { activeTool = FxWorkspaceTool.ERASER },
+                        )
+                    },
+                )
+            }
         }
+    }
+
+    if (colorPickerTarget != FxColorPickerTarget.NONE) {
+        val initColor = when (colorPickerTarget) {
+            FxColorPickerTarget.BRUSH_OR_FILL -> brushColorArgb
+            FxColorPickerTarget.GLOW -> workingFx.glowColorArgb
+            FxColorPickerTarget.SHADOW -> workingFx.shadowColorArgb
+            FxColorPickerTarget.NONE -> brushColorArgb
+        }
+        ColorPickerDialog(
+            initialColorArgb = initColor,
+            savedPalette = savedPalette,
+            onDismiss = { colorPickerTarget = FxColorPickerTarget.NONE },
+            onColorSelected = { argb ->
+                when (colorPickerTarget) {
+                    FxColorPickerTarget.BRUSH_OR_FILL -> brushColorArgb = argb
+                    FxColorPickerTarget.GLOW -> applyFxUpdate { it.copy(glowColorArgb = argb) }
+                    FxColorPickerTarget.SHADOW -> {
+                        val withShadowAlpha = (argb and 0x00FFFFFFL) or 0x99000000L
+                        applyFxUpdate { it.copy(shadowColorArgb = withShadowAlpha) }
+                    }
+                    FxColorPickerTarget.NONE -> Unit
+                }
+                colorPickerTarget = FxColorPickerTarget.NONE
+            },
+            onSaveToPalette = onSaveToPalette,
+            onRemoveFromPalette = onRemoveFromPalette,
+        )
     }
 }
 
@@ -1540,6 +1775,8 @@ private fun FxTabControls(
     onBakePerspectiveSelection: (Float, Float, Float, Float) -> Unit,
     onBakeDispersionSelection: (LayerEffectConfig) -> Unit,
     onBakeReflectionSelection: (LayerEffectConfig) -> Unit,
+    onOpenGlowColorPicker: () -> Unit = {},
+    onOpenShadowColorPicker: () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -1844,6 +2081,12 @@ private fun FxTabControls(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Glow Color", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    CustomColorPickerSwatchButton(
+                        currentColorArgb = fx.glowColorArgb,
+                        onClick = onOpenGlowColorPicker,
+                        testTag = "fx_glow_color_picker_btn",
+                        contentDescription = "Pick custom glow color",
+                    )
                     QUICK_GLOW_COLORS.forEach { argb ->
                         val sel = fx.glowColorArgb == argb
                         Box(
@@ -1872,6 +2115,12 @@ private fun FxTabControls(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Shadow Tint", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    CustomColorPickerSwatchButton(
+                        currentColorArgb = fx.shadowColorArgb,
+                        onClick = onOpenShadowColorPicker,
+                        testTag = "fx_shadow_color_picker_btn",
+                        contentDescription = "Pick custom shadow color",
+                    )
                     QUICK_SHADOW_COLORS.forEach { argb ->
                         val sel = fx.shadowColorArgb == argb
                         Box(

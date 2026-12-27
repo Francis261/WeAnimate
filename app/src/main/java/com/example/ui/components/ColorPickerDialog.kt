@@ -47,10 +47,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.local.EditorUiPrefs
 import com.example.ui.theme.BrandPink
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.StudioOutline
@@ -69,6 +72,9 @@ fun ColorPickerDialog(
     onSaveToPalette: (Long) -> Unit,
     onRemoveFromPalette: (Long) -> Unit,
 ) {
+    val context = LocalContext.current
+    val prefs = remember(context) { EditorUiPrefs(context) }
+    val recentColors = remember { prefs.loadRecentColors() }
     val initHsv = remember(initialColorArgb) {
         FloatArray(3).also { AndroidColor.colorToHSV(initialColorArgb.toInt(), it) }
     }
@@ -176,6 +182,35 @@ fun ColorPickerDialog(
                     drawCircle(Color.White, radius = size.height * 0.44f, center = Offset(hx, size.height / 2f), style = Stroke(3.dp.toPx()))
                 }
 
+                if (recentColors.isNotEmpty()) {
+                    Text("Recent Custom", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("color_picker_recent_row"),
+                    ) {
+                        recentColors.forEach { hex ->
+                            val isCur = hex == selectedArgb
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .border(if (isCur) 2.5.dp else 1.dp, if (isCur) BrandPink else StudioOutline, CircleShape)
+                                    .padding(if (isCur) 2.dp else 0.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(hex))
+                                    .clickable {
+                                        val hsv = FloatArray(3)
+                                        AndroidColor.colorToHSV(hex.toInt(), hsv)
+                                        hue = hsv[0]
+                                        sat = hsv[1]
+                                        value = hsv[2]
+                                    },
+                            )
+                        }
+                    }
+                }
+
                 // Saved Palette Section
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -227,6 +262,7 @@ fun ColorPickerDialog(
 
                 Button(
                     onClick = {
+                        prefs.recordRecentColor(selectedArgb)
                         onColorSelected(selectedArgb)
                         onDismiss()
                     },

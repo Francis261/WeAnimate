@@ -96,6 +96,9 @@ fun ParticleFxDialog(
         primaryColorArgb: Long,
         secondaryColorArgb: Long,
     ) -> Unit,
+    savedPalette: List<Long> = emptyList(),
+    onSaveToPalette: (Long) -> Unit = {},
+    onRemoveFromPalette: (Long) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val maxIdx = (frameCount - 1).coerceAtLeast(1)
@@ -106,6 +109,7 @@ fun ParticleFxDialog(
     var startFrame by remember { mutableIntStateOf(0) }
     var endFrame by remember { mutableIntStateOf(maxIdx) }
     var primaryColor by remember { mutableLongStateOf(preset.defaultColorArgb) }
+    var showColorPicker by remember { mutableStateOf(false) }
     var previewIdx by remember { mutableIntStateOf(0) }
 
     val previewFrames = remember(preset, density, wind, speed, primaryColor) {
@@ -227,6 +231,12 @@ fun ParticleFxDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Tint", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    CustomColorPickerSwatchButton(
+                        currentColorArgb = primaryColor,
+                        onClick = { showColorPicker = true },
+                        testTag = "particle_custom_color_picker_btn",
+                        contentDescription = "Pick custom particle tint color",
+                    )
                     FxColorOptions.forEach { argb ->
                         val selected = primaryColor == argb
                         Box(
@@ -324,5 +334,15 @@ fun ParticleFxDialog(
                 }
             }
         }
+    }
+    if (showColorPicker) {
+        ColorPickerDialog(
+            initialColorArgb = primaryColor,
+            savedPalette = savedPalette,
+            onDismiss = { showColorPicker = false },
+            onColorSelected = { primaryColor = it },
+            onSaveToPalette = onSaveToPalette,
+            onRemoveFromPalette = onRemoveFromPalette,
+        )
     }
 }

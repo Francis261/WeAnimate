@@ -4,6 +4,7 @@ import android.view.PointerIcon as PlatformPointerIcon
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -17,16 +18,19 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -60,6 +64,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AudioTrackData
+import com.example.data.model.BrushTrackerTag
 import com.example.data.model.ProjectData
 import com.example.data.model.SfxClip
 import com.example.ui.theme.BrandPink
@@ -1066,6 +1071,9 @@ fun SfxClipTimelineLane(
     onDragDelta: (SfxClip, Float) -> Unit,
     onDragEnd: (SfxClip) -> Unit,
     modifier: Modifier = Modifier,
+    trackerTags: List<BrushTrackerTag> = emptyList(),
+    highlightedTagId: String? = null,
+    onTagSfxClip: ((SfxClip) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val stripWidthDp = with(density) { (totalStripWidthPx + with(density) { (TIMELINE_TRIM_SIDE_PAD_DP * 2f).dp.toPx() }).toDp() }
@@ -1103,14 +1111,23 @@ fun SfxClipTimelineLane(
             val isDragging = activeDragClipId == clip.id
             val displayX = if (isDragging) liveDragXPx else baseX
             val safeX = displayX.coerceIn(0f, (totalStripWidthPx - 24f).coerceAtLeast(0f))
+            val assignedTag = clip.trackerTagId?.let { tid -> trackerTags.firstOrNull { it.id == tid } }
+            val tagColor = assignedTag?.let { Color(it.badgeColorArgb) }
+            val dimmed = highlightedTagId != null && clip.trackerTagId != highlightedTagId
             val pillColor = when {
                 clip.isMuted -> StudioSurfaceHigh
                 isDragging -> SfxLaneAccent
-                else -> SfxLaneAccent.copy(alpha = 0.24f)
+                tagColor != null && !dimmed -> tagColor.copy(alpha = 0.28f)
+                else -> SfxLaneAccent.copy(alpha = if (dimmed) 0.08f else 0.24f)
             }
-            val borderColor = if (clip.isMuted) TextTertiary else SfxLaneAccent
-            val textColor = when {
+            val borderColor = when {
                 clip.isMuted -> TextTertiary
+                highlightedTagId != null && clip.trackerTagId == highlightedTagId -> tagColor ?: SfxLaneAccent
+                dimmed -> TextTertiary.copy(alpha = 0.35f)
+                else -> tagColor ?: SfxLaneAccent
+            }
+            val textColor = when {
+                clip.isMuted || dimmed -> TextTertiary
                 isDragging -> Color(0xFF061B15)
                 else -> Color.White
             }
@@ -1118,11 +1135,11 @@ fun SfxClipTimelineLane(
             Surface(
                 shape = RoundedCornerShape(6.dp),
                 color = pillColor,
-                border = BorderStroke(if (isDragging) 1.5.dp else 1.dp, borderColor),
+                border = BorderStroke(if (isDragging || (highlightedTagId != null && clip.trackerTagId == highlightedTagId)) 1.5.dp else 1.dp, borderColor),
                 modifier = Modifier
                     .offset { IntOffset(x = safeX.roundToInt(), y = 0) }
                     .fillMaxHeight()
-                    .width(72.dp)
+                    .width(if (onTagSfxClip != null) 88.dp else 72.dp)
                     .pointerHoverIcon(dragIcon)
                     .semantics { contentDescription = "Move SFX ${clip.displayName}" }
                     .pointerInput(clip.id, totalStripWidthPx, spansPx) {
@@ -1156,23 +1173,41 @@ fun SfxClipTimelineLane(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    modifier = Modifier.padding(horizontal = 5.dp),
+                    modifier = Modifier.padding(horizontal = 4.dp),
                 ) {
                     Icon(
                         Icons.Rounded.GraphicEq,
                         contentDescription = null,
-                        tint = if (clip.isMuted) TextTertiary else if (isDragging) Color(0xFF061B15) else SfxLaneAccent,
+                        tint = if (clip.isMuted || dimmed) TextTertiary else if (isDragging) Color(0xFF061B15) else (tagColor ?: SfxLaneAccent),
                         modifier = Modifier.size(11.dp),
                     )
                     Text(
                         text = clip.displayName.substringBeforeLast('.').take(7),
                         color = textColor,
                         fontSize = 8.5.sp,
-                        fontFamily = MonoFontFamily,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    if (onTagSfxClip != null) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .clickable { onTagSfxClip(clip) }
+                                .testTag("sfx_lane_tag_btn_${clip.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Label,
+                                contentDescription = if (assignedTag != null) "Tag ${assignedTag.name}" else "Tag SFX ${clip.displayName}",
+                                tint = tagColor ?: TextTertiary,
+                                modifier = Modifier.size(11.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

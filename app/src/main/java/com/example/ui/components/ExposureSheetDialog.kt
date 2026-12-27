@@ -306,6 +306,7 @@ fun SceneMarkerDialog(
 ) {
     var name by remember(frameIndex, initialName) { mutableStateOf(initialName) }
     var colorArgb by remember(frameIndex, initialColorArgb) { mutableLongStateOf(initialColorArgb) }
+    var showColorPicker by remember { mutableStateOf(false) }
     val presetColors = listOf(0xFFFFD166L, 0xFFFF1F71L, 0xFF00A6FFL, 0xFF06D6A0L, 0xFFFF8C42L, 0xFFB07CFFL)
 
     Dialog(onDismissRequest = onDismiss) {
@@ -337,7 +338,13 @@ fun SceneMarkerDialog(
                     modifier = Modifier.fillMaxWidth().testTag("marker_name_input"),
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CustomColorPickerSwatchButton(
+                        currentColorArgb = colorArgb,
+                        onClick = { showColorPicker = true },
+                        testTag = "marker_custom_color_picker_btn",
+                        contentDescription = "Pick custom marker color",
+                    )
                     presetColors.forEach { col ->
                         val active = col == colorArgb
                         Box(
@@ -374,5 +381,15 @@ fun SceneMarkerDialog(
                 }
             }
         }
+    }
+    if (showColorPicker) {
+        ColorPickerDialog(
+            initialColorArgb = colorArgb,
+            savedPalette = presetColors,
+            onDismiss = { showColorPicker = false },
+            onColorSelected = { colorArgb = it },
+            onSaveToPalette = {},
+            onRemoveFromPalette = {},
+        )
     }
 }

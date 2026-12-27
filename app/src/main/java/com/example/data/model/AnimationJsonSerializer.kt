@@ -41,6 +41,7 @@ object AnimationJsonSerializer {
             if (audio.trimStartMs > 0L) aObj.put("trimStartMs", audio.trimStartMs)
             if (audio.trimEndMs != null) aObj.put("trimEndMs", audio.trimEndMs)
             if (audio.startFrameOffset > 0) aObj.put("startFrameOffset", audio.startFrameOffset)
+            if (!audio.trackerTagId.isNullOrBlank()) aObj.put("tid", audio.trackerTagId)
             val peaksArr = JSONArray()
             for (pk in audio.waveformPeaks) peaksArr.put(round4(pk))
             aObj.put("peaks", peaksArr)
@@ -57,6 +58,7 @@ object AnimationJsonSerializer {
             if (vo.trimStartMs > 0L) vObj.put("trimStartMs", vo.trimStartMs)
             if (vo.trimEndMs != null) vObj.put("trimEndMs", vo.trimEndMs)
             if (vo.startFrameOffset > 0) vObj.put("startFrameOffset", vo.startFrameOffset)
+            if (!vo.trackerTagId.isNullOrBlank()) vObj.put("tid", vo.trackerTagId)
             val peaksArr = JSONArray()
             for (pk in vo.waveformPeaks) peaksArr.put(round4(pk))
             vObj.put("peaks", peaksArr)
@@ -72,6 +74,7 @@ object AnimationJsonSerializer {
                 put("f", sfx.frameIndex)
                 put("v", sfx.volume.toDouble())
                 put("m", sfx.isMuted)
+                if (!sfx.trackerTagId.isNullOrBlank()) put("tid", sfx.trackerTagId)
             })
         }
         root.put("sfxClips", sfxArr)
@@ -90,6 +93,7 @@ object AnimationJsonSerializer {
         if (project.loopInFrame != null) root.put("loopInFrame", project.loopInFrame)
         if (project.loopOutFrame != null) root.put("loopOutFrame", project.loopOutFrame)
         if (project.referenceImagePath != null) root.put("referenceImagePath", project.referenceImagePath)
+        if (!project.referenceImageTagId.isNullOrBlank()) root.put("referenceImageTagId", project.referenceImageTagId)
 
         val markersArr = JSONArray()
         for (m in project.sceneMarkers) {
@@ -141,6 +145,7 @@ object AnimationJsonSerializer {
                     put("id", tag.id)
                     put("n", tag.name)
                     put("c", tag.badgeColorArgb)
+                    if (tag.skipOnExport) put("skipExp", true)
                 })
             }
             root.put("trackerTags", tagsArr)
@@ -210,6 +215,7 @@ object AnimationJsonSerializer {
                     if (audio.trimStartMs > 0L) put("trimStartMs", audio.trimStartMs)
                     if (audio.trimEndMs != null) put("trimEndMs", audio.trimEndMs)
                     if (audio.startFrameOffset > 0) put("startFrameOffset", audio.startFrameOffset)
+                    if (!audio.trackerTagId.isNullOrBlank()) put("tid", audio.trackerTagId)
                     put("peaks", peaksArr)
                 })
             }
@@ -225,6 +231,7 @@ object AnimationJsonSerializer {
                     if (vo.trimStartMs > 0L) put("trimStartMs", vo.trimStartMs)
                     if (vo.trimEndMs != null) put("trimEndMs", vo.trimEndMs)
                     if (vo.startFrameOffset > 0) put("startFrameOffset", vo.startFrameOffset)
+                    if (!vo.trackerTagId.isNullOrBlank()) put("tid", vo.trackerTagId)
                     put("peaks", peaksArr)
                 })
             }
@@ -237,6 +244,7 @@ object AnimationJsonSerializer {
                     put("f", sfx.frameIndex)
                     put("v", sfx.volume.toDouble())
                     put("m", sfx.isMuted)
+                    if (!sfx.trackerTagId.isNullOrBlank()) put("tid", sfx.trackerTagId)
                 })
             }
             put("sfx", sfxArr)
@@ -258,6 +266,7 @@ object AnimationJsonSerializer {
             if (layer.clipToLayerBelow) lObj.put("clipBelow", true)
             lObj.put("isBackgroundFill", layer.isBackgroundFill)
             if (layer.staticImagePath != null) lObj.put("staticImagePath", layer.staticImagePath)
+            if (!layer.trackerTagId.isNullOrBlank()) lObj.put("tid", layer.trackerTagId)
             if (layer.backgroundGradientTopArgb != null) lObj.put("bgGradTop", layer.backgroundGradientTopArgb)
             if (layer.backgroundGradientBottomArgb != null) lObj.put("bgGradBottom", layer.backgroundGradientBottomArgb)
             if (!layer.effects.isDefault) {
@@ -415,6 +424,7 @@ object AnimationJsonSerializer {
                 trimStartMs = aObj.optLong("trimStartMs", 0L).coerceAtLeast(0L),
                 trimEndMs = if (aObj.has("trimEndMs")) aObj.optLong("trimEndMs") else null,
                 startFrameOffset = aObj.optInt("startFrameOffset", 0).coerceAtLeast(0),
+                trackerTagId = if (aObj.has("tid")) aObj.optString("tid").takeIf { it.isNotBlank() } else null,
             )
         }
 
@@ -431,6 +441,7 @@ object AnimationJsonSerializer {
                 trimStartMs = vObj.optLong("trimStartMs", 0L).coerceAtLeast(0L),
                 trimEndMs = if (vObj.has("trimEndMs")) vObj.optLong("trimEndMs") else null,
                 startFrameOffset = vObj.optInt("startFrameOffset", 0).coerceAtLeast(0),
+                trackerTagId = if (vObj.has("tid")) vObj.optString("tid").takeIf { it.isNotBlank() } else null,
             )
         }
 
@@ -444,6 +455,7 @@ object AnimationJsonSerializer {
                 frameIndex = sObj.optInt("f", 0),
                 volume = sObj.optDouble("v", 1.0).toFloat(),
                 isMuted = sObj.optBoolean("m", false),
+                trackerTagId = if (sObj.has("tid")) sObj.optString("tid").takeIf { it.isNotBlank() } else null,
             )
         }
 
@@ -480,6 +492,7 @@ object AnimationJsonSerializer {
             loopOutFrame = if (root.has("loopOutFrame")) root.optInt("loopOutFrame") else null,
             sceneMarkers = sceneMarkers,
             referenceImagePath = if (root.has("referenceImagePath")) root.optString("referenceImagePath") else null,
+            referenceImageTagId = if (root.has("referenceImageTagId")) root.optString("referenceImageTagId").takeIf { it.isNotBlank() } else null,
             guideConfig = guideConfig,
             screenOverlay = root.optJSONObject("screenOverlay")?.let { sObj ->
                 ScreenOverlayConfig(
@@ -510,7 +523,14 @@ object AnimationJsonSerializer {
                         val id = tObj.optString("id").trim()
                         val name = tObj.optString("n").trim()
                         if (id.isNotEmpty() && name.isNotEmpty()) {
-                            add(BrushTrackerTag(id = id, name = name, badgeColorArgb = tObj.optLong("c", 0xFF00E5A3L)))
+                            add(
+                                BrushTrackerTag(
+                                    id = id,
+                                    name = name,
+                                    badgeColorArgb = tObj.optLong("c", 0xFF00E5A3L),
+                                    skipOnExport = tObj.optBoolean("skipExp", false),
+                                )
+                            )
                         }
                     }
                 }
@@ -553,6 +573,7 @@ object AnimationJsonSerializer {
                 trimStartMs = a.optLong("trimStartMs", 0L).coerceAtLeast(0L),
                 trimEndMs = if (a.has("trimEndMs")) a.optLong("trimEndMs") else null,
                 startFrameOffset = a.optInt("startFrameOffset", 0).coerceAtLeast(0),
+                trackerTagId = if (a.has("tid")) a.optString("tid").takeIf { it.isNotBlank() } else null,
             )
         }
         val voTrack = sObj.optJSONObject("vo")?.let { v ->
@@ -567,6 +588,7 @@ object AnimationJsonSerializer {
                 trimStartMs = v.optLong("trimStartMs", 0L).coerceAtLeast(0L),
                 trimEndMs = if (v.has("trimEndMs")) v.optLong("trimEndMs") else null,
                 startFrameOffset = v.optInt("startFrameOffset", 0).coerceAtLeast(0),
+                trackerTagId = if (v.has("tid")) v.optString("tid").takeIf { it.isNotBlank() } else null,
             )
         }
         val sfxArr = sObj.optJSONArray("sfx") ?: JSONArray()
@@ -579,6 +601,7 @@ object AnimationJsonSerializer {
                 frameIndex = s.optInt("f", 0),
                 volume = s.optDouble("v", 1.0).toFloat(),
                 isMuted = s.optBoolean("m", false),
+                trackerTagId = if (s.has("tid")) s.optString("tid").takeIf { it.isNotBlank() } else null,
             )
         }
         return SceneData(
@@ -727,6 +750,7 @@ object AnimationJsonSerializer {
                     parentLayerId = if (lObj.has("parentId")) lObj.optString("parentId").ifBlank { null } else null,
                     trimStartFrame = if (lObj.has("trimStart")) lObj.optInt("trimStart") else null,
                     trimEndFrame = if (lObj.has("trimEnd")) lObj.optInt("trimEnd") else null,
+                    trackerTagId = if (lObj.has("tid")) lObj.optString("tid").takeIf { it.isNotBlank() } else null,
                 )
             )
         }
@@ -853,6 +877,7 @@ object AnimationJsonSerializer {
                 }
                 put("transparentBg", sym.isTransparentBg)
                 sym.backgroundColorArgb?.let { put("bgArgb", it) }
+                sym.defaultTrackerTagId?.takeIf { it.isNotBlank() }?.let { put("tid", it) }
             })
         }
         return arr.toString()
@@ -898,6 +923,7 @@ object AnimationJsonSerializer {
                         fps = obj.optInt("fps", 12).coerceIn(1, 60),
                         isTransparentBg = obj.optBoolean("transparentBg", true),
                         backgroundColorArgb = if (obj.has("bgArgb")) obj.optLong("bgArgb") else null,
+                        defaultTrackerTagId = obj.optString("tid", "").takeIf { it.isNotBlank() },
                     )
                 )
             }

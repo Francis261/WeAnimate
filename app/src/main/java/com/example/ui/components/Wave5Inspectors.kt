@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Diamond
+import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.BrushTrackerTag
 import com.example.data.model.LayerEffectConfig
 import com.example.data.model.SfxClip
 import com.example.ui.theme.BrandPink
@@ -414,6 +416,8 @@ fun SfxInspectorContent(
     onToggleMute: (String) -> Unit,
     onJumpToFrame: (Int) -> Unit,
     onRemoveSfx: (String) -> Unit,
+    trackerTags: List<BrushTrackerTag> = emptyList(),
+    onTagSfx: ((String) -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -493,6 +497,7 @@ fun SfxInspectorContent(
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                                 )
                             }
+                            val clipTag = clip.trackerTagId?.let { tid -> trackerTags.firstOrNull { it.id == tid } }
                             Text(
                                 text = clip.displayName.take(12),
                                 style = MaterialTheme.typography.labelSmall,
@@ -500,6 +505,34 @@ fun SfxInspectorContent(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (clipTag != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color(clipTag.badgeColorArgb).copy(alpha = 0.22f),
+                                ) {
+                                    Text(
+                                        text = clipTag.name.take(8),
+                                        fontSize = 9.sp,
+                                        color = Color(clipTag.badgeColorArgb),
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                            if (onTagSfx != null) {
+                                IconButton(
+                                    onClick = { onTagSfx(clip.id) },
+                                    modifier = Modifier.testTag("sfx_tag_btn_${clip.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Label,
+                                        contentDescription = if (clipTag != null) "Change tag ${clipTag.name}" else "Tag SFX",
+                                        tint = clipTag?.let { Color(it.badgeColorArgb) } ?: TextSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
                             IconButton(onClick = { onToggleMute(clip.id) }) {
                                 Icon(
                                     imageVector = if (clip.isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,

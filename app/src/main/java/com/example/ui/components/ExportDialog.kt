@@ -263,6 +263,46 @@ fun ExportAnimationDialog(
                                 color = TextSecondary,
                             )
                         }
+                        val skipSummary = remember(project) {
+                            com.example.engine.TagTrackerEngine.countSkippedForExport(project)
+                        }
+                        if (skipSummary.hasSkippedItems) {
+                            val parts = buildList {
+                                if (skipSummary.layerCount > 0) add("${skipSummary.layerCount} layer${if (skipSummary.layerCount == 1) "" else "s"}")
+                                if (skipSummary.elementCount > 0) add("${skipSummary.elementCount} item${if (skipSummary.elementCount == 1) "" else "s"}")
+                                if (skipSummary.audioMutedCount > 0) add("${skipSummary.audioMutedCount} audio")
+                                if (skipSummary.referenceSkipped) add("reference")
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = TrimAccentAmber.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, TrimAccentAmber.copy(alpha = 0.5f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("export_skip_warning_card"),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "Skipped tags on export: ${skipSummary.skippedTagNames.joinToString(", ")}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TrimAccentAmber,
+                                    )
+                                    Text(
+                                        text = if (parts.isNotEmpty()) {
+                                            "Excluded/muted: ${parts.joinToString(" · ")}. Change in Tag Tracker to include."
+                                        } else {
+                                            "Marked to skip on export (currently 0 items matched)."
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary,
+                                    )
+                                }
+                            }
+                        }
                         // One-tap Social Presets
                         Row(
                             modifier = Modifier

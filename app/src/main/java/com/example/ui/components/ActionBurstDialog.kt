@@ -74,12 +74,16 @@ private val BurstColors = listOf(0xFF16161DL, 0xFFFF1F71L, 0xFF00D4FFL, 0xFFFFD1
 fun ActionBurstDialog(
     currentFrameIndex: Int,
     onBakeBurst: (preset: ActionBurstPreset, frames: Int, intensity: Float, colorArgb: Long, accentArgb: Long) -> Unit,
+    savedPalette: List<Long> = emptyList(),
+    onSaveToPalette: (Long) -> Unit = {},
+    onRemoveFromPalette: (Long) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var preset by remember { mutableStateOf(ActionBurstPreset.RADIAL_SPEED) }
     var burstFrames by remember { mutableIntStateOf(3) }
     var intensity by remember { mutableFloatStateOf(0.75f) }
     var mainColor by remember { mutableLongStateOf(0xFF16161DL) }
+    var showColorPicker by remember { mutableStateOf(false) }
     val accentColor = if (mainColor == 0xFFFFFFFFL) 0xFFFF1F71L else 0xFFFFFFFFL
 
     val previewFrame = remember(preset, intensity, mainColor) {
@@ -170,8 +174,18 @@ fun ActionBurstDialog(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text("Ink", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    CustomColorPickerSwatchButton(
+                        currentColorArgb = mainColor,
+                        onClick = { showColorPicker = true },
+                        testTag = "burst_custom_color_picker_btn",
+                        contentDescription = "Pick custom action burst color",
+                    )
                     BurstColors.forEach { argb ->
                         val selected = mainColor == argb
                         Box(
@@ -213,5 +227,15 @@ fun ActionBurstDialog(
                 }
             }
         }
+    }
+    if (showColorPicker) {
+        ColorPickerDialog(
+            initialColorArgb = mainColor,
+            savedPalette = savedPalette,
+            onDismiss = { showColorPicker = false },
+            onColorSelected = { mainColor = it },
+            onSaveToPalette = onSaveToPalette,
+            onRemoveFromPalette = onRemoveFromPalette,
+        )
     }
 }

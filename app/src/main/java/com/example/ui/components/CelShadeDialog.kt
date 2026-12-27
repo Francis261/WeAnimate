@@ -64,6 +64,9 @@ fun CelShadeDialog(
         rimColorArgb: Long,
         opacity: Float,
     ) -> Unit,
+    savedPalette: List<Long> = emptyList(),
+    onSaveToPalette: (Long) -> Unit = {},
+    onRemoveFromPalette: (Long) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var mode by remember { mutableStateOf(CelShadeMode.DUAL_TONE) }
@@ -72,6 +75,7 @@ fun CelShadeDialog(
     var opacity by remember { mutableFloatStateOf(0.45f) }
     var shadowColor by remember { mutableLongStateOf(0xFF282048L) }
     var rimColor by remember { mutableLongStateOf(0xFFFFF5B8L) }
+    var pickingShadow by remember { mutableStateOf<Boolean?>(null) }
 
     val shadowSwatches = listOf(0xFF282048L, 0xFF1F2A44L, 0xFF4A1D2EL, 0xFF1B1B22L)
     val rimSwatches = listOf(0xFFFFF5B8L, 0xFF9EEFFF, 0xFFFF9EC8L, 0xFFFFFFFFL)
@@ -180,6 +184,12 @@ fun CelShadeDialog(
                 if (mode != CelShadeMode.RIM_LIGHT) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Shadow", color = TextSecondary, fontSize = 12.sp, modifier = Modifier.width(56.dp))
+                        CustomColorPickerSwatchButton(
+                            currentColorArgb = shadowColor,
+                            onClick = { pickingShadow = true },
+                            testTag = "cel_shadow_custom_picker_btn",
+                            contentDescription = "Pick custom shadow color",
+                        )
                         shadowSwatches.forEach { argb ->
                             Box(
                                 modifier = Modifier
@@ -201,6 +211,12 @@ fun CelShadeDialog(
                 if (mode != CelShadeMode.SHADOW) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Rim", color = TextSecondary, fontSize = 12.sp, modifier = Modifier.width(56.dp))
+                        CustomColorPickerSwatchButton(
+                            currentColorArgb = rimColor,
+                            onClick = { pickingShadow = false },
+                            testTag = "cel_rim_custom_picker_btn",
+                            contentDescription = "Pick custom rim light color",
+                        )
                         rimSwatches.forEach { argb ->
                             Box(
                                 modifier = Modifier
@@ -232,5 +248,17 @@ fun CelShadeDialog(
                 }
             }
         }
+    }
+    pickingShadow?.let { isShadow ->
+        ColorPickerDialog(
+            initialColorArgb = if (isShadow) shadowColor else rimColor,
+            savedPalette = savedPalette,
+            onDismiss = { pickingShadow = null },
+            onColorSelected = { argb ->
+                if (isShadow) shadowColor = argb else rimColor = argb
+            },
+            onSaveToPalette = onSaveToPalette,
+            onRemoveFromPalette = onRemoveFromPalette,
+        )
     }
 }

@@ -96,10 +96,15 @@ import com.example.data.model.LayerEffectConfig
 import com.example.data.model.NormalizedPoint
 import com.example.engine.BgRemovalMode
 import com.example.engine.CreativeEffectsEngine
+import com.example.engine.DetectedSubject
 import com.example.engine.MediaCropAspect
 import com.example.engine.MediaEditEngine
 import com.example.engine.MediaImportDestination
 import com.example.engine.NormRect
+import com.example.engine.RefineStroke
+import com.example.engine.SmartBgMode
+import com.example.engine.SmartBgPreviewBackdrop
+import com.example.engine.SmartBgRemovalEngine
 import com.example.ui.theme.BrandPink
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.OnionPrevBlue
@@ -192,12 +197,25 @@ fun MediaEditorDialog(
     var lassoKeepInside by remember { mutableStateOf(true) }
     var lassoFeatherPx by remember { mutableFloatStateOf(2f) }
 
-    // Remove BG state
-    var bgMode by remember { mutableStateOf(BgRemovalMode.AUTO_CORNERS) }
-    var bgTolerance by remember { mutableFloatStateOf(0.24f) }
-    var bgFeather by remember { mutableFloatStateOf(0.25f) }
+    // Remove BG state (Smart Multi-Object + Keep/Cut Brush + Edge-Aware Tap + Color Key)
+    var smartBgMode by remember { mutableStateOf(SmartBgMode.SMART_AI) }
+    var bgTolerance by remember { mutableFloatStateOf(0.36f) }
+    var bgEdgeSmooth by remember { mutableFloatStateOf(0.35f) }
+    var bgFeather by remember { mutableFloatStateOf(0.24f) }
+    var bgFillHoles by remember { mutableStateOf(true) }
+    var bgDecontaminate by remember { mutableStateOf(true) }
+    var bgBackdrop by remember { mutableStateOf(SmartBgPreviewBackdrop.CHECKER) }
+    var bgCompareOriginal by remember { mutableStateOf(false) }
     var bgSampleColor by remember { mutableStateOf<Int?>(null) }
     var bgSamplePoint by remember { mutableStateOf<NormalizedPoint?>(null) }
+    var showBgColorKeyPicker by remember { mutableStateOf(false) }
+    var detectedSubjects by remember { mutableStateOf<List<DetectedSubject>>(emptyList()) }
+    val refineStrokes = remember { mutableStateListOf<RefineStroke>() }
+    var activeRefinePts by remember { mutableStateOf<List<NormalizedPoint>>(emptyList()) }
+    var refineIsKeep by remember { mutableStateOf(true) }
+    var refineBrushRadius by remember { mutableFloatStateOf(0.035f) }
+    var bgSourceSnapshot by remember { mutableStateOf<Bitmap?>(null) }
+    var bgModeBadge by remember { mutableStateOf<String?>(null) }
 
     // Adjust / Enhance / Optics state (non-destructive until Apply or Confirm)
     var adjustFx by remember { mutableStateOf(LayerEffectConfig()) }
@@ -535,33 +553,139 @@ fun MediaEditorDialog(
                                         },
                                     )
                                 }
-                                MediaEditTab.REMOVE_BG -> Modifier.pointerInput(bmp, stageW, stageH, bgMode, bgTolerance, bgFeather) {
-                                    detectTapGestures { pos ->
-                                        if (busy) return@detectTapGestures
-                                        val fit = computeFitRect(stageW, stageH, bmp.width, bmp.height, padPx)
-                                        if (pos.x in fit.left..fit.right && pos.y in fit.top..fit.bottom) {
-                                            val np = fit.toNorm(pos)
-                                            val sampled = MediaEditEngine.sampleColorAtNormalized(bmp, np.x, np.y)
-                                            bgSampleColor = sampled
-                                            bgSamplePoint = np
-                                            if (bgMode == BgRemovalMode.AUTO_CORNERS) {
-                                                bgMode = BgRemovalMode.FLOOD_FROM_TAP
-                                            }
-                                            scope.launch {
-                                                busy = true
-                                                val next = withContext(Dispatchers.Default) {
-                                                    MediaEditEngine.removeBackground(
-                                                        src = bmp,
-                                                        mode = bgMode,
-                                                        toleranceFraction = bgTolerance,
-                                                        featherFraction = bgFeather,
-                                                        seedColorArgb = sampled,
-                                                        seedXNorm = np.x,
-                                                        seedYNorm = np.y,
-                                                    )
+                                MediaEditTab.REMOVE_BG -> when (smartBgMode) {
+                                    SmartBgMode.KEEP_CUT_BRUSH -> Modifier.pointerInput(bmp, stageW, stageH, refineIsKeep, refineBrushRadius) {
+                                        detectDragGestures(
+                                            onDragStart = { pos ->
+                                                val fit = computeFitRect(stageW, stageH, bmp.width, bmp.height, padPx)
+                                                val np = fit.toNorm(pos)
+                                                activeRefinePts = listOf(np)
+                                            },
+                                            onDrag = { change, _ ->
+                                                change.consume()
+                                                val fit = computeFitRect(stageW, stageH, bmp.width, bmp.height, padPx)
+                                                val np = fit.toNorm(change.position)
+                                                val last = activeRefinePts.lastOrNull()
+                                                if (last == null || hypot(np.x - last.x, np.y - last.y) >= 0.008f) {
+                                                    activeRefinePts = activeRefinePts + np
                                                 }
-                                                pushBitmap(next, "Background removed")
-                                                busy = false
+                                            },
+                                            onDragEnd = {
+                                                if (activeRefinePts.isNotEmpty()) {
+                                                    refineStrokes.add(RefineStroke(activeRefinePts, refineBrushRadius, refineIsKeep))
+                                                    activeRefinePts = emptyList()
+                                                }
+                                            },
+                                            onDragCancel = { activeRefinePts = emptyList() },
+                                        )
+                                    }
+                                    SmartBgMode.MULTI_SUBJECT -> Modifier.pointerInput(bmp, stageW, stageH, detectedSubjects) {
+                                        detectTapGestures { pos ->
+                                            if (busy || detectedSubjects.isEmpty()) return@detectTapGestures
+                                            val fit = computeFitRect(stageW, stageH, bmp.width, bmp.height, padPx)
+                                            if (pos.x in fit.left..fit.right && pos.y in fit.top..fit.bottom) {
+                                                val np = fit.toNorm(pos)
+                                                // Pick smallest matching subject box under tap so foreground overlapping objects win
+                                                val hit = detectedSubjects
+                                                    .filter { s ->
+                                                        np.x in s.boundsNorm.left..s.boundsNorm.right &&
+                                                            np.y in s.boundsNorm.top..s.boundsNorm.bottom
+                                                    }
+                                                    .minByOrNull { it.areaFraction }
+                                                if (hit != null) {
+                                                    val updated = detectedSubjects.map { s ->
+                                                        if (s.id == hit.id) s.copy(selected = !s.selected) else s
+                                                    }
+                                                    detectedSubjects = updated
+                                                    val base = bgSourceSnapshot ?: bmp
+                                                    scope.launch {
+                                                        busy = true
+                                                        val out = withContext(Dispatchers.Default) {
+                                                            SmartBgRemovalEngine.applySelectedSubjects(
+                                                                src = base,
+                                                                subjects = updated,
+                                                                edgeSmooth = bgEdgeSmooth,
+                                                                feather = bgFeather,
+                                                                fillHoles = bgFillHoles,
+                                                                decontaminate = bgDecontaminate,
+                                                            )
+                                                        }
+                                                        pushBitmap(out, "${updated.count { it.selected }}/${updated.size} objects kept")
+                                                        busy = false
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SmartBgMode.EDGE_TAP, SmartBgMode.COLOR_KEY -> Modifier.pointerInput(bmp, stageW, stageH, smartBgMode, bgTolerance, bgEdgeSmooth, bgFeather, bgDecontaminate) {
+                                        detectTapGestures { pos ->
+                                            if (busy) return@detectTapGestures
+                                            val fit = computeFitRect(stageW, stageH, bmp.width, bmp.height, padPx)
+                                            if (pos.x in fit.left..fit.right && pos.y in fit.top..fit.bottom) {
+                                                val np = fit.toNorm(pos)
+                                                val sampled = MediaEditEngine.sampleColorAtNormalized(bmp, np.x, np.y)
+                                                bgSampleColor = sampled
+                                                bgSamplePoint = np
+                                                if (bgSourceSnapshot == null) bgSourceSnapshot = bmp
+                                                scope.launch {
+                                                    busy = true
+                                                    val next = withContext(Dispatchers.Default) {
+                                                        if (smartBgMode == SmartBgMode.EDGE_TAP) {
+                                                            SmartBgRemovalEngine.edgeAwareTapRemove(
+                                                                src = bmp,
+                                                                seedXNorm = np.x,
+                                                                seedYNorm = np.y,
+                                                                toleranceFraction = bgTolerance,
+                                                                edgeSmooth = bgEdgeSmooth,
+                                                                feather = bgFeather,
+                                                                decontaminate = bgDecontaminate,
+                                                            )
+                                                        } else {
+                                                            MediaEditEngine.removeBackground(
+                                                                src = bmp,
+                                                                mode = BgRemovalMode.COLOR_KEY,
+                                                                toleranceFraction = bgTolerance,
+                                                                featherFraction = bgFeather,
+                                                                seedColorArgb = sampled,
+                                                                seedXNorm = np.x,
+                                                                seedYNorm = np.y,
+                                                            )
+                                                        }
+                                                    }
+                                                    bgModeBadge = if (smartBgMode == SmartBgMode.EDGE_TAP) "Edge-Aware Tap" else "Color Key"
+                                                    pushBitmap(next, "Background refined")
+                                                    busy = false
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SmartBgMode.SMART_AI -> Modifier.pointerInput(bmp, stageW, stageH, bgTolerance, bgEdgeSmooth, bgFeather, bgFillHoles, bgDecontaminate) {
+                                        detectTapGestures { pos ->
+                                            if (busy) return@detectTapGestures
+                                            val fit = computeFitRect(stageW, stageH, bmp.width, bmp.height, padPx)
+                                            if (pos.x in fit.left..fit.right && pos.y in fit.top..fit.bottom) {
+                                                val np = fit.toNorm(pos)
+                                                bgSampleColor = MediaEditEngine.sampleColorAtNormalized(bmp, np.x, np.y)
+                                                bgSamplePoint = np
+                                                smartBgMode = SmartBgMode.EDGE_TAP
+                                                if (bgSourceSnapshot == null) bgSourceSnapshot = bmp
+                                                scope.launch {
+                                                    busy = true
+                                                    val next = withContext(Dispatchers.Default) {
+                                                        SmartBgRemovalEngine.edgeAwareTapRemove(
+                                                            src = bmp,
+                                                            seedXNorm = np.x,
+                                                            seedYNorm = np.y,
+                                                            toleranceFraction = bgTolerance,
+                                                            edgeSmooth = bgEdgeSmooth,
+                                                            feather = bgFeather,
+                                                            decontaminate = bgDecontaminate,
+                                                        )
+                                                    }
+                                                    bgModeBadge = "Edge-Aware Tap"
+                                                    pushBitmap(next, "Region removed cleanly")
+                                                    busy = false
+                                                }
                                             }
                                         }
                                     }
@@ -578,7 +702,14 @@ fun MediaEditorDialog(
                                     .then(gestureModifier)
                                     .testTag("media_edit_canvas"),
                             ) {
-                                // Checkerboard background + transformed image
+                                val displayedImageBmp = remember(imageBmp, bgCompareOriginal, bgSourceSnapshot, activeTab) {
+                                    if (activeTab == MediaEditTab.REMOVE_BG && bgCompareOriginal && bgSourceSnapshot != null) {
+                                        bgSourceSnapshot!!.asImageBitmap()
+                                    } else {
+                                        imageBmp
+                                    }
+                                }
+                                // Preview backdrop (checkerboard / dark / white / green chroma) + image
                                 Canvas(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -593,27 +724,34 @@ fun MediaEditorDialog(
                                         },
                                 ) {
                                     val fit = computeFitRect(size.width, size.height, bmp.width, bmp.height, padPx)
-                                    // Transparency checkerboard inside image rect
-                                    val cell = 14.dp.toPx()
-                                    val cols = ((fit.width / cell).toInt() + 1)
-                                    val rows = ((fit.height / cell).toInt() + 1)
-                                    for (ry in 0 until rows) {
-                                        for (cx in 0 until cols) {
-                                            val x = fit.left + cx * cell
-                                            val y = fit.top + ry * cell
-                                            val cw = min(cell, fit.right - x)
-                                            val ch = min(cell, fit.bottom - y)
-                                            if (cw > 0f && ch > 0f) {
-                                                drawRect(
-                                                    color = if ((cx + ry) % 2 == 0) Color(0xFF2B2F3A) else Color(0xFF20232C),
-                                                    topLeft = Offset(x, y),
-                                                    size = Size(cw, ch),
-                                                )
+                                    val activeBackdrop = if (activeTab == MediaEditTab.REMOVE_BG) bgBackdrop else SmartBgPreviewBackdrop.CHECKER
+                                    when (activeBackdrop) {
+                                        SmartBgPreviewBackdrop.CHECKER -> {
+                                            val cell = 14.dp.toPx()
+                                            val cols = ((fit.width / cell).toInt() + 1)
+                                            val rows = ((fit.height / cell).toInt() + 1)
+                                            for (ry in 0 until rows) {
+                                                for (cx in 0 until cols) {
+                                                    val x = fit.left + cx * cell
+                                                    val y = fit.top + ry * cell
+                                                    val cw = min(cell, fit.right - x)
+                                                    val ch = min(cell, fit.bottom - y)
+                                                    if (cw > 0f && ch > 0f) {
+                                                        drawRect(
+                                                            color = if ((cx + ry) % 2 == 0) Color(0xFF2B2F3A) else Color(0xFF20232C),
+                                                            topLeft = Offset(x, y),
+                                                            size = Size(cw, ch),
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
+                                        SmartBgPreviewBackdrop.DARK -> drawRect(Color(0xFF0C0E14), Offset(fit.left, fit.top), Size(fit.width, fit.height))
+                                        SmartBgPreviewBackdrop.LIGHT -> drawRect(Color(0xFFF6F7FA), Offset(fit.left, fit.top), Size(fit.width, fit.height))
+                                        SmartBgPreviewBackdrop.CHROMA -> drawRect(Color(0xFF00C853), Offset(fit.left, fit.top), Size(fit.width, fit.height))
                                     }
                                     drawImage(
-                                        image = imageBmp,
+                                        image = displayedImageBmp,
                                         dstOffset = IntOffset(fit.left.roundToInt(), fit.top.roundToInt()),
                                         dstSize = IntSize(fit.width.roundToInt().coerceAtLeast(1), fit.height.roundToInt().coerceAtLeast(1)),
                                     )
@@ -688,6 +826,57 @@ fun MediaEditorDialog(
                                             }
                                         }
                                         MediaEditTab.REMOVE_BG -> {
+                                            // Draw detected multi-subject outlines in Subjects mode
+                                            if (smartBgMode == SmartBgMode.MULTI_SUBJECT && detectedSubjects.isNotEmpty() && !bgCompareOriginal) {
+                                                detectedSubjects.forEach { subj ->
+                                                    val tl = fit.toScreen(subj.boundsNorm.left, subj.boundsNorm.top)
+                                                    val br = fit.toScreen(subj.boundsNorm.right, subj.boundsNorm.bottom)
+                                                    val boxColor = if (subj.selected) emerald else BrandPink
+                                                    drawRect(
+                                                        color = boxColor.copy(alpha = if (subj.selected) 0.08f else 0.16f),
+                                                        topLeft = tl,
+                                                        size = Size((br.x - tl.x).coerceAtLeast(4f), (br.y - tl.y).coerceAtLeast(4f)),
+                                                    )
+                                                    drawRect(
+                                                        color = boxColor,
+                                                        topLeft = tl,
+                                                        size = Size((br.x - tl.x).coerceAtLeast(4f), (br.y - tl.y).coerceAtLeast(4f)),
+                                                        style = Stroke(
+                                                            width = if (subj.selected) 2.2.dp.toPx() else 1.5.dp.toPx(),
+                                                            pathEffect = if (subj.selected) null else PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f),
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                            // Draw interactive Keep (green) / Cut (pink-red) refine strokes
+                                            if (smartBgMode == SmartBgMode.KEEP_CUT_BRUSH && !bgCompareOriginal) {
+                                                val allStrokes = if (activeRefinePts.isNotEmpty()) {
+                                                    refineStrokes + RefineStroke(activeRefinePts, refineBrushRadius, refineIsKeep)
+                                                } else refineStrokes
+                                                allStrokes.forEach { st ->
+                                                    if (st.points.isEmpty()) return@forEach
+                                                    val strokeColor = if (st.isKeep) emerald.copy(alpha = 0.72f) else BrandPink.copy(alpha = 0.72f)
+                                                    val pxWidth = (st.radiusNorm * min(fit.width, fit.height) * 2f).coerceAtLeast(8f)
+                                                    if (st.points.size == 1) {
+                                                        val c = fit.toScreen(st.points[0].x, st.points[0].y)
+                                                        drawCircle(strokeColor, pxWidth * 0.5f, c)
+                                                    } else {
+                                                        val path = Path().apply {
+                                                            val p0 = fit.toScreen(st.points[0].x, st.points[0].y)
+                                                            moveTo(p0.x, p0.y)
+                                                            for (i in 1 until st.points.size) {
+                                                                val pi = fit.toScreen(st.points[i].x, st.points[i].y)
+                                                                lineTo(pi.x, pi.y)
+                                                            }
+                                                        }
+                                                        drawPath(
+                                                            path = path,
+                                                            color = strokeColor,
+                                                            style = Stroke(width = pxWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             bgSamplePoint?.let { sp ->
                                                 val pt = fit.toScreen(sp.x, sp.y)
                                                 val c = bgSampleColor?.let { Color(it) } ?: Color.White
@@ -1018,6 +1207,7 @@ fun MediaEditorDialog(
                         }
 
                         MediaEditTab.REMOVE_BG -> {
+                            // Top row: intelligent mode selector + Before/After compare + Backdrop switcher
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1025,79 +1215,286 @@ fun MediaEditorDialog(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                BgRemovalMode.entries.forEach { mode ->
-                                    MediaEditChip(mode.label, bgMode == mode, emerald) { bgMode = mode }
+                                SmartBgMode.entries.forEach { mode ->
+                                    MediaEditChip(mode.label, smartBgMode == mode, emerald) {
+                                        smartBgMode = mode
+                                        if (mode == SmartBgMode.MULTI_SUBJECT && detectedSubjects.isEmpty() && currentBitmap != null && !busy) {
+                                            val src = bgSourceSnapshot ?: currentBitmap
+                                            if (bgSourceSnapshot == null) bgSourceSnapshot = src
+                                            scope.launch {
+                                                busy = true
+                                                val found = withContext(Dispatchers.Default) {
+                                                    SmartBgRemovalEngine.detectSelectableSubjects(
+                                                        src = src,
+                                                        sensitivity = bgTolerance,
+                                                        tryMlKit = true,
+                                                    )
+                                                }
+                                                detectedSubjects = found
+                                                bgModeBadge = if (found.isEmpty()) "No objects isolated" else "${found.size} objects detected"
+                                                statusTip = if (found.isEmpty()) "Try Keep/Cut brush to mark foreground" else "Tap any object box to keep or remove"
+                                                busy = false
+                                            }
+                                        }
+                                    }
                                 }
-                                bgSampleColor?.let { c ->
-                                    Box(
+                                if (bgSourceSnapshot != null) {
+                                    MediaEditChip(
+                                        label = if (bgCompareOriginal) "Original" else "Compare",
+                                        active = bgCompareOriginal,
+                                        accent = OnionPrevBlue,
+                                    ) { bgCompareOriginal = !bgCompareOriginal }
+                                }
+                                SmartBgPreviewBackdrop.entries.forEach { bd ->
+                                    val bdColor = when (bd) {
+                                        SmartBgPreviewBackdrop.CHECKER -> Color(0xFF475066)
+                                        SmartBgPreviewBackdrop.DARK -> Color(0xFF10131A)
+                                        SmartBgPreviewBackdrop.LIGHT -> Color(0xFFF2F4F8)
+                                        SmartBgPreviewBackdrop.CHROMA -> Color(0xFF00C853)
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = bdColor,
+                                        border = BorderStroke(if (bgBackdrop == bd) 2.dp else 1.dp, if (bgBackdrop == bd) emerald else StudioOutline),
                                         modifier = Modifier
+                                            .minimumInteractiveComponentSize()
                                             .size(22.dp)
                                             .clip(CircleShape)
-                                            .background(Color(c))
-                                            .padding(2.dp),
-                                    )
-                                }
-                                Button(
-                                    enabled = currentBitmap != null && !busy,
-                                    onClick = {
-                                        val bmp = currentBitmap ?: return@Button
-                                        scope.launch {
-                                            busy = true
-                                            val result = withContext(Dispatchers.Default) {
-                                                MediaEditEngine.removeBackground(
-                                                    src = bmp,
-                                                    mode = bgMode,
-                                                    toleranceFraction = bgTolerance,
-                                                    featherFraction = bgFeather,
-                                                    seedColorArgb = bgSampleColor,
-                                                    seedXNorm = bgSamplePoint?.x ?: 0f,
-                                                    seedYNorm = bgSamplePoint?.y ?: 0f,
-                                                )
-                                            }
-                                            pushBitmap(result, "Background removed")
-                                            busy = false
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = emerald, contentColor = Color(0xFF0A1612)),
-                                    modifier = Modifier.testTag("media_apply_bg_remove"),
-                                ) {
-                                    Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Remove BG", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            .clickable { bgBackdrop = bd }
+                                            .testTag("media_bg_backdrop_${bd.name.lowercase()}"),
+                                    ) {}
                                 }
                             }
+
+                            // Contextual action bar per Smart BG mode
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                when (smartBgMode) {
+                                    SmartBgMode.SMART_AI -> {
+                                        Button(
+                                            enabled = currentBitmap != null && !busy,
+                                            onClick = {
+                                                val base = bgSourceSnapshot ?: currentBitmap ?: return@Button
+                                                if (bgSourceSnapshot == null) bgSourceSnapshot = base
+                                                scope.launch {
+                                                    busy = true
+                                                    val res = withContext(Dispatchers.Default) {
+                                                        SmartBgRemovalEngine.smartAutoRemoveBackground(
+                                                            src = base,
+                                                            sensitivity = bgTolerance,
+                                                            edgeSmooth = bgEdgeSmooth,
+                                                            feather = bgFeather,
+                                                            fillHoles = bgFillHoles,
+                                                            decontaminate = bgDecontaminate,
+                                                            tryMlKit = true,
+                                                        )
+                                                    }
+                                                    detectedSubjects = res.detectedSubjects
+                                                    bgModeBadge = res.modeLabel
+                                                    bgCompareOriginal = false
+                                                    pushBitmap(res.bitmap, res.modeLabel)
+                                                    busy = false
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = emerald, contentColor = Color(0xFF0A1612)),
+                                            modifier = Modifier.testTag("media_apply_bg_remove"),
+                                        ) {
+                                            Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Smart Remove BG", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        MediaEditChip("Fill Holes", bgFillHoles, OnionPrevBlue) { bgFillHoles = !bgFillHoles }
+                                        MediaEditChip("Spill Fix", bgDecontaminate, emerald) { bgDecontaminate = !bgDecontaminate }
+                                        bgModeBadge?.let { badge ->
+                                            Text(badge, fontSize = 10.sp, color = emerald, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    SmartBgMode.MULTI_SUBJECT -> {
+                                        detectedSubjects.forEach { subj ->
+                                            MediaEditChip(
+                                                label = subj.label,
+                                                active = subj.selected,
+                                                accent = if (subj.selected) emerald else BrandPink,
+                                            ) {
+                                                val updated = detectedSubjects.map { if (it.id == subj.id) it.copy(selected = !it.selected) else it }
+                                                detectedSubjects = updated
+                                                val base = bgSourceSnapshot ?: currentBitmap ?: return@MediaEditChip
+                                                scope.launch {
+                                                    busy = true
+                                                    val out = withContext(Dispatchers.Default) {
+                                                        SmartBgRemovalEngine.applySelectedSubjects(
+                                                            src = base,
+                                                            subjects = updated,
+                                                            edgeSmooth = bgEdgeSmooth,
+                                                            feather = bgFeather,
+                                                            fillHoles = bgFillHoles,
+                                                            decontaminate = bgDecontaminate,
+                                                        )
+                                                    }
+                                                    pushBitmap(out, "${updated.count { it.selected }}/${updated.size} kept")
+                                                    busy = false
+                                                }
+                                            }
+                                        }
+                                        MediaEditChip("Detect", false, OnionPrevBlue) {
+                                            val src = bgSourceSnapshot ?: currentBitmap ?: return@MediaEditChip
+                                            if (bgSourceSnapshot == null) bgSourceSnapshot = src
+                                            scope.launch {
+                                                busy = true
+                                                val found = withContext(Dispatchers.Default) {
+                                                    SmartBgRemovalEngine.detectSelectableSubjects(src, sensitivity = bgTolerance, tryMlKit = true)
+                                                }
+                                                detectedSubjects = found
+                                                statusTip = "${found.size} objects found — tap to keep/remove"
+                                                busy = false
+                                            }
+                                        }
+                                        if (detectedSubjects.isNotEmpty()) {
+                                            MediaEditChip("Invert", false, BrandPink) {
+                                                val updated = detectedSubjects.map { it.copy(selected = !it.selected) }
+                                                detectedSubjects = updated
+                                                val base = bgSourceSnapshot ?: currentBitmap ?: return@MediaEditChip
+                                                scope.launch {
+                                                    busy = true
+                                                    val out = withContext(Dispatchers.Default) {
+                                                        SmartBgRemovalEngine.applySelectedSubjects(
+                                                            src = base,
+                                                            subjects = updated,
+                                                            edgeSmooth = bgEdgeSmooth,
+                                                            feather = bgFeather,
+                                                            fillHoles = bgFillHoles,
+                                                            decontaminate = bgDecontaminate,
+                                                        )
+                                                    }
+                                                    pushBitmap(out, "Selection inverted")
+                                                    busy = false
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SmartBgMode.KEEP_CUT_BRUSH -> {
+                                        MediaEditChip("Keep", refineIsKeep, emerald) { refineIsKeep = true }
+                                        MediaEditChip("Cut", !refineIsKeep, BrandPink) { refineIsKeep = false }
+                                        MediaEditChip("Undo", false, TextSecondary) {
+                                            if (refineStrokes.isNotEmpty()) refineStrokes.removeAt(refineStrokes.lastIndex)
+                                        }
+                                        MediaEditChip("Clear", false, TextSecondary) { refineStrokes.clear() }
+                                        Button(
+                                            enabled = refineStrokes.isNotEmpty() && currentBitmap != null && !busy,
+                                            onClick = {
+                                                val cur = currentBitmap ?: return@Button
+                                                val base = bgSourceSnapshot ?: cur
+                                                if (bgSourceSnapshot == null) bgSourceSnapshot = base
+                                                val snapStrokes = refineStrokes.toList()
+                                                scope.launch {
+                                                    busy = true
+                                                    val out = withContext(Dispatchers.Default) {
+                                                        SmartBgRemovalEngine.applyRefineStrokes(
+                                                            originalSrc = base,
+                                                            currentCutout = cur,
+                                                            strokes = snapStrokes,
+                                                            edgeSmooth = bgEdgeSmooth,
+                                                            feather = bgFeather,
+                                                            fillHoles = bgFillHoles,
+                                                            decontaminate = bgDecontaminate,
+                                                        )
+                                                    }
+                                                    refineStrokes.clear()
+                                                    bgCompareOriginal = false
+                                                    pushBitmap(out, "Edge-aware refine applied")
+                                                    busy = false
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = emerald, contentColor = Color(0xFF0A1612)),
+                                            modifier = Modifier.testTag("media_apply_refine_strokes"),
+                                        ) {
+                                            Text("Apply Refine", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    SmartBgMode.EDGE_TAP -> {
+                                        Text(
+                                            "Tap any background or overlapping object to remove cleanly up to its edge.",
+                                            fontSize = 10.5.sp,
+                                            color = TextSecondary,
+                                        )
+                                        MediaEditChip("Spill Fix", bgDecontaminate, emerald) { bgDecontaminate = !bgDecontaminate }
+                                    }
+                                    SmartBgMode.COLOR_KEY -> {
+                                        bgSampleColor?.let { c ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .size(26.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(c))
+                                                    .clickable { showBgColorKeyPicker = true }
+                                                    .testTag("media_color_key_swatch"),
+                                            )
+                                        }
+                                        MediaEditChip("Pick Color", false, BrandPink) { showBgColorKeyPicker = true }
+                                        Button(
+                                            enabled = currentBitmap != null && !busy,
+                                            onClick = {
+                                                val bmp = currentBitmap ?: return@Button
+                                                if (bgSourceSnapshot == null) bgSourceSnapshot = bmp
+                                                scope.launch {
+                                                    busy = true
+                                                    val res = withContext(Dispatchers.Default) {
+                                                        MediaEditEngine.removeBackground(
+                                                            src = bmp,
+                                                            mode = BgRemovalMode.COLOR_KEY,
+                                                            toleranceFraction = bgTolerance,
+                                                            featherFraction = bgFeather,
+                                                            seedColorArgb = bgSampleColor,
+                                                            seedXNorm = bgSamplePoint?.x ?: 0f,
+                                                            seedYNorm = bgSamplePoint?.y ?: 0f,
+                                                        )
+                                                    }
+                                                    pushBitmap(res, "Color key applied")
+                                                    busy = false
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = emerald, contentColor = Color(0xFF0A1612)),
+                                            modifier = Modifier.testTag("media_apply_bg_remove"),
+                                        ) {
+                                            Text("Remove Color", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Precision sliders row
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    "Tol ${(bgTolerance * 100).roundToInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = MonoFontFamily,
-                                    color = TextSecondary,
-                                    modifier = Modifier.width(56.dp),
-                                )
-                                Slider(
-                                    value = bgTolerance,
-                                    onValueChange = { bgTolerance = it },
-                                    valueRange = 0.05f..0.72f,
-                                    colors = SliderDefaults.colors(thumbColor = emerald, activeTrackColor = emerald),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    "Edge ${(bgFeather * 100).roundToInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = MonoFontFamily,
-                                    color = TextSecondary,
-                                    modifier = Modifier.width(58.dp),
-                                )
-                                Slider(
-                                    value = bgFeather,
-                                    onValueChange = { bgFeather = it },
-                                    valueRange = 0f..0.6f,
-                                    colors = SliderDefaults.colors(thumbColor = OnionPrevBlue, activeTrackColor = OnionPrevBlue),
-                                    modifier = Modifier.weight(1f),
+                                if (smartBgMode == SmartBgMode.KEEP_CUT_BRUSH) {
+                                    MediaCompactSlider("Brush", "${(refineBrushRadius * 1000).roundToInt()}", refineBrushRadius, 0.012f..0.09f, if (refineIsKeep) emerald else BrandPink) { refineBrushRadius = it }
+                                } else {
+                                    MediaCompactSlider("Sens", "${(bgTolerance * 100).roundToInt()}%", bgTolerance, 0.08f..0.82f, emerald) { bgTolerance = it }
+                                }
+                                MediaCompactSlider("Edge", "${(bgEdgeSmooth * 100).roundToInt()}%", bgEdgeSmooth, 0f..1f, OnionPrevBlue) { bgEdgeSmooth = it }
+                                MediaCompactSlider("Feather", "${(bgFeather * 100).roundToInt()}%", bgFeather, 0f..0.7f, BrandPink) { bgFeather = it }
+                            }
+                            if (showBgColorKeyPicker) {
+                                ColorPickerDialog(
+                                    initialColorArgb = ((bgSampleColor ?: 0xFFFFFFFF.toInt()).toLong() and 0x00FFFFFFL) or 0xFF000000L,
+                                    savedPalette = emptyList(),
+                                    onDismiss = { showBgColorKeyPicker = false },
+                                    onColorSelected = { argb ->
+                                        bgSampleColor = argb.toInt()
+                                        showBgColorKeyPicker = false
+                                    },
+                                    onSaveToPalette = {},
+                                    onRemoveFromPalette = {},
                                 )
                             }
                         }

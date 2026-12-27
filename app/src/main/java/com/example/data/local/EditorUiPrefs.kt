@@ -84,11 +84,28 @@ class EditorUiPrefs(context: Context) {
         prefs.edit().putString(KEY_FX_PRESETS, arr.toString()).apply()
     }
 
+    fun loadRecentColors(): List<Long> {
+        val raw = prefs.getString(KEY_RECENT_COLORS, null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return raw.split(',')
+            .mapNotNull { it.trim().toLongOrNull() }
+            .distinct()
+            .take(MAX_RECENT_COLORS)
+    }
+
+    fun recordRecentColor(argb: Long) {
+        val opaque = (argb and 0x00FFFFFFL) or 0xFF000000L
+        val updated = (listOf(opaque) + loadRecentColors().filter { it != opaque }).take(MAX_RECENT_COLORS)
+        prefs.edit().putString(KEY_RECENT_COLORS, updated.joinToString(",")).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "weanimate_editor_ui_prefs"
         private const val KEY_TIMELINE_ZOOM = "timeline_zoom"
         private const val KEY_TIMELINE_SHEET_MODE = "timeline_sheet_mode"
         private const val KEY_LAST_SYNC_PREFIX = "cloud_sync_ms_"
         private const val KEY_FX_PRESETS = "saved_fx_presets_json"
+        private const val KEY_RECENT_COLORS = "recent_custom_colors_csv"
+        private const val MAX_RECENT_COLORS = 12
     }
 }

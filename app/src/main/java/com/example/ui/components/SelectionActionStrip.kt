@@ -31,6 +31,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,6 +90,7 @@ fun SelectionActionStrip(
     onOpenCreativeFx: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    var showRecolorPicker by remember { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = StudioSurfaceHigh.copy(alpha = 0.95f),
@@ -180,6 +185,12 @@ fun SelectionActionStrip(
                     tag = "sel_creative_fx_btn",
                     onClick = onOpenCreativeFx,
                 )
+                CustomColorPickerSwatchButton(
+                    currentColorArgb = 0xFFFF1F71L,
+                    onClick = { showRecolorPicker = true },
+                    testTag = "sel_recolor_custom_picker_btn",
+                    contentDescription = "Pick custom recolor",
+                )
                 QUICK_RECOLOR_SWATCHES.forEach { argb ->
                     Box(
                         modifier = Modifier
@@ -212,6 +223,19 @@ fun SelectionActionStrip(
                 }
             }
         }
+    }
+    if (showRecolorPicker) {
+        ColorPickerDialog(
+            initialColorArgb = 0xFFFF1F71L,
+            savedPalette = QUICK_RECOLOR_SWATCHES,
+            onDismiss = { showRecolorPicker = false },
+            onColorSelected = { argb ->
+                onRecolor(argb)
+                showRecolorPicker = false
+            },
+            onSaveToPalette = {},
+            onRemoveFromPalette = {},
+        )
     }
 }
 

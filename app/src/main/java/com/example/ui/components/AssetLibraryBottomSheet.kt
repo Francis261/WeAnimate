@@ -250,6 +250,9 @@ fun AssetLibraryBottomSheet(
     savedFxLooks: List<com.example.data.model.SavedFxPreset> = emptyList(),
     onApplyFxLook: (com.example.data.model.SavedFxPreset) -> Unit = {},
     onDeleteFxLook: (String) -> Unit = {},
+    trackerTags: List<com.example.data.model.BrushTrackerTag> = emptyList(),
+    onSetMyAssetTag: (String, String?) -> Unit = { _, _ -> },
+    onCreateTrackerTag: (String, Long?) -> String? = { _, _ -> null },
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
@@ -264,6 +267,7 @@ fun AssetLibraryBottomSheet(
     var renameDraft by remember { mutableStateOf("") }
     var folderTarget by remember { mutableStateOf<SymbolItem?>(null) }
     var folderDraft by remember { mutableStateOf("") }
+    var tagTargetAsset by remember { mutableStateOf<SymbolItem?>(null) }
     var inspectTargetId by remember { mutableStateOf<String?>(null) }
     var mergeMode by remember { mutableStateOf(false) }
     var selectedForMerge by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -715,6 +719,8 @@ fun AssetLibraryBottomSheet(
                                             onExportPng = { onExportMyAssetPng(sym) },
                                             onExportPackage = { onExportMyAssetPackage(sym) },
                                             onDelete = { onDeleteMyAsset(sym.id) },
+                                            assignedTag = sym.defaultTrackerTagId?.let { tid -> trackerTags.firstOrNull { it.id == tid } },
+                                            onSetTag = { tagTargetAsset = sym },
                                             modifier = Modifier.weight(1f),
                                         )
                                     }
@@ -1100,6 +1106,18 @@ fun AssetLibraryBottomSheet(
             onDismiss = { inspectTargetId = null },
         )
     }
+
+    val liveTagTarget = tagTargetAsset?.let { target -> myAssets.firstOrNull { it.id == target.id } ?: target }
+    if (liveTagTarget != null) {
+        QuickTagPickerDialog(
+            title = "Auto-Tag Asset: ${liveTagTarget.name}",
+            tags = trackerTags,
+            currentTagId = liveTagTarget.defaultTrackerTagId,
+            onSelectTag = { tid -> onSetMyAssetTag(liveTagTarget.id, tid) },
+            onCreateTag = onCreateTrackerTag,
+            onDismiss = { tagTargetAsset = null },
+        )
+    }
 }
 
 @Composable
@@ -1229,6 +1247,8 @@ private fun MyAssetCard(
     onExportPng: () -> Unit,
     onExportPackage: () -> Unit = {},
     onDelete: () -> Unit,
+    assignedTag: com.example.data.model.BrushTrackerTag? = null,
+    onSetTag: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1436,6 +1456,25 @@ private fun MyAssetCard(
                                 }
                             }
                         }
+                        if (assignedTag != null) {
+                            Surface(
+                                color = StudioSurface.copy(alpha = 0.92f),
+                                border = BorderStroke(1.dp, Color(assignedTag.badgeColorArgb)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(6.dp)
+                                    .testTag("my_asset_tag_badge_${symbol.id}"),
+                            ) {
+                                Text(
+                                    text = assignedTag.name.take(10),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(assignedTag.badgeColorArgb),
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                     }
                     Row(
                         modifier = Modifier
@@ -1490,6 +1529,22 @@ private fun MyAssetCard(
                                     text = { Text("Set Folder", color = TextPrimary) },
                                     leadingIcon = { Icon(Icons.Rounded.Folder, null, tint = TextSecondary) },
                                     onClick = { menuExpanded = false; onSetFolder() },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (assignedTag != null) "Tag: ${assignedTag.name}" else "Set Auto-Tag",
+                                            color = assignedTag?.let { Color(it.badgeColorArgb) } ?: TextPrimary,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.AutoAwesome,
+                                            null,
+                                            tint = assignedTag?.let { Color(it.badgeColorArgb) } ?: TextSecondary,
+                                        )
+                                    },
+                                    onClick = { menuExpanded = false; onSetTag() },
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Duplicate", color = TextPrimary) },

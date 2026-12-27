@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -25,12 +26,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.LassoSelectionOp
 import com.example.data.model.NormalizedPoint
+import com.example.data.model.VirtualControllerStore
+import com.example.engine.DrawingControllerManager
 import com.example.engine.FxIsolationEngine
 import com.example.engine.FxViewMode
 import com.example.engine.FxWorkspaceTool
@@ -63,7 +68,9 @@ import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.OnionPrevBlue
 import com.example.ui.theme.StudioOutlineSubtle
 import com.example.ui.theme.TextSecondary
+import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -73,9 +80,10 @@ private val STAGE_AMBER = Color(0xFFFFB800)
 /**
  * Interactive FX Studio preview canvas supporting:
  * - Separate rendering buffers (unselected onion-skin reference + isolated live FX + wipe compare)
- * - Exact zoom & pan via 2-finger pinch/drag with pixel-aligned coordinate inverse mapping
- * - Live Lasso, Marquee Box, Tap-pick, Isolated Paint, Isolated Erase, and Move gestures
- * - Animated marching-ants selection outlines & 4-corner Perspective handles
+ * - Butter-smooth focal-point 2-finger pinch-zoom & pan on ANY tool (never cancels mid-gesture)
+ * - Dedicated 1-finger Pan mode
+ * - Freehand Brush drawing, Bucket Paint Fill, Eraser, Lasso, Marquee Box, Tap-pick & Move
+ * - Animated marching-ants selection outlines, 4-corner Perspective handles & VDC virtual cursor
  */
 @Composable
 fun FxInteractiveStage(
@@ -104,8 +112,12 @@ fun FxInteractiveStage(
     onZoomPanChange: (nextZoom: Float, nextPanX: Float, nextPanY: Float) -> Unit,
     onLassoComplete: (List<NormalizedPoint>) -> Unit,
     onTapPickElement: (NormalizedPoint) -> Unit,
+    onPaintFillTap: (NormalizedPoint) -> Unit = {},
+    onEyedropperSample: (NormalizedPoint) -> Unit = {},
     onPaintStrokeComplete: (pointsCanvasNorm: List<NormalizedPoint>, isEraser: Boolean) -> Unit,
     onMoveSelectionDelta: (dxCanvasNorm: Float, dyCanvasNorm: Float, finished: Boolean) -> Unit,
+    virtualControllerManager: DrawingControllerManager? = null,
+    virtualControllerStore: VirtualControllerStore? = null,
     modifier: Modifier = Modifier,
 ) {
     var activeCornerIdx by remember { mutableIntStateOf(-1) }
@@ -115,6 +127,25 @@ fun FxInteractiveStage(
     var rectStart by remember { mutableStateOf<NormalizedPoint?>(null) }
     var rectEnd by remember { mutableStateOf<NormalizedPoint?>(null) }
     var lastMovePt by remember { mutableStateOf<NormalizedPoint?>(null) }
+    var fillTapPreview by remember { mutableStateOf<NormalizedPoint?>(null) }
+
+    // Latest-value refs so the pointerInput coroutine NEVER restarts mid-pinch or mid-pan!
+    val curZoomState = rememberUpdatedState(zoom)
+    val curPanXState = rememberUpdatedState(panX)
+    val curPanYState = rememberUpdatedState(panY)
+    val curToolState = rememberUpdatedState(activeTool)
+    val curAspectState = rememberUpdatedState(aspectRatio)
+    val curShowCornersState = rememberUpdatedState(showCornerHandles)
+    val curCornerQuadState = rememberUpdatedState(cornerQuad)
+    val onZoomPanChangeState = rememberUpdatedState(onZoomPanChange)
+    val onSplitChangeState = rememberUpdatedState(onSplitChange)
+    val onCornerDragState = rememberUpdatedState(onCornerDrag)
+    val onLassoCompleteState = rememberUpdatedState(onLassoComplete)
+    val onTapPickElementState = rememberUpdatedState(onTapPickElement)
+    val onPaintFillTapState = rememberUpdatedState(onPaintFillTap)
+    val onEyedropperSampleState = rememberUpdatedState(onEyedropperSample)
+    val onPaintStrokeCompleteState = rememberUpdatedState(onPaintStrokeComplete)
+    val onMoveSelectionDeltaState = rememberUpdatedState(onMoveSelectionDelta)
 
     val infiniteTransition = rememberInfiniteTransition(label = "fx_ants")
     val antsPhase by infiniteTransition.animateFloat(
@@ -156,63 +187,48 @@ fun FxInteractiveStage(
             }
         }
 
-        // Main interactive canvas stage
+        // Main interactive canvas stage (stable key = Unit so zooming/panning never cancels gestures)
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(8.dp)
-                .pointerInput(
-                    activeTool,
-                    showCornerHandles,
-                    cornerQuad,
-                    aspectRatio,
-                    zoom,
-                    panX,
-                    panY,
-                    hasSelection,
-                ) {
+                .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val vw = size.width.toFloat().coerceAtLeast(1f)
                         val vh = size.height.toFloat().coerceAtLeast(1f)
-                        val scale = min(vw / aspectRatio, vh)
-                        val imgW = (scale * aspectRatio).coerceAtLeast(1f)
-                        val imgH = scale.coerceAtLeast(1f)
+                        val ar = curAspectState.value
+                        val tool = curToolState.value
 
                         var isMultiTouch = false
-                        var curZoom = zoom
-                        var curPanX = panX
-                        var curPanY = panY
+                        var gestureZoom = curZoomState.value
+                        var gesturePanX = curPanXState.value
+                        var gesturePanY = curPanYState.value
                         val startPos = down.position
                         val startNorm = FxIsolationEngine.previewScreenToCanvasNorm(
-                            startPos.x, startPos.y, vw, vh, aspectRatio, curZoom, curPanX, curPanY,
+                            startPos.x, startPos.y, vw, vh, ar, gestureZoom, gesturePanX, gesturePanY,
                         )
                         var totalDragPx = 0f
+                        var wipeCommitted = false
 
                         // Single-pointer start dispatch
-                        when (activeTool) {
+                        when (tool) {
                             FxWorkspaceTool.VIEW -> {
-                                if (showCornerHandles && cornerQuad.size == 4) {
-                                    val hitIdx = cornerQuad.indexOfFirst { pt ->
+                                if (curShowCornersState.value && curCornerQuadState.value.size == 4) {
+                                    val hitIdx = curCornerQuadState.value.indexOfFirst { pt ->
                                         val (sx, sy) = FxIsolationEngine.canvasNormToPreviewScreen(
-                                            pt.x, pt.y, vw, vh, aspectRatio, curZoom, curPanX, curPanY,
+                                            pt.x, pt.y, vw, vh, ar, gestureZoom, gesturePanX, gesturePanY,
                                         )
                                         hypot(startPos.x - sx, startPos.y - sy) <= 44f
                                     }
-                                    if (hitIdx >= 0) {
-                                        activeCornerIdx = hitIdx
-                                        draggingWipe = false
-                                    } else {
-                                        activeCornerIdx = -1
-                                        draggingWipe = true
-                                        onSplitChange(startNorm.x.coerceIn(0f, 1f))
-                                    }
+                                    activeCornerIdx = hitIdx
+                                    draggingWipe = hitIdx < 0
                                 } else {
                                     activeCornerIdx = -1
                                     draggingWipe = true
-                                    onSplitChange(startNorm.x.coerceIn(0f, 1f))
                                 }
                             }
+                            FxWorkspaceTool.PAN -> Unit
                             FxWorkspaceTool.LASSO -> {
                                 livePoints.clear()
                                 LassoEngine.appendFreehandPoint(livePoints, startNorm)
@@ -224,6 +240,13 @@ fun FxInteractiveStage(
                             FxWorkspaceTool.BRUSH, FxWorkspaceTool.ERASER -> {
                                 livePoints.clear()
                                 livePoints.add(NormalizedPoint(startNorm.x, startNorm.y, 1f))
+                            }
+                            FxWorkspaceTool.PAINT_FILL -> {
+                                fillTapPreview = startNorm
+                            }
+                            FxWorkspaceTool.EYEDROPPER -> {
+                                fillTapPreview = startNorm
+                                onEyedropperSampleState.value(startNorm)
                             }
                             FxWorkspaceTool.MOVE -> {
                                 lastMovePt = startNorm
@@ -238,24 +261,37 @@ fun FxInteractiveStage(
                             if (pressed.isEmpty()) break
 
                             if (pressed.size >= 2) {
-                                // Smooth 2-finger pinch zoom & pan on any tool
+                                // Smooth focal-point 2-finger pinch zoom & pan on ANY tool
                                 if (!isMultiTouch) {
                                     isMultiTouch = true
                                     livePoints.clear()
                                     rectStart = null
                                     rectEnd = null
                                     lastMovePt = null
+                                    fillTapPreview = null
                                     activeCornerIdx = -1
                                     draggingWipe = false
                                 }
                                 val zChange = event.calculateZoom()
                                 val pChange = event.calculatePan()
+                                val centroid = event.calculateCentroid(useCurrent = true)
                                 if (zChange != 1f || pChange != Offset.Zero) {
-                                    val nextZ = (curZoom * zChange).coerceIn(0.6f, 5.0f)
-                                    curPanX = (curPanX + pChange.x).coerceIn(-imgW * 2.2f, imgW * 2.2f)
-                                    curPanY = (curPanY + pChange.y).coerceIn(-imgH * 2.2f, imgH * 2.2f)
-                                    curZoom = nextZ
-                                    onZoomPanChange(curZoom, curPanX, curPanY)
+                                    val (nz, npx, npy) = FxIsolationEngine.computeFocalZoomPan(
+                                        currentZoom = gestureZoom,
+                                        currentPanX = gesturePanX,
+                                        currentPanY = gesturePanY,
+                                        zoomFactor = zChange,
+                                        panDeltaX = pChange.x,
+                                        panDeltaY = pChange.y,
+                                        centroidX = if (centroid != Offset.Unspecified) centroid.x else vw * 0.5f,
+                                        centroidY = if (centroid != Offset.Unspecified) centroid.y else vh * 0.5f,
+                                        viewportW = vw,
+                                        viewportH = vh,
+                                    )
+                                    gestureZoom = nz
+                                    gesturePanX = npx
+                                    gesturePanY = npy
+                                    onZoomPanChangeState.value(gestureZoom, gesturePanX, gesturePanY)
                                 }
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
                                 continue
@@ -265,23 +301,32 @@ fun FxInteractiveStage(
 
                             val ch = pressed.first()
                             val pos = ch.position
-                            val stepDist = hypot(pos.x - prevSinglePos.x, pos.y - prevSinglePos.y)
-                            totalDragPx += stepDist
+                            val stepDx = pos.x - prevSinglePos.x
+                            val stepDy = pos.y - prevSinglePos.y
+                            totalDragPx += hypot(stepDx, stepDy)
                             prevSinglePos = pos
                             val norm = FxIsolationEngine.previewScreenToCanvasNorm(
-                                pos.x, pos.y, vw, vh, aspectRatio, curZoom, curPanX, curPanY,
+                                pos.x, pos.y, vw, vh, ar, gestureZoom, gesturePanX, gesturePanY,
                             )
 
-                            when (activeTool) {
+                            when (tool) {
                                 FxWorkspaceTool.VIEW -> {
                                     if (activeCornerIdx >= 0) {
-                                        onCornerDrag(
+                                        onCornerDragState.value(
                                             activeCornerIdx,
                                             NormalizedPoint(norm.x.coerceIn(-0.15f, 1.15f), norm.y.coerceIn(-0.15f, 1.15f)),
                                         )
-                                    } else if (draggingWipe) {
-                                        onSplitChange(norm.x.coerceIn(0f, 1f))
+                                    } else if (draggingWipe && (wipeCommitted || totalDragPx > 10f)) {
+                                        wipeCommitted = true
+                                        onSplitChangeState.value(norm.x.coerceIn(0f, 1f))
                                     }
+                                }
+                                FxWorkspaceTool.PAN -> {
+                                    val maxPanX = max(vw * 0.6f, vw * gestureZoom * 0.85f)
+                                    val maxPanY = max(vh * 0.6f, vh * gestureZoom * 0.85f)
+                                    gesturePanX = (gesturePanX + stepDx).coerceIn(-maxPanX, maxPanX)
+                                    gesturePanY = (gesturePanY + stepDy).coerceIn(-maxPanY, maxPanY)
+                                    onZoomPanChangeState.value(gestureZoom, gesturePanX, gesturePanY)
                                 }
                                 FxWorkspaceTool.LASSO -> {
                                     LassoEngine.appendFreehandPoint(livePoints, norm)
@@ -290,16 +335,23 @@ fun FxInteractiveStage(
                                     rectEnd = norm
                                 }
                                 FxWorkspaceTool.BRUSH, FxWorkspaceTool.ERASER -> {
-                                    if (livePoints.isEmpty() || hypot(norm.x - livePoints.last().x, norm.y - livePoints.last().y) >= 0.0025f) {
+                                    if (livePoints.isEmpty() || hypot(norm.x - livePoints.last().x, norm.y - livePoints.last().y) >= 0.0022f) {
                                         livePoints.add(NormalizedPoint(norm.x, norm.y, 1f))
                                     }
                                 }
                                 FxWorkspaceTool.MOVE -> {
                                     val prev = lastMovePt
                                     if (prev != null && (norm.x != prev.x || norm.y != prev.y)) {
-                                        onMoveSelectionDelta(norm.x - prev.x, norm.y - prev.y, false)
+                                        onMoveSelectionDeltaState.value(norm.x - prev.x, norm.y - prev.y, false)
                                         lastMovePt = norm
                                     }
+                                }
+                                FxWorkspaceTool.PAINT_FILL -> {
+                                    fillTapPreview = norm
+                                }
+                                FxWorkspaceTool.EYEDROPPER -> {
+                                    fillTapPreview = norm
+                                    onEyedropperSampleState.value(norm)
                                 }
                                 FxWorkspaceTool.STROKE_PICK -> Unit
                             }
@@ -308,11 +360,11 @@ fun FxInteractiveStage(
 
                         // Finalize single-pointer gesture
                         if (!isMultiTouch) {
-                            when (activeTool) {
+                            when (tool) {
                                 FxWorkspaceTool.LASSO -> {
                                     if (livePoints.size >= 4) {
                                         val smoothed = LassoEngine.smoothLassoPoints(livePoints.toList())
-                                        onLassoComplete(smoothed)
+                                        onLassoCompleteState.value(smoothed)
                                     }
                                     livePoints.clear()
                                 }
@@ -321,33 +373,45 @@ fun FxInteractiveStage(
                                     val b = rectEnd
                                     if (a != null && b != null) {
                                         val poly = FxIsolationEngine.rectToPolygon(a, b)
-                                        if (poly.size >= 3) onLassoComplete(poly)
+                                        if (poly.size >= 3) onLassoCompleteState.value(poly)
                                     }
                                     rectStart = null
                                     rectEnd = null
                                 }
                                 FxWorkspaceTool.STROKE_PICK -> {
                                     if (totalDragPx < 24f) {
-                                        onTapPickElement(startNorm)
+                                        onTapPickElementState.value(startNorm)
                                     }
+                                }
+                                FxWorkspaceTool.PAINT_FILL -> {
+                                    if (totalDragPx < 28f) {
+                                        onPaintFillTapState.value(startNorm)
+                                    }
+                                    fillTapPreview = null
+                                }
+                                FxWorkspaceTool.EYEDROPPER -> {
+                                    fillTapPreview = null
+                                }
+                                FxWorkspaceTool.EYEDROPPER -> {
+                                    fillTapPreview = null
                                 }
                                 FxWorkspaceTool.BRUSH -> {
                                     if (livePoints.isNotEmpty()) {
-                                        onPaintStrokeComplete(livePoints.toList(), false)
+                                        onPaintStrokeCompleteState.value(livePoints.toList(), false)
                                     }
                                     livePoints.clear()
                                 }
                                 FxWorkspaceTool.ERASER -> {
                                     if (livePoints.isNotEmpty()) {
-                                        onPaintStrokeComplete(livePoints.toList(), true)
+                                        onPaintStrokeCompleteState.value(livePoints.toList(), true)
                                     }
                                     livePoints.clear()
                                 }
                                 FxWorkspaceTool.MOVE -> {
-                                    onMoveSelectionDelta(0f, 0f, true)
+                                    onMoveSelectionDeltaState.value(0f, 0f, true)
                                     lastMovePt = null
                                 }
-                                FxWorkspaceTool.VIEW -> Unit
+                                FxWorkspaceTool.VIEW, FxWorkspaceTool.PAN -> Unit
                             }
                         }
                         activeCornerIdx = -1
@@ -423,7 +487,7 @@ fun FxInteractiveStage(
                         selectionBoundsNorm.right, selectionBoundsNorm.bottom, vw, vh, aspectRatio, zoom, panX, panY,
                     )
                     val tl = Offset(minOf(sx1, sx2), minOf(sy1, sy2))
-                    val sz = Size(kotlin.math.abs(sx2 - sx1).coerceAtLeast(2f), kotlin.math.abs(sy2 - sy1).coerceAtLeast(2f))
+                    val sz = Size(abs(sx2 - sx1).coerceAtLeast(2f), abs(sy2 - sy1).coerceAtLeast(2f))
                     drawRect(Color(0xFF101218).copy(alpha = 0.8f), tl, sz, style = Stroke(strokeW + 1f, pathEffect = dashDark))
                     drawRect(STAGE_EMERALD, tl, sz, style = Stroke(strokeW, pathEffect = dashWhite))
                 }
@@ -469,27 +533,67 @@ fun FxInteractiveStage(
                 val (sx1, sy1) = FxIsolationEngine.canvasNormToPreviewScreen(rA.x, rA.y, vw, vh, aspectRatio, zoom, panX, panY)
                 val (sx2, sy2) = FxIsolationEngine.canvasNormToPreviewScreen(rB.x, rB.y, vw, vh, aspectRatio, zoom, panX, panY)
                 val tl = Offset(minOf(sx1, sx2), minOf(sy1, sy2))
-                val sz = Size(kotlin.math.abs(sx2 - sx1), kotlin.math.abs(sy2 - sy1))
+                val sz = Size(abs(sx2 - sx1), abs(sy2 - sy1))
                 drawRect(opColor.copy(alpha = 0.14f), tl, sz)
                 drawRect(opColor, tl, sz, style = Stroke(2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f))))
             }
 
-            // Live Paint / Eraser stroke preview
-            if ((activeTool == FxWorkspaceTool.BRUSH || activeTool == FxWorkspaceTool.ERASER) && livePoints.size >= 2) {
-                val path = Path()
-                livePoints.forEachIndexed { i, pt ->
-                    val (sx, sy) = FxIsolationEngine.canvasNormToPreviewScreen(
-                        pt.x, pt.y, vw, vh, aspectRatio, zoom, panX, panY,
-                    )
-                    if (i == 0) path.moveTo(sx, sy) else path.lineTo(sx, sy)
-                }
+            // Live Brush / Eraser stroke preview (including single-tap dot!)
+            if ((activeTool == FxWorkspaceTool.BRUSH || activeTool == FxWorkspaceTool.ERASER) && livePoints.isNotEmpty()) {
                 val col = if (activeTool == FxWorkspaceTool.ERASER) {
                     STAGE_AMBER.copy(alpha = 0.72f)
                 } else {
                     Color(brushColorArgb).copy(alpha = brushOpacity.coerceIn(0.05f, 1f))
                 }
                 val wPx = (brushSizeNorm * imgW).coerceIn(2f, 64f)
-                drawPath(path, col, style = Stroke(width = wPx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                if (livePoints.size == 1) {
+                    val pt = livePoints.first()
+                    val (sx, sy) = FxIsolationEngine.canvasNormToPreviewScreen(pt.x, pt.y, vw, vh, aspectRatio, zoom, panX, panY)
+                    drawCircle(col, radius = wPx * 0.5f, center = Offset(sx, sy))
+                } else {
+                    val path = Path()
+                    livePoints.forEachIndexed { i, pt ->
+                        val (sx, sy) = FxIsolationEngine.canvasNormToPreviewScreen(
+                            pt.x, pt.y, vw, vh, aspectRatio, zoom, panX, panY,
+                        )
+                        if (i == 0) path.moveTo(sx, sy) else path.lineTo(sx, sy)
+                    }
+                    drawPath(path, col, style = Stroke(width = wPx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                }
+            }
+
+            // Live active virtual controller stroke preview
+            virtualControllerManager?.activeVirtualStroke?.let { vStroke ->
+                if (vStroke.points.isNotEmpty()) {
+                    val col = if (vStroke.isEraser) STAGE_AMBER.copy(alpha = 0.72f)
+                    else Color(vStroke.colorArgb).copy(alpha = vStroke.opacity.coerceIn(0.05f, 1f))
+                    val wPx = (vStroke.strokeWidthNorm * imgW).coerceIn(2f, 64f)
+                    if (vStroke.points.size == 1) {
+                        val pt = vStroke.points.first()
+                        val (sx, sy) = FxIsolationEngine.canvasNormToPreviewScreen(pt.x, pt.y, vw, vh, aspectRatio, zoom, panX, panY)
+                        drawCircle(col, radius = wPx * 0.5f, center = Offset(sx, sy))
+                    } else {
+                        val p = Path()
+                        vStroke.points.forEachIndexed { i, pt ->
+                            val (sx, sy) = FxIsolationEngine.canvasNormToPreviewScreen(pt.x, pt.y, vw, vh, aspectRatio, zoom, panX, panY)
+                            if (i == 0) p.moveTo(sx, sy) else p.lineTo(sx, sy)
+                        }
+                        drawPath(p, col, style = Stroke(width = wPx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    }
+                }
+            }
+
+            // Live Paint Fill / Eyedropper sample target ring
+            fillTapPreview?.let { pt ->
+                val (sx, sy) = FxIsolationEngine.canvasNormToPreviewScreen(pt.x, pt.y, vw, vh, aspectRatio, zoom, panX, panY)
+                if (activeTool == FxWorkspaceTool.EYEDROPPER) {
+                    drawCircle(Color(brushColorArgb), radius = 16.dp.toPx(), center = Offset(sx, sy - 26.dp.toPx()))
+                    drawCircle(Color.White, radius = 16.dp.toPx(), center = Offset(sx, sy - 26.dp.toPx()), style = Stroke(2.2.dp.toPx()))
+                    drawCircle(Color.White, radius = 5.dp.toPx(), center = Offset(sx, sy), style = Stroke(1.8.dp.toPx()))
+                } else {
+                    drawCircle(Color(brushColorArgb).copy(alpha = 0.4f), radius = 14.dp.toPx(), center = Offset(sx, sy))
+                    drawCircle(STAGE_EMERALD, radius = 14.dp.toPx(), center = Offset(sx, sy), style = Stroke(2.dp.toPx()))
+                }
             }
 
             // Interactive 4-corner Perspective handles
@@ -520,21 +624,57 @@ fun FxInteractiveStage(
                     drawCircle(Color.White, radius = 2.5.dp.toPx(), center = p)
                 }
             }
+
+            // Virtual Drawing Controller crosshair inside FX Studio
+            if (virtualControllerManager != null && virtualControllerStore?.enabled == true && virtualControllerStore.universal.showCursor) {
+                val (vx, vy) = FxIsolationEngine.canvasNormToPreviewScreen(
+                    virtualControllerManager.cursorX,
+                    virtualControllerManager.cursorY,
+                    vw,
+                    vh,
+                    aspectRatio,
+                    zoom,
+                    panX,
+                    panY,
+                )
+                val center = Offset(vx, vy)
+                val vColor = when (activeTool) {
+                    FxWorkspaceTool.ERASER -> STAGE_AMBER
+                    FxWorkspaceTool.PAINT_FILL -> STAGE_EMERALD
+                    FxWorkspaceTool.EYEDROPPER -> Color(brushColorArgb)
+                    FxWorkspaceTool.BRUSH -> Color(brushColorArgb)
+                    FxWorkspaceTool.LASSO, FxWorkspaceTool.RECT_SELECT -> STAGE_EMERALD
+                    else -> OnionPrevBlue
+                }
+                val arm = 10.dp.toPx()
+                val gap = 3.dp.toPx()
+                drawCircle(Color(0xAA0C0D12), radius = 11.dp.toPx(), center = center)
+                drawCircle(vColor, radius = 9.dp.toPx(), center = center, style = Stroke(1.8.dp.toPx()))
+                drawLine(vColor, Offset(vx - arm, vy), Offset(vx - gap, vy), strokeWidth = 1.6.dp.toPx())
+                drawLine(vColor, Offset(vx + gap, vy), Offset(vx + arm, vy), strokeWidth = 1.6.dp.toPx())
+                drawLine(vColor, Offset(vx, vy - arm), Offset(vx, vy - gap), strokeWidth = 1.6.dp.toPx())
+                drawLine(vColor, Offset(vx, vy + gap), Offset(vx, vy + arm), strokeWidth = 1.6.dp.toPx())
+                drawCircle(Color.White, radius = 2.dp.toPx(), center = center)
+            }
         }
 
-        // Top status pill
+        // Top status pill + zoom reset pill
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
                 .padding(8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             val badgeText = when {
+                activeTool == FxWorkspaceTool.PAN -> "PAN · DRAG VIEW"
                 activeTool == FxWorkspaceTool.LASSO -> "LASSO · ${lassoOp.label.uppercase()}"
                 activeTool == FxWorkspaceTool.RECT_SELECT -> "BOX SELECT · ${lassoOp.label.uppercase()}"
                 activeTool == FxWorkspaceTool.STROKE_PICK -> "TAP PART · ${lassoOp.label.uppercase()}"
-                activeTool == FxWorkspaceTool.BRUSH -> if (isolationEnabled && hasSelection) "PAINT · MASKED" else "PAINT"
+                activeTool == FxWorkspaceTool.BRUSH -> if (isolationEnabled && hasSelection) "BRUSH · MASKED" else "BRUSH DRAW"
+                activeTool == FxWorkspaceTool.PAINT_FILL -> if (isolationEnabled && hasSelection) "PAINT FILL · MASKED" else "PAINT FILL"
+                activeTool == FxWorkspaceTool.EYEDROPPER -> "EYEDROPPER · PICK"
                 activeTool == FxWorkspaceTool.ERASER -> if (isolationEnabled && hasSelection) "ERASE · MASKED" else "ERASE"
                 activeTool == FxWorkspaceTool.MOVE -> "DRAG TO MOVE"
                 splitFraction >= 0.97f -> "BEFORE"
@@ -549,7 +689,10 @@ fun FxInteractiveStage(
             }
             val badgeTint = when {
                 activeTool == FxWorkspaceTool.BRUSH -> BrandPink
+                activeTool == FxWorkspaceTool.PAINT_FILL -> STAGE_EMERALD
+                activeTool == FxWorkspaceTool.EYEDROPPER -> Color(brushColorArgb)
                 activeTool == FxWorkspaceTool.ERASER -> STAGE_AMBER
+                activeTool == FxWorkspaceTool.PAN -> OnionPrevBlue
                 activeTool == FxWorkspaceTool.LASSO || activeTool == FxWorkspaceTool.RECT_SELECT -> STAGE_EMERALD
                 splitFraction >= 0.97f -> TextSecondary
                 showCornerHandles -> OnionPrevBlue
@@ -569,6 +712,26 @@ fun FxInteractiveStage(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                 )
+            }
+            if (abs(zoom - 1f) > 0.04f || abs(panX) > 4f || abs(panY) > 4f) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.Black.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onZoomPanChange(1f, 0f, 0f) }
+                        .testTag("fx_stage_zoom_reset_pill"),
+                ) {
+                    Text(
+                        text = "${(zoom * 100).roundToInt()}% · Fit",
+                        color = OnionPrevBlue,
+                        fontSize = 9.sp,
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                }
             }
         }
     }

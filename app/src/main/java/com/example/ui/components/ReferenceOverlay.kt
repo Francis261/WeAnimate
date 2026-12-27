@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.ZoomIn
@@ -47,6 +48,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.example.data.model.BrushTrackerTag
 import com.example.ui.theme.BrandPink
 import com.example.ui.theme.StudioOutline
 import com.example.ui.theme.StudioSurface
@@ -69,6 +71,8 @@ fun ReferenceOverlayWindow(
     onReplaceImage: () -> Unit,
     onHide: () -> Unit,
     onRemove: () -> Unit,
+    assignedTag: BrushTrackerTag? = null,
+    onOpenTagPicker: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var offsetX by remember { mutableFloatStateOf(16f) }
@@ -118,7 +122,17 @@ fun ReferenceOverlayWindow(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Rounded.DragIndicator, contentDescription = "Drag Reference", tint = TextSecondary, modifier = Modifier.size(16.dp))
-                    Text("Ref", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+                    Text(assignedTag?.name?.take(8) ?: "Ref", style = MaterialTheme.typography.labelSmall, color = assignedTag?.let { Color(it.badgeColorArgb) } ?: TextPrimary, maxLines = 1)
+                }
+                if (onOpenTagPicker != null) {
+                    IconButton(onClick = onOpenTagPicker, modifier = Modifier.testTag("reference_overlay_tag_btn")) {
+                        Icon(
+                            Icons.Rounded.Label,
+                            contentDescription = assignedTag?.let { "Reference tag: ${it.name}" } ?: "Tag reference",
+                            tint = assignedTag?.let { Color(it.badgeColorArgb) } ?: TextSecondary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
                 IconButton(onClick = { collapsed = !collapsed }) {
                     Icon(Icons.Rounded.Remove, contentDescription = "Collapse Reference", tint = TextSecondary, modifier = Modifier.size(16.dp))

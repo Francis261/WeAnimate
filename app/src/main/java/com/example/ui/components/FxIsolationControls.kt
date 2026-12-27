@@ -21,20 +21,24 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixNormal
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.FlipToBack
+import androidx.compose.material.icons.rounded.FormatColorFill
 import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Tune
@@ -116,21 +120,26 @@ fun FxWorkspaceToolBar(
     lassoOp: LassoSelectionOp,
     hasSelection: Boolean,
     canUndoSession: Boolean,
+    canRedoSession: Boolean = false,
     brushColorArgb: Long,
     brushSizeNorm: Float,
     brushStyle: BrushStyle = BrushStyle.PEN,
     brushOpacity: Float = 1f,
     brushStabilizer: Float = 0.25f,
+    fillTolerance: Int = 48,
     quickBrushes: List<BrushStyle> = emptyList(),
     zoom: Float,
     onSelectTool: (FxWorkspaceTool) -> Unit,
     onChangeLassoOp: (LassoSelectionOp) -> Unit,
     onSelectBrushColor: (Long) -> Unit,
+    onOpenColorPicker: () -> Unit = {},
     onChangeBrushSize: (Float) -> Unit,
     onSelectBrushStyle: (BrushStyle) -> Unit = {},
     onChangeBrushOpacity: (Float) -> Unit = {},
     onChangeBrushStabilizer: (Float) -> Unit = {},
+    onChangeFillTolerance: (Int) -> Unit = {},
     onUndoSession: () -> Unit,
+    onRedoSession: () -> Unit = {},
     onResetZoom: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -148,17 +157,22 @@ fun FxWorkspaceToolBar(
             FxWorkspaceTool.entries.forEach { tool ->
                 val icon = when (tool) {
                     FxWorkspaceTool.VIEW -> Icons.Rounded.Compare
+                    FxWorkspaceTool.PAN -> Icons.Rounded.PanTool
                     FxWorkspaceTool.LASSO -> Icons.Rounded.Gesture
                     FxWorkspaceTool.RECT_SELECT -> Icons.Rounded.CropFree
                     FxWorkspaceTool.STROKE_PICK -> Icons.Rounded.NearMe
                     FxWorkspaceTool.BRUSH -> Icons.Rounded.Brush
+                    FxWorkspaceTool.PAINT_FILL -> Icons.Rounded.FormatColorFill
+                    FxWorkspaceTool.EYEDROPPER -> Icons.Rounded.Colorize
                     FxWorkspaceTool.ERASER -> Icons.Rounded.AutoFixNormal
                     FxWorkspaceTool.MOVE -> Icons.Rounded.OpenWith
                 }
                 val accent = when (tool) {
-                    FxWorkspaceTool.VIEW -> OnionPrevBlue
+                    FxWorkspaceTool.VIEW, FxWorkspaceTool.PAN -> OnionPrevBlue
                     FxWorkspaceTool.LASSO, FxWorkspaceTool.RECT_SELECT, FxWorkspaceTool.STROKE_PICK -> FX_EMERALD
                     FxWorkspaceTool.BRUSH -> BrandPink
+                    FxWorkspaceTool.PAINT_FILL -> FX_EMERALD
+                    FxWorkspaceTool.EYEDROPPER -> Color(brushColorArgb)
                     FxWorkspaceTool.ERASER -> FX_AMBER
                     FxWorkspaceTool.MOVE -> OnionPrevBlue
                 }
@@ -237,6 +251,60 @@ fun FxWorkspaceToolBar(
                             modifier = Modifier.size(14.dp),
                         )
                         Text("Undo", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    }
+                }
+            }
+
+            if (canRedoSession) {
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = StudioSurfaceHigh,
+                    border = BorderStroke(1.dp, StudioOutlineSubtle),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable(onClick = onRedoSession)
+                        .testTag("fx_session_redo_btn"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.Redo,
+                            contentDescription = "Redo FX studio edit",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text("Redo", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    }
+                }
+            }
+
+            if (canRedoSession) {
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = StudioSurfaceHigh,
+                    border = BorderStroke(1.dp, StudioOutlineSubtle),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable(onClick = onRedoSession)
+                        .testTag("fx_session_redo_btn"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.Redo,
+                            contentDescription = "Redo FX studio edit",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text("Redo", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                     }
                 }
             }
@@ -336,6 +404,12 @@ fun FxWorkspaceToolBar(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (activeTool == FxWorkspaceTool.BRUSH) {
+                            CustomColorPickerSwatchButton(
+                                currentColorArgb = brushColorArgb,
+                                onClick = onOpenColorPicker,
+                                testTag = "fx_brush_color_picker_btn",
+                                contentDescription = "Pick custom brush color",
+                            )
                             FX_QUICK_PAINT_COLORS.forEach { argb ->
                                 val sel = brushColorArgb == argb
                                 Box(
@@ -368,6 +442,46 @@ fun FxWorkspaceToolBar(
                             ),
                             modifier = Modifier.width(105.dp),
                         )
+                    }
+                    if (activeTool == FxWorkspaceTool.BRUSH) {
+                        val quickPresets = listOf(
+                            Triple("Fine Ink", BrushStyle.PEN, 0.007f),
+                            Triple("Bold Ink", BrushStyle.MARKER, 0.022f),
+                            Triple("Soft Glow", BrushStyle.AIRBRUSH, 0.036f),
+                            Triple("Wash", BrushStyle.WATERCOLOR_WASH, 0.045f),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Presets:", fontSize = 9.sp, color = TextSecondary, fontWeight = FontWeight.Medium)
+                            quickPresets.forEach { (label, style, size) ->
+                                val isPresetMatch = brushStyle == style && kotlin.math.abs(brushSizeNorm - size) < 0.004f
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isPresetMatch) BrandPink.copy(alpha = 0.24f) else StudioSurfaceHigh,
+                                    border = BorderStroke(0.8.dp, if (isPresetMatch) BrandPink else StudioOutlineSubtle),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            onSelectBrushStyle(style)
+                                            onChangeBrushSize(size)
+                                        }
+                                        .testTag("fx_brush_preset_${label.lowercase().replace(' ', '_')}"),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = if (isPresetMatch) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isPresetMatch) BrandPink else TextPrimary,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                     // Row 2: Opacity & Smooth (stabilizer) parity sliders
                     Row(
@@ -450,6 +564,117 @@ fun FxWorkspaceToolBar(
                         }
                     }
                 }
+            }
+            FxWorkspaceTool.PAINT_FILL -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CustomColorPickerSwatchButton(
+                            currentColorArgb = brushColorArgb,
+                            onClick = onOpenColorPicker,
+                            testTag = "fx_paint_fill_color_picker_btn",
+                            contentDescription = "Pick custom paint fill color",
+                        )
+                        FX_QUICK_PAINT_COLORS.forEach { argb ->
+                            val sel = brushColorArgb == argb
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(if (sel) 22.dp else 18.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .border(if (sel) 2.dp else 1.dp, if (sel) Color.White else StudioOutline, CircleShape)
+                                    .clickable { onSelectBrushColor(argb) },
+                            )
+                        }
+                        Text(
+                            text = "Tap an area to fill",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = FX_EMERALD,
+                            modifier = Modifier.padding(start = 4.dp),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Opac ${(brushOpacity * 100).roundToInt()}%", fontSize = 9.5.sp, fontFamily = MonoFontFamily, color = TextSecondary)
+                        Slider(
+                            value = brushOpacity.coerceIn(0.05f, 1f),
+                            onValueChange = onChangeBrushOpacity,
+                            valueRange = 0.05f..1f,
+                            colors = SliderDefaults.colors(thumbColor = FX_EMERALD, activeTrackColor = FX_EMERALD, inactiveTrackColor = StudioOutlineSubtle),
+                            modifier = Modifier.weight(1f).testTag("fx_fill_opacity_slider"),
+                        )
+                        Text("Tol $fillTolerance", fontSize = 9.5.sp, fontFamily = MonoFontFamily, color = OnionPrevBlue)
+                        Slider(
+                            value = fillTolerance.toFloat().coerceIn(8f, 120f),
+                            onValueChange = { onChangeFillTolerance(it.roundToInt()) },
+                            valueRange = 8f..120f,
+                            colors = SliderDefaults.colors(thumbColor = OnionPrevBlue, activeTrackColor = OnionPrevBlue, inactiveTrackColor = StudioOutlineSubtle),
+                            modifier = Modifier.weight(1f).testTag("fx_fill_tolerance_slider"),
+                        )
+                    }
+                }
+            }
+            FxWorkspaceTool.EYEDROPPER -> {
+                val hex = remember(brushColorArgb) {
+                    String.format("#%06X", (brushColorArgb and 0x00FFFFFFL))
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = StudioSurfaceHigh,
+                    border = BorderStroke(1.dp, Color(brushColorArgb).copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("fx_eyedropper_hex_chip"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color(brushColorArgb))
+                                .border(1.5.dp, Color.White, CircleShape),
+                        )
+                        Text(
+                            text = "Sampled $hex",
+                            fontSize = 11.sp,
+                            fontFamily = MonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary,
+                        )
+                        Text(
+                            text = "· Tap/drag stage",
+                            fontSize = 10.sp,
+                            color = TextSecondary,
+                        )
+                    }
+                }
+            }
+            FxWorkspaceTool.PAN -> {
+                Text(
+                    text = "Drag with 1 finger to pan, or pinch with 2 fingers on any tool to zoom & pan.",
+                    fontSize = 10.sp,
+                    color = OnionPrevBlue,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                )
             }
             else -> Unit
         }

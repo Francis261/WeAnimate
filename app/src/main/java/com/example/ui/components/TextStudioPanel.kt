@@ -132,6 +132,7 @@ fun TextInspectorContent(
     onEditSelectedText: () -> Unit,
     onClearSelection: () -> Unit,
 ) {
+    var showFxColorPicker by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Compact contextual header showing selected text status or default-style hint
         if (selectedText != null) {
@@ -343,6 +344,13 @@ fun TextInspectorContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("FX Color", fontSize = 11.sp, color = TextSecondary, modifier = Modifier.padding(end = 6.dp))
+                    CustomColorPickerSwatchButton(
+                        currentColorArgb = effectColorArgb,
+                        onClick = { showFxColorPicker = true },
+                        testTag = "text_fx_custom_color_picker_btn",
+                        contentDescription = "Pick custom text FX color",
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
                     TEXT_SWATCH_COLORS.forEach { hex ->
                         val active = (hex and 0xFFFFFFL) == (effectColorArgb and 0xFFFFFFL)
                         Box(
@@ -372,6 +380,19 @@ fun TextInspectorContent(
                 TextSliderRow("Opacity", "${(opacity * 100).roundToInt()}%", opacity, 0.1f..1f, onOpacityChange)
             }
         }
+    }
+    if (showFxColorPicker) {
+        ColorPickerDialog(
+            initialColorArgb = effectColorArgb,
+            savedPalette = TEXT_SWATCH_COLORS,
+            onDismiss = { showFxColorPicker = false },
+            onColorSelected = {
+                onSelectEffectColor(it)
+                showFxColorPicker = false
+            },
+            onSaveToPalette = {},
+            onRemoveFromPalette = {},
+        )
     }
 }
 

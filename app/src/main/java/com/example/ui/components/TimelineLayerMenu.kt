@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.BrushTrackerTag
 import com.example.data.model.LayerData
 import com.example.ui.theme.BrandPink
 import com.example.ui.theme.MonoFontFamily
@@ -103,6 +105,8 @@ fun LayerMoreOptionsButton(
     onOpenOrganize: () -> Unit,
     onToggleVisibility: () -> Unit,
     onDelete: () -> Unit,
+    assignedTag: BrushTrackerTag? = null,
+    onOpenTagPicker: (() -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -178,6 +182,31 @@ fun LayerMoreOptionsButton(
                 },
                 modifier = Modifier.testTag("layer_menu_organize_$layerIndex"),
             )
+            if (onOpenTagPicker != null) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = assignedTag?.let { "Tag: ${it.name}" } ?: "Set Tag",
+                            color = assignedTag?.let { Color(it.badgeColorArgb) } ?: TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = if (assignedTag != null) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.Label,
+                            contentDescription = null,
+                            tint = assignedTag?.let { Color(it.badgeColorArgb) } ?: TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onOpenTagPicker()
+                    },
+                    modifier = Modifier.testTag("layer_menu_tag_$layerIndex"),
+                )
+            }
             DropdownMenuItem(
                 text = { Text(if (layer.isVisible) "Hide" else "Unhide", color = TextPrimary, fontSize = 13.sp) },
                 leadingIcon = {
@@ -237,6 +266,8 @@ fun OrganizeLayerDialog(
     onMoveDown: () -> Unit,
     onToggleVisibility: () -> Unit,
     onToggleViewDrawings: () -> Unit,
+    assignedTag: BrushTrackerTag? = null,
+    onOpenTagPicker: (() -> Unit)? = null,
 ) {
     var draftName by remember(layer.id, layer.name) { mutableStateOf(layer.name) }
     val canMoveUp = layerIndex < totalLayers - 1 // higher index renders on top in the stack
@@ -394,6 +425,60 @@ fun OrganizeLayerDialog(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                if (onOpenTagPicker != null) {
+                    val tagAccent = assignedTag?.let { Color(it.badgeColorArgb) } ?: OnionPrevBlue
+                    Surface(
+                        onClick = onOpenTagPicker,
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (assignedTag != null) tagAccent.copy(alpha = 0.16f) else StudioSurface,
+                        border = BorderStroke(1.dp, if (assignedTag != null) tagAccent else StudioOutline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("organize_layer_tag_btn"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Rounded.Label, contentDescription = null, tint = tagAccent, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = assignedTag?.let { "Tag: ${it.name}" } ?: "Assign Tag to Layer",
+                                color = if (assignedTag != null) TextPrimary else TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                if (onOpenTagPicker != null) {
+                    val tagAccent = assignedTag?.let { Color(it.badgeColorArgb) } ?: OnionPrevBlue
+                    Surface(
+                        onClick = onOpenTagPicker,
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (assignedTag != null) tagAccent.copy(alpha = 0.16f) else StudioSurface,
+                        border = BorderStroke(1.dp, if (assignedTag != null) tagAccent else StudioOutline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("organize_layer_tag_btn"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Rounded.Label, contentDescription = null, tint = tagAccent, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = assignedTag?.let { "Tag: ${it.name}" } ?: "Assign Tag to Layer",
+                                color = if (assignedTag != null) TextPrimary else TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }

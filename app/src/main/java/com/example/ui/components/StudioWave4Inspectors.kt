@@ -27,6 +27,10 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -221,17 +225,31 @@ fun GuidesInspectorContent(
 fun OnionSkinProInspectorContent(
     onion: OnionSkinConfig,
     onUpdateOnion: ((OnionSkinConfig) -> OnionSkinConfig) -> Unit,
+    savedPalette: List<Long> = emptyList(),
+    onSaveToPalette: (Long) -> Unit = {},
+    onRemoveFromPalette: (Long) -> Unit = {},
 ) {
     val prevPresets = listOf(0xFF00A6FFL, 0xFFFF3B6BL, 0xFFB07CFFL, 0xFFFF8C42L)
     val nextPresets = listOf(0xFF00C96EL, 0xFFFFD166L, 0xFF00E5FFL, 0xFFFF1F71L)
+    var pickingPrev by remember { mutableStateOf<Boolean?>(null) }
 
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
             Text("Past", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            CustomColorPickerSwatchButton(
+                currentColorArgb = onion.prevColorArgb,
+                onClick = { pickingPrev = true },
+                testTag = "onion_prev_custom_picker_btn",
+                contentDescription = "Pick custom previous onion skin color",
+            )
             prevPresets.forEach { col ->
                 val sel = onion.prevColorArgb == col
                 Box(
@@ -246,6 +264,12 @@ fun OnionSkinProInspectorContent(
             }
             Spacer(Modifier.width(4.dp))
             Text("Next", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            CustomColorPickerSwatchButton(
+                currentColorArgb = onion.nextColorArgb,
+                onClick = { pickingPrev = false },
+                testTag = "onion_next_custom_picker_btn",
+                contentDescription = "Pick custom next onion skin color",
+            )
             nextPresets.forEach { col ->
                 val sel = onion.nextColorArgb == col
                 Box(
@@ -263,6 +287,20 @@ fun OnionSkinProInspectorContent(
             checked = onion.enabled,
             onCheckedChange = { en -> onUpdateOnion { it.copy(enabled = en) } },
             colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = OnionPrevBlue),
+        )
+    }
+    pickingPrev?.let { isPrev ->
+        ColorPickerDialog(
+            initialColorArgb = if (isPrev) onion.prevColorArgb else onion.nextColorArgb,
+            savedPalette = savedPalette,
+            onDismiss = { pickingPrev = null },
+            onColorSelected = { col ->
+                onUpdateOnion {
+                    if (isPrev) it.copy(prevColorArgb = col) else it.copy(nextColorArgb = col)
+                }
+            },
+            onSaveToPalette = onSaveToPalette,
+            onRemoveFromPalette = onRemoveFromPalette,
         )
     }
 
@@ -324,8 +362,12 @@ fun GradientStyleRow(
     endColorArgb: Long,
     onSelectStyle: (GradientStyle) -> Unit,
     onPickEndColor: (Long) -> Unit,
+    savedPalette: List<Long> = emptyList(),
+    onSaveToPalette: (Long) -> Unit = {},
+    onRemoveFromPalette: (Long) -> Unit = {},
 ) {
     val endSwatches = listOf(0xFF00A6FFL, 0xFFFF1F71L, 0xFFFFD166L, 0xFF06D6A0L, 0xFF6B4CF6L, 0xFF16161DL, 0xFFFFFFFFL)
+    var showEndColorPicker by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -350,6 +392,12 @@ fun GradientStyleRow(
                     .background(Brush.horizontalGradient(listOf(Color(startColorArgb), Color(endColorArgb))))
                     .border(1.dp, Color.White.copy(alpha = 0.6f), RoundedCornerShape(6.dp)),
             )
+            CustomColorPickerSwatchButton(
+                currentColorArgb = endColorArgb,
+                onClick = { showEndColorPicker = true },
+                testTag = "gradient_end_custom_picker_btn",
+                contentDescription = "Pick custom gradient end color",
+            )
             endSwatches.forEach { col ->
                 val sel = col == endColorArgb
                 Box(
@@ -363,6 +411,16 @@ fun GradientStyleRow(
                 )
             }
         }
+    }
+    if (showEndColorPicker) {
+        ColorPickerDialog(
+            initialColorArgb = endColorArgb,
+            savedPalette = savedPalette,
+            onDismiss = { showEndColorPicker = false },
+            onColorSelected = onPickEndColor,
+            onSaveToPalette = onSaveToPalette,
+            onRemoveFromPalette = onRemoveFromPalette,
+        )
     }
 }
 

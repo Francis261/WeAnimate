@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Diamond
+import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Stop
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AudioTrackData
+import com.example.data.model.BrushTrackerTag
 import com.example.data.model.CameraKeyframe
 import com.example.data.model.LayerData
 import com.example.ui.theme.MonoFontFamily
@@ -246,6 +248,8 @@ fun ReferenceTimelineTrackRow(
     onToggleVisible: () -> Unit,
     onReplaceReference: () -> Unit,
     onRemoveReference: () -> Unit,
+    assignedTag: BrushTrackerTag? = null,
+    onOpenTagPicker: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val fileName = File(referenceImagePath).name.ifBlank { "Reference" }
@@ -352,6 +356,60 @@ fun ReferenceTimelineTrackRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (onOpenTagPicker != null) {
+                    val tagTint = assignedTag?.let { Color(it.badgeColorArgb) } ?: TextSecondary
+                    Surface(
+                        onClick = onOpenTagPicker,
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (assignedTag != null) tagTint.copy(alpha = 0.22f) else StudioSurfaceHigh,
+                        border = BorderStroke(0.5.dp, if (assignedTag != null) tagTint else StudioOutlineSubtle),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("reference_track_tag_btn"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                        ) {
+                            Icon(Icons.Rounded.Label, contentDescription = "Tag reference image", tint = tagTint, modifier = Modifier.size(10.dp))
+                            Text(
+                                text = assignedTag?.name ?: "Tag",
+                                fontSize = 7.5.sp,
+                                color = if (assignedTag != null) Color.White else TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (onOpenTagPicker != null) {
+                    val tagTint = assignedTag?.let { Color(it.badgeColorArgb) } ?: TextSecondary
+                    Surface(
+                        onClick = onOpenTagPicker,
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (assignedTag != null) tagTint.copy(alpha = 0.22f) else StudioSurfaceHigh,
+                        border = BorderStroke(0.5.dp, if (assignedTag != null) tagTint else StudioOutlineSubtle),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("reference_track_tag_btn"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                        ) {
+                            Icon(Icons.Rounded.Label, contentDescription = "Tag reference image", tint = tagTint, modifier = Modifier.size(10.dp))
+                            Text(
+                                text = assignedTag?.name ?: "Tag",
+                                fontSize = 7.5.sp,
+                                color = if (assignedTag != null) Color.White else TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = if (referenceVisible) "Visible · Replace" else "Hidden · Tap",
                     fontSize = 7.5.sp,
@@ -378,6 +436,8 @@ fun VoiceoverTimelineTrackRow(
     onRemove: () -> Unit,
     maxFrameOffset: Int = 120,
     onStartFrameOffsetCommit: ((Int) -> Unit)? = null,
+    assignedTag: BrushTrackerTag? = null,
+    onOpenTagPicker: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -520,6 +580,27 @@ fun VoiceoverTimelineTrackRow(
                 onStartFrameOffsetCommit = onStartFrameOffsetCommit,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
+            if (onOpenTagPicker != null) {
+                val tagTint = assignedTag?.let { Color(it.badgeColorArgb) } ?: TextSecondary
+                Spacer(Modifier.width(3.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (assignedTag != null) tagTint.copy(alpha = 0.24f) else StudioSurfaceHigh)
+                        .clickable(onClick = onOpenTagPicker)
+                        .testTag("voiceover_track_tag_btn"),
+                ) {
+                    Icon(
+                        Icons.Rounded.Label,
+                        contentDescription = assignedTag?.let { "Voiceover tag: ${it.name}" } ?: "Tag voiceover",
+                        tint = tagTint,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
         }
     }
 }

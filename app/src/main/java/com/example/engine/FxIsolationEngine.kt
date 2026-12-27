@@ -44,10 +44,13 @@ enum class FxViewMode(val label: String) {
  */
 enum class FxWorkspaceTool(val label: String) {
     VIEW("Wipe"),
+    PAN("Pan"),
     LASSO("Lasso"),
     RECT_SELECT("Box"),
     STROKE_PICK("Tap"),
-    BRUSH("Paint"),
+    BRUSH("Brush"),
+    PAINT_FILL("Paint"),
+    EYEDROPPER("Pick"),
     ERASER("Erase"),
     MOVE("Move"),
 }
@@ -1506,5 +1509,265 @@ object FxIsolationEngine {
         val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         out.setPixels(outPx, 0, width, 0, 0, width, height)
         return out
+    }
+
+    /**
+     * Focal-point zoom & pan math that anchors zooming directly under the pinch centroid
+     * instead of drifting toward the canvas center, while keeping the canvas comfortably reachable.
+     */
+    fun computeFocalZoomPan(
+        currentZoom: Float,
+        currentPanX: Float,
+        currentPanY: Float,
+        zoomFactor: Float,
+        panDeltaX: Float,
+        panDeltaY: Float,
+        centroidX: Float,
+        centroidY: Float,
+        viewportW: Float,
+        viewportH: Float,
+        minZoom: Float = 0.7f,
+        maxZoom: Float = 6.0f,
+    ): Triple<Float, Float, Float> {
+        val safeZoom = currentZoom.coerceIn(minZoom, maxZoom)
+        val nextZoom = (safeZoom * zoomFactor).coerceIn(minZoom, maxZoom)
+        val ratio = nextZoom / safeZoom
+        val cx = viewportW * 0.5f
+        val cy = viewportH * 0.5f
+        val relX = centroidX - cx
+        val relY = centroidY - cy
+        // Keep the canvas point currently beneath centroid stationary during scale
+        val rawPanX = relX - (relX - currentPanX) * ratio + panDeltaX
+        val rawPanY = relY - (relY - currentPanY) * ratio + panDeltaY
+        val maxPanX = max(viewportW * 0.6f, viewportW * nextZoom * 0.85f)
+        val maxPanY = max(viewportH * 0.6f, viewportH * nextZoom * 0.85f)
+        return Triple(
+            nextZoom,
+            rawPanX.coerceIn(-maxPanX, maxPanX),
+            rawPanY.coerceIn(-maxPanY, maxPanY),
+        )
+    }
+
+    /**
+     * Scanline BFS flood-fill inside FX Studio: renders the current working frame + pending strokes
+     * in layer-local space, fills the enclosed/matching color region at [tapCanvasNorm] with
+     * [fillColorArgb] (respecting optional [selectionMaskPolygons]), saves a tight transparent PNG,
+     * and returns a [StrokeElement] ready to append to the FX session's paint list.
+     */
+    fun floodFillWorkingFrameToElement(
+        layer: LayerData,
+        workingFrame: FrameData,
+        existingPaintStrokes: List<StrokeElement>,
+        frameIndex: Int,
+        resolvedTransform: LayerTransform,
+        tapCanvasNorm: NormalizedPoint,
+        fillColorArgb: Long,
+        opacity: Float,
+        canvasBackgroundArgb: Long,
+        selectionMaskPolygons: List<List<NormalizedPoint>>,
+        outputDir: File,
+        aspectRatio: Float = 16f / 9f,
+        tolerance: Int = 48,
+        fillSize: Int = 480,
+    ): StrokeElement? {
+        val safeW = fillSize.coerceIn(220, 640)
+        val safeH = (safeW / aspectRatio.coerceIn(0.5f, 2.2f)).roundToInt().coerceIn(180, 640)
+
+        val localTap = canvasNormToLayerLocal(tapCanvasNorm, resolvedTransform)
+        val sx = (localTap.x * safeW).roundToInt().coerceIn(0, safeW - 1)
+        val sy = (localTap.y * safeH).roundToInt().coerceIn(0, safeH - 1)
+
+        // Render layer-local composite so edges align pixel-for-pixel with working strokes
+        val compositeBmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+        val compCanvas = AndroidCanvas(compositeBmp)
+        compCanvas.drawColor(canvasBackgroundArgb.toInt())
+        val tempLayer = layer.copy(
+            effects = LayerEffectConfig(),
+            effectKeyframes = emptyList(),
+            frames = List(frameIndex + 1) { idx ->
+                if (idx == frameIndex) {
+                    workingFrame.copy(
+                        elements = workingFrame.elements + existingPaintStrokes,
+                        transform = LayerTransform(),
+                    )
+                } else FrameData()
+            },
+        )
+        CanvasRenderer.drawLayerFrame(
+            canvas = compCanvas,
+            layer = tempLayer,
+            frameIndex = frameIndex,
+            width = safeW.toFloat(),
+            height = safeH.toFloat(),
+            tintColorArgb = null,
+            alphaMultiplier = 1f,
+        )
+
+        val total = safeW * safeH
+        val srcPixels = IntArray(total)
+        compositeBmp.getPixels(srcPixels, 0, safeW, 0, 0, safeW, safeH)
+        compositeBmp.recycle()
+
+        // Optional selection polygon mask in layer-local space
+        val localPolys = selectionMaskPolygons.filter { it.size >= 3 }.map { poly ->
+            poly.map { canvasNormToLayerLocal(it, resolvedTransform) }
+        }
+        val allowMask: IntArray? = if (localPolys.isNotEmpty()) {
+            rasterizePolygonsMask(safeW, safeH, localPolys)
+        } else null
+
+        val startIdx = sy * safeW + sx
+        if (allowMask != null && allowMask[startIdx] == 0) return null
+
+        val targetColor = srcPixels[startIdx]
+        val tr = (targetColor shr 16) and 0xFF
+        val tg = (targetColor shr 8) and 0xFF
+        val tb = targetColor and 0xFF
+
+        val finalAlpha = (opacity.coerceIn(0.05f, 1f) * 255f).roundToInt().coerceIn(1, 255)
+        val fillRgb = (fillColorArgb.toInt() and 0x00FFFFFF) or (finalAlpha shl 24)
+
+        val visited = BooleanArray(total)
+        val queue = IntArray(total)
+        var head = 0
+        var tail = 0
+
+        fun matches(idx: Int): Boolean {
+            if (allowMask != null && allowMask[idx] == 0) return false
+            val color = srcPixels[idx]
+            val r = (color shr 16) and 0xFF
+            val g = (color shr 8) and 0xFF
+            val b = color and 0xFF
+            return abs(r - tr) <= tolerance && abs(g - tg) <= tolerance && abs(b - tb) <= tolerance
+        }
+
+        visited[startIdx] = true
+        queue[tail++] = startIdx
+
+        var filledCount = 0
+        while (head < tail) {
+            val idx = queue[head++]
+            val x = idx % safeW
+            val y = idx / safeW
+            filledCount++
+
+            var lx = x - 1
+            while (lx >= 0) {
+                val nIdx = y * safeW + lx
+                if (!visited[nIdx] && matches(nIdx)) {
+                    visited[nIdx] = true
+                    queue[tail++] = nIdx
+                    lx--
+                } else break
+            }
+            var rx = x + 1
+            while (rx < safeW) {
+                val nIdx = y * safeW + rx
+                if (!visited[nIdx] && matches(nIdx)) {
+                    visited[nIdx] = true
+                    queue[tail++] = nIdx
+                    rx++
+                } else break
+            }
+
+            val minSpan = lx + 1
+            val maxSpan = rx - 1
+            if (y > 0) {
+                val rowOff = (y - 1) * safeW
+                for (nx in minSpan..maxSpan) {
+                    val nIdx = rowOff + nx
+                    if (!visited[nIdx] && matches(nIdx)) {
+                        visited[nIdx] = true
+                        queue[tail++] = nIdx
+                    }
+                }
+            }
+            if (y < safeH - 1) {
+                val rowOff = (y + 1) * safeW
+                for (nx in minSpan..maxSpan) {
+                    val nIdx = rowOff + nx
+                    if (!visited[nIdx] && matches(nIdx)) {
+                        visited[nIdx] = true
+                        queue[tail++] = nIdx
+                    }
+                }
+            }
+        }
+        if (filledCount == 0) return null
+
+        val outPixels = IntArray(total)
+        var minX = safeW; var minY = safeH; var maxX = -1; var maxY = -1
+        for (y in 0 until safeH) {
+            val rowOff = y * safeW
+            for (x in 0 until safeW) {
+                val idx = rowOff + x
+                val inside = visited[idx] || (
+                    (allowMask == null || allowMask[idx] > 0) && (
+                        (x > 0 && visited[idx - 1]) ||
+                            (x < safeW - 1 && visited[idx + 1]) ||
+                            (y > 0 && visited[idx - safeW]) ||
+                            (y < safeH - 1 && visited[idx + safeW])
+                        )
+                    )
+                if (inside) {
+                    outPixels[idx] = fillRgb
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        if (maxX < minX || maxY < minY) return null
+
+        val cropW = (maxX - minX + 1).coerceAtLeast(1)
+        val cropH = (maxY - minY + 1).coerceAtLeast(1)
+        val fullOut = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+        fullOut.setPixels(outPixels, 0, safeW, 0, 0, safeW, safeH)
+        val cropped = Bitmap.createBitmap(fullOut, minX, minY, cropW, cropH)
+        fullOut.recycle()
+
+        if (!outputDir.exists()) outputDir.mkdirs()
+        val file = File(outputDir, "fx_fill_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.png")
+        val saved = runCatching {
+            FileOutputStream(file).use { cropped.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }.isSuccess
+        cropped.recycle()
+        if (!saved) return null
+
+        return StrokeElement(
+            id = UUID.randomUUID().toString(),
+            fillBitmapPath = file.absolutePath,
+            points = listOf(
+                NormalizedPoint(minX.toFloat() / safeW, minY.toFloat() / safeH),
+                NormalizedPoint((maxX + 1).toFloat() / safeW, (maxY + 1).toFloat() / safeH),
+            ),
+            colorArgb = fillColorArgb,
+            opacity = 1f,
+            groupId = FX_ISO_PAINT_GROUP,
+            label = "FX Paint Fill",
+        )
+    }
+
+    /**
+     * Samples an opaque RGB color from a rendered FX Studio stage bitmap at normalized canvas
+     * coordinates [0..1]. Falls back to [fallbackArgb] when the bitmap is missing or transparent.
+     */
+    fun sampleBitmapColorAt(
+        bitmap: Bitmap?,
+        canvasNorm: NormalizedPoint,
+        fallbackArgb: Long,
+    ): Long {
+        if (bitmap == null || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+            return (fallbackArgb and 0x00FFFFFFL) or 0xFF000000L
+        }
+        val px = (canvasNorm.x.coerceIn(0f, 1f) * (bitmap.width - 1)).roundToInt().coerceIn(0, bitmap.width - 1)
+        val py = (canvasNorm.y.coerceIn(0f, 1f) * (bitmap.height - 1)).roundToInt().coerceIn(0, bitmap.height - 1)
+        val pixel = bitmap.getPixel(px, py)
+        val alpha = android.graphics.Color.alpha(pixel)
+        if (alpha < 12) {
+            return (fallbackArgb and 0x00FFFFFFL) or 0xFF000000L
+        }
+        return (pixel.toLong() and 0x00FFFFFFL) or 0xFF000000L
     }
 }

@@ -43,7 +43,9 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FormatColorFill
+import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.NearMe
@@ -92,6 +94,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
+import com.example.data.model.BrushTrackerTag
 import com.example.data.model.FrameData
 import com.example.data.model.LayerData
 import com.example.data.model.StrokeElement
@@ -198,21 +201,31 @@ fun FrameContentsSheet(
     onExtractElementToNewLayer: (elementId: String) -> Unit,
     onSelectElementOnCanvas: (elementId: String) -> Unit,
     onDeleteElement: (elementId: String) -> Unit,
+    trackerTags: List<BrushTrackerTag> = emptyList(),
+    savedPalette: List<Long> = emptyList(),
+    onSaveToPalette: (Long) -> Unit = {},
+    onRemoveFromPalette: (Long) -> Unit = {},
+    onAssignElementTag: (elementId: String, tagId: String?) -> Unit = { _, _ -> },
 ) {
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     var activeFilter by remember { mutableStateOf(ContentFilter.ALL) }
+    var selectedTagFilterId by remember { mutableStateOf<String?>(null) }
     var expandedId by remember { mutableStateOf<String?>(null) }
     var renamingEl by remember { mutableStateOf<StrokeElement?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var recolorPickerEl by remember { mutableStateOf<StrokeElement?>(null) }
+    val tagById = remember(trackerTags) { trackerTags.associateBy { it.id } }
 
     // Top-to-bottom list represents front-to-back Z-order (index 0 = frontmost / highest Z-index)
     val allTopDown = remember(frame.elements, revision) { frame.elements.asReversed() }
-    val filteredTopDown = remember(allTopDown, activeFilter) {
-        allTopDown.filter { matchesFilter(it, activeFilter) }
+    val filteredTopDown = remember(allTopDown, activeFilter, selectedTagFilterId) {
+        allTopDown.filter { el ->
+            matchesFilter(el, activeFilter) && (selectedTagFilterId == null || el.trackerTagId == selectedTagFilterId)
+        }
     }
     val hiddenCount = remember(frame.elements, revision) { frame.elements.count { it.isHidden } }
-    val canDragReorder = activeFilter == ContentFilter.ALL && allTopDown.size > 1
+    val canDragReorder = activeFilter == ContentFilter.ALL && selectedTagFilterId == null && allTopDown.size > 1
 
     // Drag-to-reorder state (in top-down display indices)
     var draggingId by remember { mutableStateOf<String?>(null) }
@@ -342,6 +355,73 @@ fun FrameContentsSheet(
 
                 HorizontalDivider(color = StudioOutlineSubtle)
 
+                if (trackerTags.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val allSelected = selectedTagFilterId == null
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (allSelected) BrandPink.copy(alpha = 0.22f) else StudioSurfaceHigh,
+                            border = BorderStroke(1.dp, if (allSelected) BrandPink else StudioOutline),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { selectedTagFilterId = null }
+                                .testTag("frame_contents_tag_filter_all"),
+                        ) {
+                            Text(
+                                text = "All Tags",
+                                fontSize = 10.5.sp,
+                                fontWeight = if (allSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (allSelected) BrandPink else TextSecondary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                        trackerTags.forEach { tag ->
+                            val count = allTopDown.count { it.trackerTagId == tag.id }
+                            val tagCol = Color(tag.badgeColorArgb)
+                            val active = selectedTagFilterId == tag.id
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (active) tagCol.copy(alpha = 0.24f) else StudioSurfaceHigh,
+                                border = BorderStroke(1.dp, if (active) tagCol else StudioOutlineSubtle),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { selectedTagFilterId = if (active) null else tag.id }
+                                    .testTag("frame_contents_tag_filter_${tag.id}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(tagCol),
+                                    )
+                                    Text(
+                                        text = if (count > 0) "${tag.name} ($count)" else tag.name,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (active) TextPrimary else TextSecondary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = StudioOutlineSubtle)
+                }
+
                 if (filteredTopDown.isEmpty()) {
                     Box(
                         modifier = Modifier
@@ -456,6 +536,10 @@ fun FrameContentsSheet(
                                 },
                                 onOpacityChange = { op -> onSetElementOpacity(el.id, op) },
                                 onRecolor = { argb -> onRecolorElement(el.id, argb) },
+                                onOpenRecolorPicker = { recolorPickerEl = el },
+                                assignedTag = el.trackerTagId?.let { tagById[it] },
+                                allTrackerTags = trackerTags,
+                                onAssignTag = { tid -> onAssignElementTag(el.id, tid) },
                                 onToggleAlphaClip = { onToggleElementAlphaClip(el.id) },
                                 onStartRename = {
                                     renameText = el.label ?: frameElementDisplayName(el, zNumber)
@@ -585,6 +669,20 @@ fun FrameContentsSheet(
             }
         }
     }
+
+    recolorPickerEl?.let { target ->
+        ColorPickerDialog(
+            initialColorArgb = target.fillColorArgb ?: target.colorArgb,
+            savedPalette = savedPalette,
+            onDismiss = { recolorPickerEl = null },
+            onColorSelected = { argb ->
+                onRecolorElement(target.id, argb)
+                recolorPickerEl = null
+            },
+            onSaveToPalette = onSaveToPalette,
+            onRemoveFromPalette = onRemoveFromPalette,
+        )
+    }
 }
 
 @Composable
@@ -606,6 +704,10 @@ private fun FrameElementRowCard(
     onSolo: () -> Unit,
     onOpacityChange: (Float) -> Unit,
     onRecolor: (Long) -> Unit,
+    onOpenRecolorPicker: () -> Unit,
+    assignedTag: BrushTrackerTag?,
+    allTrackerTags: List<BrushTrackerTag>,
+    onAssignTag: (String?) -> Unit,
     onToggleAlphaClip: () -> Unit,
     onStartRename: () -> Unit,
     onDuplicate: () -> Unit,
@@ -713,6 +815,26 @@ private fun FrameElementRowCard(
                         if (el.isLocked) {
                             Icon(Icons.Rounded.Lock, contentDescription = "Locked", tint = BrandPinkSoft, modifier = Modifier.size(11.dp))
                         }
+                        if (assignedTag != null) {
+                            val tagCol = Color(assignedTag.badgeColorArgb)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(tagCol.copy(alpha = 0.2f))
+                                    .border(0.6.dp, tagCol.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    .testTag("frame_element_tag_badge_${el.id}"),
+                            ) {
+                                Text(
+                                    text = assignedTag.name,
+                                    color = tagCol,
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                     Spacer(Modifier.height(2.dp))
                     Text(
@@ -812,7 +934,7 @@ private fun FrameElementRowCard(
                         )
                     }
 
-                    // Recolor swatches (skip for eraser & raster cutout)
+                    // Recolor swatches + Custom Color Picker (skip for eraser & raster cutout)
                     if (!el.isEraser && el.fillBitmapPath == null) {
                         Row(
                             modifier = Modifier
@@ -822,6 +944,12 @@ private fun FrameElementRowCard(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(Icons.Rounded.FormatColorFill, contentDescription = "Recolor", tint = TextSecondary, modifier = Modifier.size(14.dp))
+                            CustomColorPickerSwatchButton(
+                                currentColorArgb = el.fillColorArgb ?: el.colorArgb,
+                                onClick = onOpenRecolorPicker,
+                                testTag = "frame_element_color_picker_${el.id}",
+                                contentDescription = "Pick custom recolor",
+                            )
                             INSPECTOR_RECOLOR_SWATCHES.forEach { argb ->
                                 val isCurrent = (el.fillColorArgb ?: el.colorArgb) == argb
                                 Box(
@@ -833,6 +961,67 @@ private fun FrameElementRowCard(
                                         .border(if (isCurrent) 2.dp else 1.dp, if (isCurrent) Color(0xFF00E5A3) else StudioOutline, CircleShape)
                                         .clickable { onRecolor(argb) },
                                 )
+                            }
+                        }
+                    }
+
+                    // Tag Tracker assignment row (assign / change / remove)
+                    if (allTrackerTags.isNotEmpty() || assignedTag != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.Label, contentDescription = "Tag", tint = Color(0xFF00E5A3), modifier = Modifier.size(14.dp))
+                            Text("Tag:", color = TextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+                            allTrackerTags.forEach { tag ->
+                                val selected = assignedTag?.id == tag.id
+                                val tagCol = Color(tag.badgeColorArgb)
+                                Surface(
+                                    onClick = { onAssignTag(if (selected) null else tag.id) },
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = if (selected) tagCol.copy(alpha = 0.25f) else StudioSurfaceHigh,
+                                    border = BorderStroke(1.dp, if (selected) tagCol else StudioOutlineSubtle),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("frame_element_assign_tag_${el.id}_${tag.id}"),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    ) {
+                                        Box(Modifier.size(6.dp).clip(CircleShape).background(tagCol))
+                                        Text(
+                                            text = tag.name,
+                                            color = if (selected) TextPrimary else TextSecondary,
+                                            fontSize = 10.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                            }
+                            if (assignedTag != null) {
+                                Surface(
+                                    onClick = { onAssignTag(null) },
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = StudioError.copy(alpha = 0.14f),
+                                    border = BorderStroke(0.8.dp, StudioError.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("frame_element_remove_tag_${el.id}"),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.LinkOff, contentDescription = "Remove tag", tint = StudioError, modifier = Modifier.size(12.dp))
+                                        Text("Clear", color = StudioError, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
                             }
                         }
                     }
