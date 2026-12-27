@@ -52,10 +52,16 @@ enum class ResponseCurve(val label: String) {
 enum class CursorShape(val label: String) {
     CROSSHAIR("Crosshair"),
     ARROW("Arrow"),
+    STYLUS_PEN("Pen Nib"),
+    POINTER_HAND("Pointer"),
     DOT("Dot"),
     RING("Ring"),
     PRECISION_RETICLE("Reticle"),
     BRUSH_OUTLINE("Brush"),
+    DIAMOND("Diamond"),
+    TARGET_SCOPE("Target"),
+    PLUS_THIN("Fine Plus"),
+    STAR_SPARK("Star"),
 }
 
 enum class ClickAction(val label: String) {
@@ -264,6 +270,17 @@ data class UniversalControllerSettings(
     val hapticFeedback: Boolean = true,
     val showCursor: Boolean = true,
     val visibleDuringPlayback: Boolean = false,
+    val cursorShape: CursorShape = CursorShape.CROSSHAIR,
+    val cursorSizeDp: Float = 26f,
+    val cursorStrokeWidthDp: Float = 1.8f,
+    val cursorOpacity: Float = 1.0f,
+    val cursorColorArgb: Long = 0xFFFF1F71L,
+    val useThemeColorForCursor: Boolean = true,
+    val showCursorCenterDot: Boolean = true,
+    val showCursorHalo: Boolean = true,
+    val showCursorToolBadge: Boolean = true,
+    val showCursorActiveRing: Boolean = true,
+    val cursorOffsetYDp: Float = 0f,
     val quickActionSlots: List<ControllerAction> = listOf(
         ControllerAction.DRAW,
         ControllerAction.ERASE,
@@ -614,6 +631,17 @@ object VirtualControllerJsonSerializer {
         put("hapticFeedback", c.hapticFeedback)
         put("showCursor", c.showCursor)
         put("visibleDuringPlayback", c.visibleDuringPlayback)
+        put("cursorShape", c.cursorShape.name)
+        put("cursorSizeDp", c.cursorSizeDp.toDouble())
+        put("cursorStrokeWidthDp", c.cursorStrokeWidthDp.toDouble())
+        put("cursorOpacity", c.cursorOpacity.toDouble())
+        put("cursorColorArgb", c.cursorColorArgb)
+        put("useThemeColorForCursor", c.useThemeColorForCursor)
+        put("showCursorCenterDot", c.showCursorCenterDot)
+        put("showCursorHalo", c.showCursorHalo)
+        put("showCursorToolBadge", c.showCursorToolBadge)
+        put("showCursorActiveRing", c.showCursorActiveRing)
+        put("cursorOffsetYDp", c.cursorOffsetYDp.toDouble())
         put("quickActionSlots", actionListToJson(c.quickActionSlots))
     }
 
@@ -630,6 +658,17 @@ object VirtualControllerJsonSerializer {
             hapticFeedback = o.optBoolean("hapticFeedback", d.hapticFeedback),
             showCursor = o.optBoolean("showCursor", d.showCursor),
             visibleDuringPlayback = o.optBoolean("visibleDuringPlayback", d.visibleDuringPlayback),
+            cursorShape = parseEnum(o.optString("cursorShape"), d.cursorShape),
+            cursorSizeDp = o.optDouble("cursorSizeDp", d.cursorSizeDp.toDouble()).toFloat().coerceIn(14f, 56f),
+            cursorStrokeWidthDp = o.optDouble("cursorStrokeWidthDp", d.cursorStrokeWidthDp.toDouble()).toFloat().coerceIn(1f, 4f),
+            cursorOpacity = o.optDouble("cursorOpacity", d.cursorOpacity.toDouble()).toFloat().coerceIn(0.3f, 1f),
+            cursorColorArgb = o.optLong("cursorColorArgb", d.cursorColorArgb),
+            useThemeColorForCursor = o.optBoolean("useThemeColorForCursor", d.useThemeColorForCursor),
+            showCursorCenterDot = o.optBoolean("showCursorCenterDot", d.showCursorCenterDot),
+            showCursorHalo = o.optBoolean("showCursorHalo", d.showCursorHalo),
+            showCursorToolBadge = o.optBoolean("showCursorToolBadge", d.showCursorToolBadge),
+            showCursorActiveRing = o.optBoolean("showCursorActiveRing", d.showCursorActiveRing),
+            cursorOffsetYDp = o.optDouble("cursorOffsetYDp", d.cursorOffsetYDp.toDouble()).toFloat().coerceIn(-36f, 36f),
             quickActionSlots = actionListFromJson(o.optJSONArray("quickActionSlots"), d.quickActionSlots),
         )
     }

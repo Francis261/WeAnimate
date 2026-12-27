@@ -680,6 +680,24 @@ object AnimationJsonSerializer {
                 if (sym.isPinned) put("pin", true)
                 if (!sym.imagePath.isNullOrBlank()) put("imagePath", sym.imagePath)
                 put("elements", elArr)
+                if (sym.frames.isNotEmpty()) {
+                    val fArr = JSONArray()
+                    for (f in sym.frames) {
+                        val fEls = JSONArray()
+                        for (el in f.elements) fEls.put(strokeToJson(el))
+                        fArr.put(JSONObject().apply {
+                            put("id", f.id)
+                            put("holdCount", f.holdCount)
+                            if (f.label.isNotBlank()) put("label", f.label)
+                            if (!f.backgroundImagePath.isNullOrBlank()) put("backgroundImagePath", f.backgroundImagePath)
+                            put("elements", fEls)
+                        })
+                    }
+                    put("frames", fArr)
+                    put("fps", sym.fps)
+                }
+                put("transparentBg", sym.isTransparentBg)
+                sym.backgroundColorArgb?.let { put("bgArgb", it) }
             })
         }
         return arr.toString()
@@ -692,6 +710,25 @@ object AnimationJsonSerializer {
                 val obj = arr.optJSONObject(i) ?: continue
                 val elArr = obj.optJSONArray("elements") ?: JSONArray()
                 val els = List(elArr.length()) { k -> strokeFromJson(elArr.getJSONObject(k)) }
+                val framesArr = obj.optJSONArray("frames")
+                val parsedFrames = if (framesArr != null) {
+                    buildList {
+                        for (j in 0 until framesArr.length()) {
+                            val fObj = framesArr.optJSONObject(j) ?: continue
+                            val fElArr = fObj.optJSONArray("elements") ?: JSONArray()
+                            val fEls = List(fElArr.length()) { k -> strokeFromJson(fElArr.getJSONObject(k)) }
+                            add(
+                                FrameData(
+                                    id = fObj.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
+                                    elements = fEls,
+                                    backgroundImagePath = fObj.optString("backgroundImagePath", "").takeIf { it.isNotBlank() },
+                                    holdCount = fObj.optInt("holdCount", 1).coerceIn(1, 8),
+                                    label = fObj.optString("label", ""),
+                                )
+                            )
+                        }
+                    }
+                } else emptyList()
                 add(
                     SymbolItem(
                         id = obj.optString("id"),
@@ -702,6 +739,10 @@ object AnimationJsonSerializer {
                         tags = obj.optString("tags", ""),
                         isPinned = obj.optBoolean("pin", false),
                         imagePath = obj.optString("imagePath", "").takeIf { it.isNotBlank() },
+                        frames = parsedFrames,
+                        fps = obj.optInt("fps", 12).coerceIn(1, 60),
+                        isTransparentBg = obj.optBoolean("transparentBg", true),
+                        backgroundColorArgb = if (obj.has("bgArgb")) obj.optLong("bgArgb") else null,
                     )
                 )
             }
@@ -821,6 +862,8 @@ object AnimationJsonSerializer {
         if (el.gradientEndColorArgb != null) eObj.put("gec", el.gradientEndColorArgb)
         if (el.groupId != null) eObj.put("gid", el.groupId)
         if (el.isLocked) eObj.put("lk", true)
+        if (el.isHidden) eObj.put("hdn", true)
+        if (!el.label.isNullOrBlank()) eObj.put("lbl", el.label)
         if (el.brushStyle == BrushStyle.BLUR_BRUSH || kotlin.math.abs(el.blurStrength - 0.65f) > 0.01f) {
             eObj.put("blr", round4(el.blurStrength.coerceIn(0.1f, 1f)))
         }
@@ -916,6 +959,8 @@ object AnimationJsonSerializer {
             blurStrength = eObj.optDouble("blr", 0.65).toFloat().coerceIn(0.1f, 1f),
             groupId = if (eObj.has("gid")) eObj.optString("gid").takeIf { it.isNotBlank() } else null,
             isLocked = eObj.optBoolean("lk", false),
+            isHidden = eObj.optBoolean("hdn", false),
+            label = if (eObj.has("lbl")) eObj.optString("lbl").takeIf { it.isNotBlank() } else null,
         )
     }
 

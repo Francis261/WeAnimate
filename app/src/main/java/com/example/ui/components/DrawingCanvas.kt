@@ -77,7 +77,11 @@ import com.example.data.model.VirtualControllerStore
 import com.example.engine.DrawingControllerManager
 import com.example.engine.LassoEngine
 import com.example.engine.SceneSequenceEngine
+import com.example.engine.SelectionHitTarget
+import com.example.engine.SelectionInteractionEngine
 import com.example.ui.components.vdc.VirtualCanvasCursorLayer
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.delay
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.pow
@@ -116,13 +120,16 @@ fun computeCanvasPanBounds(
     containerW: Float,
     containerH: Float,
     zoom: Float,
+    allowExtendedMargin: Boolean = false,
 ): Pair<Float, Float> {
     val safeZoom = zoom.coerceIn(CANVAS_MIN_ZOOM, CANVAS_MAX_ZOOM)
     val overflowX = ((canvasW * safeZoom) - containerW).coerceAtLeast(0f) * 0.5f
     val overflowY = ((canvasH * safeZoom) - containerH).coerceAtLeast(0f) * 0.5f
     val marginFactor = (safeZoom - 0.85f).coerceAtLeast(0f)
-    val maxPanX = (overflowX + canvasW * 0.35f * marginFactor).coerceAtLeast(0f)
-    val maxPanY = (overflowY + canvasH * 0.35f * marginFactor).coerceAtLeast(0f)
+    val extraX = if (allowExtendedMargin) canvasW * 0.75f * safeZoom else 0f
+    val extraY = if (allowExtendedMargin) canvasH * 0.75f * safeZoom else 0f
+    val maxPanX = (overflowX + canvasW * 0.35f * marginFactor + extraX).coerceAtLeast(0f)
+    val maxPanY = (overflowY + canvasH * 0.35f * marginFactor + extraY).coerceAtLeast(0f)
     return maxPanX to maxPanY
 }
 
@@ -176,6 +183,8 @@ fun InteractiveAnimationCanvas(
     selectMode: SelectMode,
     selectedElementId: String?,
     selectedElementIds: Set<String> = emptySet(),
+    selectedLassoPolygon: List<NormalizedPoint> = emptyList(),
+    selectionMoveOnly: Boolean = false,
     isPlaying: Boolean,
     isFullscreen: Boolean,
     revision: Int,
@@ -243,6 +252,11 @@ fun InteractiveAnimationCanvas(
     val currentSelectMode by rememberUpdatedState(selectMode)
     val currentSelectedId by rememberUpdatedState(selectedElementId)
     val currentSelectedIds by rememberUpdatedState(selectedElementIds)
+    val currentSelectedLassoPolygon by rememberUpdatedState(selectedLassoPolygon)
+    val currentSelectionMoveOnly by rememberUpdatedState(selectionMoveOnly)
+    val currentSoloLayerIdx by rememberUpdatedState(soloLayerIndex)
+    val currentFlipH by rememberUpdatedState(flipHorizontal)
+    val currentFlipV by rememberUpdatedState(flipVertical)
     val currentProject by rememberUpdatedState(project)
     val currentFrameIdx by rememberUpdatedState(currentFrameIndex)
     val currentLayerIdx by rememberUpdatedState(activeLayerIndex)
@@ -270,10 +284,35 @@ fun InteractiveAnimationCanvas(
     val currentOnThreeFingerRedo by rememberUpdatedState(onThreeFingerRedo)
     val currentOnActiveStrokeChange by rememberUpdatedState(onActiveStrokeChange)
     val currentPanMode by rememberUpdatedState(panModeEnabled && !isPlaying)
+    val densityPx = LocalDensity.current.density
 
     val liveCompositeStroke = activeStroke ?: virtualControllerManager?.activeVirtualStroke
     LaunchedEffect(liveCompositeStroke) {
         currentOnActiveStrokeChange(liveCompositeStroke)
+    }
+
+    val activeSelIdsForOverlay = remember(selectedElementId, selectedElementIds) {
+        buildSet {
+            selectedElementId?.let { add(it) }
+            addAll(selectedElementIds)
+        }
+    }
+    var activeDragTarget by remember { mutableStateOf(SelectionHitTarget.NONE) }
+    var dragDeltaPx by remember { mutableStateOf(Offset.Zero) }
+    var dragScaleFactor by remember { mutableFloatStateOf(1f) }
+    var dragAngleDeg by remember { mutableFloatStateOf(0f) }
+    var lastDragScreenPos by remember { mutableStateOf<Offset?>(null) }
+
+    var marchingAntsPhase by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(selectedLassoPolygon.size >= 3 || activeSelIdsForOverlay.isNotEmpty(), isPlaying) {
+        if ((selectedLassoPolygon.size >= 3 || activeSelIdsForOverlay.isNotEmpty()) && !isPlaying) {
+            while (true) {
+                marchingAntsPhase = (marchingAntsPhase - 1.6f) % 14f
+                delay(55L)
+            }
+        } else {
+            marchingAntsPhase = 0f
+        }
     }
 
     val outerPad = if (isFullscreen) 0.dp else 2.dp
@@ -284,6 +323,57 @@ fun InteractiveAnimationCanvas(
     var containerH by remember { mutableFloatStateOf(1f) }
     var measuredCanvasW by remember { mutableFloatStateOf(600f) }
     var measuredCanvasH by remember { mutableFloatStateOf(600f) }
+
+    // Smooth edge auto-panning when dragging a cut-out or selected artwork close to any viewport edge
+    LaunchedEffect(activeDragTarget, isPlaying) {
+        if ((activeDragTarget == SelectionHitTarget.MOVE || activeDragTarget == SelectionHitTarget.MOVE_HANDLE) && !isPlaying) {
+            var lastTickNs = System.nanoTime()
+            while (true) {
+                delay(16L)
+                val nowNs = System.nanoTime()
+                val dt = ((nowNs - lastTickNs) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                lastTickNs = nowNs
+                val ptr = lastDragScreenPos ?: continue
+                val (vx, vy) = SelectionInteractionEngine.computeAutoPanVelocityPxPerSec(
+                    touchX = ptr.x,
+                    touchY = ptr.y,
+                    containerW = containerW,
+                    containerH = containerH,
+                    density = densityPx,
+                )
+                if (vx != 0f || vy != 0f) {
+                    val panDx = vx * dt
+                    val panDy = vy * dt
+                    val z = currentZoom
+                    val (maxPanX, maxPanY) = computeCanvasPanBounds(
+                        measuredCanvasW, measuredCanvasH, containerW, containerH, z,
+                        allowExtendedMargin = true,
+                    )
+                    val curP = currentPan
+                    val nextP = Offset(
+                        x = (curP.x + panDx).coerceIn(-maxPanX, maxPanX),
+                        y = (curP.y + panDy).coerceIn(-maxPanY, maxPanY),
+                    )
+                    val appliedPanDx = nextP.x - curP.x
+                    val appliedPanDy = nextP.y - curP.y
+                    if (kotlin.math.abs(appliedPanDx) > 0.05f || kotlin.math.abs(appliedPanDy) > 0.05f) {
+                        currentOnZoomPanChange(z, nextP)
+                        val (cdx, cdy) = SelectionInteractionEngine.screenDeltaToCanvasNorm(
+                            dxPx = -appliedPanDx,
+                            dyPx = -appliedPanDy,
+                            canvasW = measuredCanvasW,
+                            canvasH = measuredCanvasH,
+                            zoom = z,
+                            flipHorizontal = currentFlipH,
+                            flipVertical = currentFlipV,
+                        )
+                        currentOnSelectDrag(cdx, cdy)
+                        dragDeltaPx = Offset(dragDeltaPx.x - appliedPanDx, dragDeltaPx.y - appliedPanDy)
+                    }
+                }
+            }
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -309,12 +399,123 @@ fun InteractiveAnimationCanvas(
                     val isSingleFingerPan = currentPanMode || (currentStylusOnly && down.type != PointerType.Stylus)
                     var singlePanMoved = false
 
+                    // Unclipped, viewport-space selection manipulation (Move / Move Pill / Resize / Rotate)
+                    // Runs before the clipped Canvas so cut-outs near or outside edges stay 100% grabbable
+                    // and follow touch, stylus, and mouse 1:1 across any zoom or flip!
+                    val outerSelIds = buildSet {
+                        currentSelectedId?.let { add(it) }
+                        addAll(currentSelectedIds)
+                    }
+                    var outerTarget = SelectionHitTarget.NONE
+                    var outerPivotNormX = 0.5f
+                    var outerPivotNormY = 0.5f
+                    var outerCenterScreenX = containerW * 0.5f
+                    var outerCenterScreenY = containerH * 0.5f
+                    var outerLastScreenPos = down.position
+                    var outerDragCheckpoint = false
+
+                    if (!isSingleFingerPan && currentTool == DrawingTool.SELECT &&
+                        currentSelectMode != SelectMode.LAYER && outerSelIds.isNotEmpty()
+                    ) {
+                        val selUnlocked = currentProject.layers.none { layer ->
+                            layer.isVisible &&
+                                layer.frames.getOrNull(currentFrameIdx)?.elements?.any { it.id in outerSelIds && it.isLocked } == true
+                        }
+                        if (selUnlocked) {
+                            val activeFrame = currentProject.layers.getOrNull(currentLayerIdx)?.frames?.getOrNull(currentFrameIdx)
+                            val isSingleText = outerSelIds.size == 1 &&
+                                activeFrame?.elements?.firstOrNull { it.id in outerSelIds }?.textContent != null
+                            val b = CanvasRenderer.computeProjectSelectionBounds(
+                                currentProject,
+                                currentFrameIdx,
+                                outerSelIds,
+                                currentSoloLayerIdx,
+                            )
+                            if (b != null) {
+                                val layout = SelectionInteractionEngine.computeHandleLayout(
+                                    boundsNorm = b,
+                                    canvasW = measuredCanvasW,
+                                    canvasH = measuredCanvasH,
+                                    containerW = containerW,
+                                    containerH = containerH,
+                                    zoom = currentZoom,
+                                    panX = currentPan.x,
+                                    panY = currentPan.y,
+                                    flipHorizontal = currentFlipH,
+                                    flipVertical = currentFlipV,
+                                    density = densityPx,
+                                )
+                                val lassoScreen = SelectionInteractionEngine.lassoToScreenPoints(
+                                    lassoNorm = currentSelectedLassoPolygon,
+                                    canvasW = measuredCanvasW,
+                                    canvasH = measuredCanvasH,
+                                    containerW = containerW,
+                                    containerH = containerH,
+                                    zoom = currentZoom,
+                                    panX = currentPan.x,
+                                    panY = currentPan.y,
+                                    flipHorizontal = currentFlipH,
+                                    flipVertical = currentFlipV,
+                                )
+                                val (downNormX, downNormY) = SelectionInteractionEngine.screenToCanvasNorm(
+                                    screenX = down.position.x,
+                                    screenY = down.position.y,
+                                    canvasW = measuredCanvasW,
+                                    canvasH = measuredCanvasH,
+                                    containerW = containerW,
+                                    containerH = containerH,
+                                    zoom = currentZoom,
+                                    panX = currentPan.x,
+                                    panY = currentPan.y,
+                                    flipHorizontal = currentFlipH,
+                                    flipVertical = currentFlipV,
+                                )
+                                val directHit = SelectionInteractionEngine.hasDirectSelectedElementHit(
+                                    project = currentProject,
+                                    frameIndex = currentFrameIdx,
+                                    normX = downNormX,
+                                    normY = downNormY,
+                                    selectedIds = outerSelIds,
+                                    soloLayerIndex = currentSoloLayerIdx,
+                                )
+                                val hit = SelectionInteractionEngine.hitTestSelection(
+                                    touchX = down.position.x,
+                                    touchY = down.position.y,
+                                    layout = layout,
+                                    selectedLassoScreenPoly = lassoScreen,
+                                    density = densityPx,
+                                    allowResizeAndRotate = !isSingleText,
+                                    moveOnlyLocked = currentSelectionMoveOnly,
+                                    hasDirectElementHit = directHit,
+                                )
+                                if (hit != SelectionHitTarget.NONE) {
+                                    outerTarget = hit
+                                    outerPivotNormX = b.centerX()
+                                    outerPivotNormY = b.centerY()
+                                    outerCenterScreenX = layout.centerXPx
+                                    outerCenterScreenY = layout.centerYPx
+                                    activeDragTarget = hit
+                                    dragDeltaPx = Offset.Zero
+                                    dragScaleFactor = 1f
+                                    dragAngleDeg = 0f
+                                    lastDragScreenPos = down.position
+                                    down.consume()
+                                }
+                            }
+                        }
+                    }
+
                     while (true) {
                         val event = awaitPointerEvent(pass = PointerEventPass.Initial)
                         val pressed = event.changes.filter { it.pressed }
                         if (pressed.size > maxPtrCount) maxPtrCount = pressed.size
 
                         if (pressed.size >= 2) {
+                            if (outerTarget != SelectionHitTarget.NONE) {
+                                outerTarget = SelectionHitTarget.NONE
+                                activeDragTarget = SelectionHitTarget.NONE
+                                lastDragScreenPos = null
+                            }
                             if (!isMultiTouch) {
                                 isMultiTouch = true
                                 gestureZoom = currentZoom
@@ -361,6 +562,76 @@ fun InteractiveAnimationCanvas(
                                 currentOnZoomPanChange(nextZ, nextP)
                             }
                             event.changes.forEach { it.consume() }
+                        } else if (outerTarget != SelectionHitTarget.NONE && !isMultiTouch && pressed.size == 1) {
+                            val ch = pressed.first()
+                            val pos = ch.position
+                            lastDragScreenPos = pos
+                            when (outerTarget) {
+                                SelectionHitTarget.MOVE, SelectionHitTarget.MOVE_HANDLE -> {
+                                    val dxPx = pos.x - outerLastScreenPos.x
+                                    val dyPx = pos.y - outerLastScreenPos.y
+                                    if (hypot(dxPx, dyPx) >= 0.8f) {
+                                        if (!outerDragCheckpoint) {
+                                            currentOnDragStart()
+                                            outerDragCheckpoint = true
+                                        }
+                                        val (cdx, cdy) = SelectionInteractionEngine.screenDeltaToCanvasNorm(
+                                            dxPx = dxPx,
+                                            dyPx = dyPx,
+                                            canvasW = measuredCanvasW,
+                                            canvasH = measuredCanvasH,
+                                            zoom = currentZoom,
+                                            flipHorizontal = currentFlipH,
+                                            flipVertical = currentFlipV,
+                                        )
+                                        currentOnSelectDrag(cdx, cdy)
+                                        dragDeltaPx = Offset(dragDeltaPx.x + dxPx, dragDeltaPx.y + dyPx)
+                                        outerLastScreenPos = pos
+                                    }
+                                }
+                                SelectionHitTarget.RESIZE_TL,
+                                SelectionHitTarget.RESIZE_TR,
+                                SelectionHitTarget.RESIZE_BL,
+                                SelectionHitTarget.RESIZE_BR -> {
+                                    val prevDist = hypot(outerLastScreenPos.x - outerCenterScreenX, outerLastScreenPos.y - outerCenterScreenY)
+                                    val curDist = hypot(pos.x - outerCenterScreenX, pos.y - outerCenterScreenY)
+                                    if (prevDist > 12f && curDist > 12f) {
+                                        val factor = (curDist / prevDist).coerceIn(0.82f, 1.22f)
+                                        if (kotlin.math.abs(factor - 1f) > 0.004f) {
+                                            if (!outerDragCheckpoint) {
+                                                currentOnDragStart()
+                                                outerDragCheckpoint = true
+                                            }
+                                            currentOnTransformDelta(factor, 0f, outerPivotNormX, outerPivotNormY)
+                                            dragScaleFactor = (dragScaleFactor * factor).coerceIn(0.15f, 8f)
+                                            outerLastScreenPos = pos
+                                        }
+                                    }
+                                }
+                                SelectionHitTarget.ROTATE -> {
+                                    val prevAng = Math.toDegrees(
+                                        atan2((outerLastScreenPos.y - outerCenterScreenY).toDouble(), (outerLastScreenPos.x - outerCenterScreenX).toDouble())
+                                    ).toFloat()
+                                    val curAng = Math.toDegrees(
+                                        atan2((pos.y - outerCenterScreenY).toDouble(), (pos.x - outerCenterScreenX).toDouble())
+                                    ).toFloat()
+                                    var deltaDeg = curAng - prevAng
+                                    if (deltaDeg > 180f) deltaDeg -= 360f
+                                    if (deltaDeg < -180f) deltaDeg += 360f
+                                    if (kotlin.math.abs(deltaDeg) > 0.35f) {
+                                        if (!outerDragCheckpoint) {
+                                            currentOnDragStart()
+                                            outerDragCheckpoint = true
+                                        }
+                                        val flipSign = if (currentFlipH != currentFlipV) -1f else 1f
+                                        currentOnTransformDelta(1f, deltaDeg * flipSign, outerPivotNormX, outerPivotNormY)
+                                        dragAngleDeg += deltaDeg
+                                        outerLastScreenPos = pos
+                                    }
+                                }
+                                SelectionHitTarget.NONE -> Unit
+                            }
+                            ch.consume()
                         } else if (isSingleFingerPan && !isMultiTouch && pressed.size == 1) {
                             val ch = pressed.first()
                             val d = ch.positionChange()
@@ -368,6 +639,7 @@ fun InteractiveAnimationCanvas(
                                 singlePanMoved = true
                                 val (maxPanX, maxPanY) = computeCanvasPanBounds(
                                     measuredCanvasW, measuredCanvasH, containerW, containerH, gestureZoom,
+                                    allowExtendedMargin = outerSelIds.isNotEmpty(),
                                 )
                                 val nextPan = Offset(
                                     x = (gesturePan.x + d.x).coerceIn(-maxPanX, maxPanX),
@@ -385,6 +657,10 @@ fun InteractiveAnimationCanvas(
                         if (pressed.isEmpty()) break
                     }
 
+                    if (outerTarget != SelectionHitTarget.NONE) {
+                        activeDragTarget = SelectionHitTarget.NONE
+                        lastDragScreenPos = null
+                    }
                     val elapsed = System.currentTimeMillis() - startMs
                     if (isMultiTouch && elapsed < 340L && totalMultiMove < 26f) {
                         if (maxPtrCount >= 3) currentOnThreeFingerRedo()
@@ -463,7 +739,7 @@ fun InteractiveAnimationCanvas(
                             }
 
                             val isPalmPanOnly = currentPanMode || (currentStylusOnly && firstDown.type != PointerType.Stylus)
-                            if (isPalmPanOnly) {
+                            if (isPalmPanOnly || firstDown.isConsumed || activeDragTarget != SelectionHitTarget.NONE) {
                                 do {
                                     val e = awaitPointerEvent()
                                 } while (e.changes.any { it.pressed })
@@ -594,14 +870,22 @@ fun InteractiveAnimationCanvas(
                                     currentSelectedId?.let { add(it) }
                                     addAll(currentSelectedIds)
                                 }
-                                val selUnlocked = frame != null && activeSelIds.isNotEmpty() &&
-                                    frame.elements.none { it.id in activeSelIds && it.isLocked }
+                                val selUnlocked = activeSelIds.isNotEmpty() &&
+                                    currentProject.layers.none { layer ->
+                                        layer.isVisible &&
+                                            layer.frames.getOrNull(currentFrameIdx)?.elements?.any { it.id in activeSelIds && it.isLocked } == true
+                                    }
                                 // Check interactive transform handles first (top rotate knob & 4 corner resize rings)
-                                if (selUnlocked && frame != null && currentSelectMode != SelectMode.LAYER) {
+                                if (selUnlocked && currentSelectMode != SelectMode.LAYER) {
                                     val isSingleText = activeSelIds.size == 1 &&
-                                        frame.elements.firstOrNull { it.id in activeSelIds }?.textContent != null
+                                        frame?.elements?.firstOrNull { it.id in activeSelIds }?.textContent != null
                                     if (!isSingleText) {
-                                        val b = CanvasRenderer.computeSelectionBounds(frame, activeSelIds)
+                                        val b = CanvasRenderer.computeProjectSelectionBounds(
+                                            currentProject,
+                                            currentFrameIdx,
+                                            activeSelIds,
+                                            currentSoloLayerIdx,
+                                        )
                                         if (b != null) {
                                             transformPivotX = b.centerX()
                                             transformPivotY = b.centerY()
@@ -645,11 +929,32 @@ fun InteractiveAnimationCanvas(
                                         }
                                     }
                                 } else if (draggingTransformMode == 0 && currentSelectMode == SelectMode.LASSO) {
-                                    val hitSel = if (frame != null && currentSelectedIds.isNotEmpty()) {
-                                        val hitEl = CanvasRenderer.findElementAt(frame, startNorm.x, startNorm.y)
-                                        hitEl != null && hitEl.id in currentSelectedIds
+                                    val hasSel = activeSelIds.isNotEmpty()
+                                    val inSelectedLasso = hasSel && currentSelectedLassoPolygon.size >= 3 &&
+                                        CanvasRenderer.pointInPolygon(startNorm.x, startNorm.y, currentSelectedLassoPolygon)
+                                    val inBounds = if (hasSel) {
+                                        CanvasRenderer.computeProjectSelectionBounds(
+                                            currentProject,
+                                            currentFrameIdx,
+                                            activeSelIds,
+                                            currentSoloLayerIdx,
+                                        )?.let { b ->
+                                            val pad = 0.025f
+                                            startNorm.x in (b.left - pad)..(b.right + pad) &&
+                                                startNorm.y in (b.top - pad)..(b.bottom + pad)
+                                        } ?: false
                                     } else false
-                                    if (hitSel) {
+                                    val directHit = if (hasSel && !inSelectedLasso && !inBounds) {
+                                        currentProject.layers.withIndex().any { (idx, layer) ->
+                                            if (!layer.isVisible || layer.isLocked) return@any false
+                                            if (currentSoloLayerIdx != null && idx != currentSoloLayerIdx) return@any false
+                                            val f = layer.frames.getOrNull(currentFrameIdx) ?: return@any false
+                                            val t = SceneSequenceEngine.resolveHierarchyTransform(currentProject.layers, idx, currentFrameIdx)
+                                            val hitEl = CanvasRenderer.findElementAt(f, startNorm.x, startNorm.y, overrideTransform = t)
+                                            hitEl != null && hitEl.id in activeSelIds
+                                        }
+                                    } else false
+                                    if (inSelectedLasso || inBounds || directHit) {
                                         draggingLassoSelection = true
                                     } else {
                                         LassoEngine.appendFreehandPoint(lassoPts, startNorm)
@@ -947,6 +1252,8 @@ fun InteractiveAnimationCanvas(
                                                 if (lassoPts.size >= 3) {
                                                     val smoothed = LassoEngine.smoothLassoPoints(lassoPts.toList())
                                                     onLassoCommit(smoothed)
+                                                } else if (isQuickTap) {
+                                                    currentOnClearSelection()
                                                 }
                                             }
                                             lastTapWasDrawDot = false
@@ -1008,9 +1315,12 @@ fun InteractiveAnimationCanvas(
                             val vdcLasso = virtualControllerManager?.activeLassoPolygon.orEmpty()
                             if (lassoPolygon.isNotEmpty()) lassoPolygon else vdcLasso
                         } else emptyList()
-                        val lassoPhase = if (activeLasso.size >= 2) {
-                            -((System.currentTimeMillis() / 32L) % 24L).toFloat()
-                        } else 0f
+                        val persistedLasso = if (!isPlaying) selectedLassoPolygon else emptyList()
+                        val lassoPhase = when {
+                            activeLasso.size >= 2 -> -((System.currentTimeMillis() / 32L) % 24L).toFloat()
+                            persistedLasso.size >= 3 -> marchingAntsPhase
+                            else -> 0f
+                        }
 
                         CanvasRenderer.drawProjectFrame(
                             canvas = nc,
@@ -1026,6 +1336,7 @@ fun InteractiveAnimationCanvas(
                             selectedElementId = if (!isPlaying) currentSelectedId else null,
                             selectedElementIds = if (!isPlaying) currentSelectedIds else emptySet(),
                             lassoPolygon = activeLasso,
+                            selectedLassoPolygon = persistedLasso,
                             lassoDashPhase = lassoPhase,
                             soloLayerIndex = if (!isPlaying) soloLayerIndex else null,
                             applyCamera = applyCamera,
@@ -1035,6 +1346,7 @@ fun InteractiveAnimationCanvas(
                             showRigOverlay = showRigOverlay && !isPlaying,
                             activeDrawingColorArgb = brushColorArgb,
                             isDrawingNow = activeStroke != null || (virtualControllerManager?.activeVirtualStroke != null),
+                            showElementSelectionOverlay = isPlaying || activeTool == DrawingTool.TEXT,
                         )
 
                         // Motion-path arc preview connecting explicit FrameTag.KEY poses on the active layer
@@ -1191,6 +1503,61 @@ fun InteractiveAnimationCanvas(
                     revision = revision,
                     soloLayerIndex = if (!isPlaying) soloLayerIndex else null,
                     activeLassoPolygon = loupeLasso,
+                )
+            }
+        }
+
+        // Unclipped, viewport-space selection manipulation overlay (constant-DP handles,
+        // Move pill, marching ants, live drag feedback, and off-screen recovery indicator).
+        if (!isPlaying && activeTool == DrawingTool.SELECT && selectMode != SelectMode.LAYER && activeSelIdsForOverlay.isNotEmpty()) {
+            val selBounds = CanvasRenderer.computeProjectSelectionBounds(
+                project = project,
+                frameIndex = currentFrameIndex,
+                selectedIds = activeSelIdsForOverlay,
+                soloLayerIndex = soloLayerIndex,
+            )
+            if (selBounds != null) {
+                val activeFrame = project.layers.getOrNull(activeLayerIndex)?.frames?.getOrNull(currentFrameIndex)
+                val isSingleText = activeSelIdsForOverlay.size == 1 &&
+                    activeFrame?.elements?.firstOrNull { it.id in activeSelIdsForOverlay }?.textContent != null
+                val anyLocked = project.layers.any { layer ->
+                    layer.isVisible &&
+                        layer.frames.getOrNull(currentFrameIndex)?.elements?.any { it.id in activeSelIdsForOverlay && it.isLocked } == true
+                }
+                val layout = SelectionInteractionEngine.computeHandleLayout(
+                    boundsNorm = selBounds,
+                    canvasW = measuredCanvasW,
+                    canvasH = measuredCanvasH,
+                    containerW = containerW,
+                    containerH = containerH,
+                    zoom = zoom,
+                    panX = panOffset.x,
+                    panY = panOffset.y,
+                    flipHorizontal = flipHorizontal,
+                    flipVertical = flipVertical,
+                    density = densityPx,
+                )
+                SelectionOverlayLayer(
+                    layout = layout,
+                    selectedLassoNorm = selectedLassoPolygon,
+                    canvasW = measuredCanvasW,
+                    canvasH = measuredCanvasH,
+                    containerW = containerW,
+                    containerH = containerH,
+                    zoom = zoom,
+                    panX = panOffset.x,
+                    panY = panOffset.y,
+                    flipHorizontal = flipHorizontal,
+                    flipVertical = flipVertical,
+                    marchingAntsPhase = marchingAntsPhase,
+                    activeDragTarget = activeDragTarget,
+                    isLocked = anyLocked,
+                    allowResizeAndRotate = !isSingleText,
+                    moveOnlyLocked = selectionMoveOnly,
+                    dragDeltaPx = dragDeltaPx,
+                    dragScaleFactor = dragScaleFactor,
+                    dragAngleDeg = dragAngleDeg,
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
         }

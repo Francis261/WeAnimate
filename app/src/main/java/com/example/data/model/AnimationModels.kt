@@ -413,6 +413,8 @@ data class StrokeElement(
     val blurStrength: Float = 0.65f,
     val groupId: String? = null,
     val isLocked: Boolean = false,
+    val isHidden: Boolean = false,
+    val label: String? = null,
 )
 
 data class BrushTuning(
@@ -655,7 +657,13 @@ data class SymbolItem(
     val tags: String = "",
     val isPinned: Boolean = false,
     val imagePath: String? = null,
-)
+    val frames: List<FrameData> = emptyList(),
+    val fps: Int = 12,
+    val isTransparentBg: Boolean = true,
+    val backgroundColorArgb: Long? = null,
+) {
+    val isAnimated: Boolean get() = frames.size > 1
+}
 
 enum class ScreenOverlayMode(val label: String) {
     NONE("Clean"),

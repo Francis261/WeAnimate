@@ -2,6 +2,8 @@ package com.example.viewmodel
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -51,6 +53,7 @@ import com.example.data.model.TextStylePreset
 import com.example.data.model.TweenEasing
 import com.example.data.model.VisemeShape
 import com.example.data.repository.AnimationRepository
+import com.example.engine.AssetPackageEngine
 import com.example.engine.AudioEngine
 import com.example.engine.AudioMixerEngine
 import com.example.engine.CanvasRenderer
@@ -152,6 +155,8 @@ data class EditorUiState(
     val selectMode: SelectMode = SelectMode.STROKE,
     val selectedElementId: String? = null,
     val selectedElementIds: Set<String> = emptySet(),
+    val selectedLassoPolygon: List<NormalizedPoint> = emptyList(),
+    val selectionMoveOnly: Boolean = false,
     val hasCopiedElements: Boolean = false,
     val hasCopiedFrame: Boolean = false,
     val savedPalette: List<Long> = emptyList(),
@@ -251,6 +256,11 @@ data class EditorUiState(
     // Per-layer multi-select timeline cells & cross-layer move dialog
     val selectedTimelineCells: Set<TimelineCellRef> = emptySet(),
     val showMoveCellsDialog: Boolean = false,
+    // Deep Frame Contents Inspector (z-index, hide/unhide, properties per drawing in a frame)
+    val showFrameContentsSheet: Boolean = false,
+    val frameContentsLayerIndex: Int? = null,
+    val frameContentsFrameIndex: Int? = null,
+    val frameContentsBadgeHighlighted: Boolean = false,
     // Independent per-layer trim by default; enable to sync trim across all layers
     val linkTrimAllLayers: Boolean = false,
     // Text Studio fields
@@ -450,6 +460,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 currentFrameIndex = safeFrame,
                 activeLayerIndex = safeLayer,
                 selectedElementId = null,
+                selectedElementIds = emptySet(),
+                selectedLassoPolygon = emptyList(),
+                selectionMoveOnly = false,
                 selectedTimelineCells = emptySet(),
                 showMoveCellsDialog = false,
                 canUndo = undoStack.isNotEmpty(),
@@ -477,6 +490,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 currentFrameIndex = safeFrame,
                 activeLayerIndex = safeLayer,
                 selectedElementId = null,
+                selectedElementIds = emptySet(),
+                selectedLassoPolygon = emptyList(),
+                selectionMoveOnly = false,
                 selectedTimelineCells = emptySet(),
                 showMoveCellsDialog = false,
                 canUndo = undoStack.isNotEmpty(),
@@ -520,6 +536,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 selectedElementIds = when (tool) {
                     DrawingTool.SELECT -> it.selectedElementIds
                     else -> emptySet()
+                },
+                selectedLassoPolygon = when (tool) {
+                    DrawingTool.SELECT -> it.selectedLassoPolygon
+                    else -> emptyList()
+                },
+                selectionMoveOnly = when (tool) {
+                    DrawingTool.SELECT -> it.selectionMoveOnly
+                    else -> false
                 },
                 brushColorArgb = existingSelectedText?.colorArgb ?: it.brushColorArgb,
                 brushOpacity = existingSelectedText?.opacity ?: it.brushOpacity,
@@ -620,7 +644,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun setFillMode(mode: FillMode) = _uiState.update { it.copy(fillMode = mode) }
     fun setFillTolerance(tol: Int) = _uiState.update { it.copy(fillTolerance = tol.coerceIn(10, 120)) }
     fun setSelectMode(mode: SelectMode) = _uiState.update {
-        it.copy(selectMode = mode, selectedElementId = if (mode == SelectMode.LAYER) null else it.selectedElementId)
+        it.copy(
+            selectMode = mode,
+            selectedElementId = if (mode == SelectMode.LAYER) null else it.selectedElementId,
+            selectedLassoPolygon = if (mode == SelectMode.LASSO) it.selectedLassoPolygon else emptyList(),
+            selectionMoveOnly = if (mode == SelectMode.LAYER) false else it.selectionMoveOnly,
+        )
+    }
+
+    fun toggleSelectionMoveOnly() = _uiState.update {
+        it.copy(selectionMoveOnly = !it.selectionMoveOnly)
     }
 
     fun setSymmetryMode(mode: SymmetryMode) {
@@ -1225,12 +1258,27 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun isLayerSelectable(
+        state: EditorUiState,
+        layerIdx: Int,
+        layer: LayerData,
+        frameCount: Int,
+    ): Boolean = layer.isVisible &&
+        !layer.isLocked &&
+        layer.isFrameInTrimRange(state.currentFrameIndex, frameCount) &&
+        (state.viewDrawingsLayerIndex == null || state.viewDrawingsLayerIndex == layerIdx)
+
+    private fun expandIdsForState(state: EditorUiState, frame: FrameData, ids: Set<String>): Set<String> =
+        if (state.selectedLassoPolygon.isNotEmpty()) ids else expandToGroupIds(frame, ids)
+
     private fun isSelectionLocked(state: EditorUiState): Boolean {
         val selIds = currentSelectionIds(state)
         if (selIds.isEmpty()) return false
-        val frame = state.project?.layers?.getOrNull(state.activeLayerIndex)
-            ?.frames?.getOrNull(state.currentFrameIndex) ?: return false
-        return frame.elements.any { it.id in selIds && it.isLocked }
+        val project = state.project ?: return false
+        return project.layers.any { layer ->
+            layer.isVisible &&
+                layer.frames.getOrNull(state.currentFrameIndex)?.elements?.any { it.id in selIds && it.isLocked } == true
+        }
     }
 
     fun groupSelectedElements() {
@@ -1337,19 +1385,54 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun selectStrokeAt(normX: Float, normY: Float) {
         val state = _uiState.value
         val project = state.project ?: return
-        val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
-        val frame = layer.frames.getOrNull(state.currentFrameIndex) ?: return
-        val hit = CanvasRenderer.findElementAt(frame, normX, normY)
-        val expanded = if (hit != null) expandToGroupIds(frame, setOf(hit.id)) else emptySet()
+        val frameIdx = state.currentFrameIndex
+        var hitLayerIndex = state.activeLayerIndex
+        var hit: StrokeElement? = null
+        val activeLayer = project.layers.getOrNull(state.activeLayerIndex)
+        if (activeLayer != null && isLayerSelectable(state, state.activeLayerIndex, activeLayer, project.frameCount)) {
+            val activeFrame = activeLayer.frames.getOrNull(frameIdx)
+            if (activeFrame != null) {
+                val activeT = SceneSequenceEngine.resolveHierarchyTransform(project.layers, state.activeLayerIndex, frameIdx)
+                hit = CanvasRenderer.findElementAt(activeFrame, normX, normY, overrideTransform = activeT)
+            }
+        }
+        if (hit == null) {
+            for (idx in project.layers.indices.reversed()) {
+                if (idx == state.activeLayerIndex) continue
+                val layer = project.layers[idx]
+                if (!isLayerSelectable(state, idx, layer, project.frameCount)) continue
+                val frame = layer.frames.getOrNull(frameIdx) ?: continue
+                val resolvedT = SceneSequenceEngine.resolveHierarchyTransform(project.layers, idx, frameIdx)
+                val candidate = CanvasRenderer.findElementAt(frame, normX, normY, overrideTransform = resolvedT)
+                if (candidate != null) {
+                    hitLayerIndex = idx
+                    hit = candidate
+                    break
+                }
+            }
+        }
+        val frame = project.layers.getOrNull(hitLayerIndex)?.frames?.getOrNull(frameIdx)
+        val expanded = if (hit != null && frame != null) expandToGroupIds(frame, setOf(hit.id)) else emptySet()
         _uiState.update { cur ->
             val base = if (expanded.size > 1) {
-                cur.copy(selectedElementId = null, selectedElementIds = expanded)
+                cur.copy(
+                    activeLayerIndex = if (hit != null) hitLayerIndex else cur.activeLayerIndex,
+                    selectedElementId = null,
+                    selectedElementIds = expanded,
+                    selectedLassoPolygon = emptyList(),
+                )
             } else {
-                cur.copy(selectedElementId = hit?.id, selectedElementIds = emptySet())
+                cur.copy(
+                    activeLayerIndex = if (hit != null) hitLayerIndex else cur.activeLayerIndex,
+                    selectedElementId = hit?.id,
+                    selectedElementIds = emptySet(),
+                    selectedLassoPolygon = emptyList(),
+                    selectionMoveOnly = if (hit == null) false else cur.selectionMoveOnly,
+                )
             }
             if (hit?.textContent != null && expanded.size <= 1) syncUiFromTextElement(base, hit) else base
         }
-        if (hit != null) {
+        if (hit != null && frame != null) {
             when {
                 frame.elements.any { it.id in expanded && it.isLocked } ->
                     showStatus("Locked — tap Unlock to move or edit")
@@ -1366,29 +1449,60 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun selectElementsInLasso(polygon: List<NormalizedPoint>) {
         val state = _uiState.value
         val project = state.project ?: return
-        val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
-        val frame = layer.frames.getOrNull(state.currentFrameIndex) ?: return
-        val rawHits = CanvasRenderer.findElementsInPolygon(frame, polygon)
-        val hits = expandToGroupIds(frame, rawHits)
-        val existing = currentSelectionIds(state)
-        val nextSel = when (state.lassoSelectionOp) {
-            LassoSelectionOp.REPLACE -> hits
-            LassoSelectionOp.ADD -> existing + hits
-            LassoSelectionOp.SUBTRACT -> existing - hits
+        val frameIdx = state.currentFrameIndex
+        val allSelectedIds = mutableSetOf<String>()
+        val updatedLayerElements = mutableMapOf<Int, List<StrokeElement>>()
+        var anySplit = false
+        var touchedLayerCount = 0
+
+        project.layers.forEachIndexed { idx, layer ->
+            if (!isLayerSelectable(state, idx, layer, project.frameCount)) return@forEachIndexed
+            val frame = layer.frames.getOrNull(frameIdx) ?: return@forEachIndexed
+            val resolvedT = SceneSequenceEngine.resolveHierarchyTransform(project.layers, idx, frameIdx)
+            val result = com.example.engine.LassoEngine.splitFrameByLasso(
+                frame = frame,
+                polygon = polygon,
+                overrideTransform = resolvedT,
+                rasterCutoutDir = repository.fillsDir,
+            )
+            if (result.didSplit) {
+                anySplit = true
+                updatedLayerElements[idx] = result.updatedElements
+            }
+            if (result.selectedIds.isNotEmpty()) {
+                touchedLayerCount++
+                allSelectedIds.addAll(result.selectedIds)
+            }
+        }
+
+        if (anySplit) {
+            commitMutation(recordUndo = true, historyLabel = "Lasso Cutout") { p ->
+                val updatedLayers = p.layers.toMutableList()
+                updatedLayerElements.forEach { (idx, els) ->
+                    val curLayer = updatedLayers.getOrNull(idx) ?: return@forEach
+                    val frames = ensureFrameListSize(curLayer.frames, p.frameCount)
+                    val curFrame = frames[frameIdx]
+                    frames[frameIdx] = curFrame.copy(elements = els)
+                    updatedLayers[idx] = curLayer.copy(frames = frames)
+                }
+                p.copy(layers = updatedLayers)
+            }
         }
         _uiState.update {
             it.copy(
                 selectedElementId = null,
-                selectedElementIds = nextSel,
+                selectedElementIds = allSelectedIds,
+                selectedLassoPolygon = if (allSelectedIds.isNotEmpty()) polygon else emptyList(),
+                lassoSelectionOp = LassoSelectionOp.REPLACE,
             )
         }
-        val opLabel = when (state.lassoSelectionOp) {
-            LassoSelectionOp.REPLACE -> "Selected"
-            LassoSelectionOp.ADD -> "Added — total"
-            LassoSelectionOp.SUBTRACT -> "Trimmed — left"
-        }
-        if (nextSel.isNotEmpty() || state.lassoSelectionOp == LassoSelectionOp.SUBTRACT) {
-            showStatus("$opLabel ${nextSel.size} item${if (nextSel.size == 1) "" else "s"}")
+        if (allSelectedIds.isNotEmpty()) {
+            val count = allSelectedIds.size
+            val prefix = if (anySplit) "Cut out" else "Selected"
+            val layerSuffix = if (touchedLayerCount > 1) " across $touchedLayerCount layers" else ""
+            showStatus("$prefix $count part${if (count == 1) "" else "s"}$layerSuffix")
+        } else {
+            showStatus("Nothing inside lasso")
         }
     }
 
@@ -1402,23 +1516,51 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         var extractedIds: Set<String> = emptySet()
         var newLayerIdx = state.activeLayerIndex
+        var multiSourceLayers = false
         commitMutation(recordUndo = true, historyLabel = "Extract to Layer") { p ->
             val updatedLayers = p.layers.toMutableList()
-            val srcLayer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
-            val srcFrames = ensureFrameListSize(srcLayer.frames, p.frameCount)
-            val srcFrame = srcFrames[state.currentFrameIndex]
-            val expanded = expandToGroupIds(srcFrame, selIds)
-            val moving = srcFrame.elements.filter { it.id in expanded && !it.isLocked }
-            if (moving.isEmpty()) return@commitMutation p
-            extractedIds = moving.map { it.id }.toSet()
-            srcFrames[state.currentFrameIndex] = srcFrame.copy(elements = srcFrame.elements.filterNot { it.id in extractedIds })
-            updatedLayers[state.activeLayerIndex] = srcLayer.copy(frames = srcFrames)
-
+            val collected = mutableListOf<StrokeElement>()
+            val sourceLayerIndices = mutableListOf<Int>()
+            val frameIdx = state.currentFrameIndex
+            p.layers.forEachIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@forEachIndexed
+                val srcFrames = ensureFrameListSize(layer.frames, p.frameCount)
+                val srcFrame = srcFrames[frameIdx]
+                val expanded = expandIdsForState(state, srcFrame, selIds)
+                val moving = srcFrame.elements.filter { it.id in expanded && !it.isLocked }
+                if (moving.isEmpty()) return@forEachIndexed
+                sourceLayerIndices.add(idx)
+                collected.addAll(moving)
+                val movingIdSet = moving.map { it.id }.toSet()
+                srcFrames[frameIdx] = srcFrame.copy(elements = srcFrame.elements.filterNot { it.id in movingIdSet })
+                updatedLayers[idx] = layer.copy(frames = srcFrames)
+            }
+            if (collected.isEmpty()) return@commitMutation p
+            multiSourceLayers = sourceLayerIndices.size > 1
+            val (newTransform, finalMoving) = if (sourceLayerIndices.size == 1) {
+                val srcIdx = sourceLayerIndices.first()
+                SceneSequenceEngine.resolveHierarchyTransform(p.layers, srcIdx, frameIdx) to collected
+            } else {
+                // Bake each element into canvas space when merging cutouts from multiple layers
+                val baked = mutableListOf<StrokeElement>()
+                p.layers.forEachIndexed { idx, layer ->
+                    if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@forEachIndexed
+                    val f = layer.frames.getOrNull(frameIdx) ?: return@forEachIndexed
+                    val expanded = expandIdsForState(state, f, selIds)
+                    val t = SceneSequenceEngine.resolveHierarchyTransform(p.layers, idx, frameIdx)
+                    f.elements.filter { it.id in expanded && !it.isLocked }.forEach { el ->
+                        val bakedPts = el.points.map { com.example.engine.LassoEngine.transformPointToCanvas(it, t) }
+                        baked.add(el.copy(points = bakedPts))
+                    }
+                }
+                LayerTransform() to baked
+            }
+            extractedIds = finalMoving.map { it.id }.toSet()
             val newFrames = MutableList(p.frameCount) { FrameData() }
-            newFrames[state.currentFrameIndex] = FrameData(elements = moving)
+            newFrames[frameIdx] = FrameData(elements = finalMoving, transform = newTransform)
             val extractCount = p.layers.count { it.name.startsWith("Extract", ignoreCase = true) }
             val newName = if (extractCount == 0) "Extracted" else "Extracted ${extractCount + 1}"
-            val insertIdx = (state.activeLayerIndex + 1).coerceAtMost(updatedLayers.size)
+            val insertIdx = (sourceLayerIndices.maxOrNull()?.plus(1) ?: (state.activeLayerIndex + 1)).coerceAtMost(updatedLayers.size)
             updatedLayers.add(insertIdx, LayerData(name = newName, frames = newFrames))
             newLayerIdx = insertIdx
             p.copy(layers = updatedLayers)
@@ -1429,6 +1571,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     activeLayerIndex = newLayerIdx,
                     selectedElementId = null,
                     selectedElementIds = extractedIds,
+                    selectedLassoPolygon = if (multiSourceLayers) it.selectedLassoPolygon else it.selectedLassoPolygon,
                 )
             }
             showStatus("Moved ${extractedIds.size} item${if (extractedIds.size == 1) "" else "s"} to new layer")
@@ -1446,27 +1589,48 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val steps = listOf(1f, 0.75f, 0.5f, 0.25f)
         var nextAlpha = 1f
         commitMutation(recordUndo = true, historyLabel = "Selection Opacity") { p ->
-            val updatedLayers = p.layers.toMutableList()
-            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
-            val frames = ensureFrameListSize(layer.frames, p.frameCount)
-            val frame = frames[state.currentFrameIndex]
-            val expanded = expandToGroupIds(frame, selIds)
-            val sampleAlpha = frame.elements.firstOrNull { it.id in expanded }?.opacity ?: 1f
-            val idx = steps.indexOfFirst { kotlin.math.abs(it - sampleAlpha) < 0.08f }
-            nextAlpha = steps[(idx + 1) % steps.size]
-            frames[state.currentFrameIndex] = frame.copy(
-                elements = frame.elements.map { el ->
-                    if (el.id in expanded && !el.isLocked) el.copy(opacity = nextAlpha) else el
+            val frameIdx = state.currentFrameIndex
+            var sampleAlpha: Float? = null
+            for ((idx, layer) in p.layers.withIndex()) {
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) continue
+                val frame = layer.frames.getOrNull(frameIdx) ?: continue
+                val expanded = expandIdsForState(state, frame, selIds)
+                val found = frame.elements.firstOrNull { it.id in expanded }?.opacity
+                if (found != null) {
+                    sampleAlpha = found
+                    break
                 }
-            )
-            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
+            }
+            val baseAlpha = sampleAlpha ?: 1f
+            val stepIdx = steps.indexOfFirst { kotlin.math.abs(it - baseAlpha) < 0.08f }
+            nextAlpha = steps[(stepIdx + 1) % steps.size]
+            val updatedLayers = p.layers.mapIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@mapIndexed layer
+                val frames = ensureFrameListSize(layer.frames, p.frameCount)
+                val frame = frames[frameIdx]
+                val expanded = expandIdsForState(state, frame, selIds)
+                if (frame.elements.none { it.id in expanded && !it.isLocked }) return@mapIndexed layer
+                frames[frameIdx] = frame.copy(
+                    elements = frame.elements.map { el ->
+                        if (el.id in expanded && !el.isLocked) el.copy(opacity = nextAlpha) else el
+                    }
+                )
+                layer.copy(frames = frames)
+            }
             p.copy(layers = updatedLayers)
         }
         showStatus("Selection opacity ${(nextAlpha * 100).toInt()}%")
     }
 
     fun clearSelection() {
-        _uiState.update { it.copy(selectedElementId = null, selectedElementIds = emptySet()) }
+        _uiState.update {
+            it.copy(
+                selectedElementId = null,
+                selectedElementIds = emptySet(),
+                selectedLassoPolygon = emptyList(),
+                selectionMoveOnly = false,
+            )
+        }
     }
 
     fun copySelectedElements() {
@@ -1474,13 +1638,23 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val selIds = currentSelectionIds(state)
         if (selIds.isEmpty()) return
         val project = state.project ?: return
-        val frame = project.layers.getOrNull(state.activeLayerIndex)?.frames?.getOrNull(state.currentFrameIndex) ?: return
-        val expanded = expandToGroupIds(frame, selIds)
+        val frameIdx = state.currentFrameIndex
         val groupRemap = mutableMapOf<String, String>()
-        copiedElements = frame.elements.filter { it.id in expanded }.map { el ->
-            val remappedGroup = el.groupId?.let { old -> groupRemap.getOrPut(old) { "grp_${UUID.randomUUID().toString().take(8)}" } }
-            el.copy(id = UUID.randomUUID().toString(), groupId = remappedGroup, isLocked = false)
+        val gathered = mutableListOf<StrokeElement>()
+        project.layers.forEachIndexed { idx, layer ->
+            if (!isLayerSelectable(state, idx, layer, project.frameCount)) return@forEachIndexed
+            val frame = layer.frames.getOrNull(frameIdx) ?: return@forEachIndexed
+            val expanded = expandIdsForState(state, frame, selIds)
+            val resolvedT = SceneSequenceEngine.resolveHierarchyTransform(project.layers, idx, frameIdx)
+            frame.elements.filter { it.id in expanded }.forEach { el ->
+                val remappedGroup = el.groupId?.let { old -> groupRemap.getOrPut(old) { "grp_${UUID.randomUUID().toString().take(8)}" } }
+                val bakedPts = if (project.layers.count { l -> l.frames.getOrNull(frameIdx)?.elements?.any { it.id in selIds } == true } > 1) {
+                    el.points.map { com.example.engine.LassoEngine.transformPointToCanvas(it, resolvedT) }
+                } else el.points
+                gathered.add(el.copy(id = UUID.randomUUID().toString(), groupId = remappedGroup, isLocked = false, points = bakedPts))
+            }
         }
+        copiedElements = gathered
         _uiState.update { it.copy(hasCopiedElements = copiedElements.isNotEmpty()) }
         showStatus("Copied ${copiedElements.size} item${if (copiedElements.size == 1) "" else "s"}")
     }
@@ -1516,8 +1690,101 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             updatedLayers[state.activeLayerIndex] = target.copy(frames = frames)
             p.copy(layers = updatedLayers)
         }
-        _uiState.update { it.copy(selectedElementId = null, selectedElementIds = pasted.map { e -> e.id }.toSet()) }
+        _uiState.update { it.copy(selectedElementId = null, selectedElementIds = pasted.map { e -> e.id }.toSet(), selectedLassoPolygon = emptyList()) }
         showStatus("Pasted ${pasted.size} item${if (pasted.size == 1) "" else "s"}")
+    }
+
+    fun copyOrMoveSelectionTo(
+        targetLayerIndex: Int,
+        targetFrameIndex: Int,
+        move: Boolean,
+    ) {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) {
+            showStatus("Select strokes first")
+            return
+        }
+        val project = state.project ?: return
+        val dstLayer = project.layers.getOrNull(targetLayerIndex) ?: return
+        if (dstLayer.isLocked) {
+            showStatus("Target layer \"${dstLayer.name}\" is locked")
+            return
+        }
+        if (move && isSelectionLocked(state)) {
+            showStatus("Unlock items before moving")
+            return
+        }
+        val frameIdx = state.currentFrameIndex
+        val safeDstFrame = targetFrameIndex.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
+
+        val groupRemap = mutableMapOf<String, String>()
+        val sourceRemovals = mutableMapOf<Int, Set<String>>()
+        val selectedWithTransforms = mutableListOf<Pair<StrokeElement, LayerTransform>>()
+        project.layers.forEachIndexed { idx, layer ->
+            if (!isLayerSelectable(state, idx, layer, project.frameCount)) return@forEachIndexed
+            val sf = layer.frames.getOrNull(frameIdx) ?: return@forEachIndexed
+            val expanded = expandIdsForState(state, sf, selIds)
+            val matching = sf.elements.filter { it.id in expanded && (!move || !it.isLocked) }
+            if (matching.isNotEmpty()) {
+                val resolvedT = SceneSequenceEngine.resolveHierarchyTransform(project.layers, idx, frameIdx)
+                matching.forEach { selectedWithTransforms.add(it to resolvedT) }
+                sourceRemovals[idx] = matching.map { it.id }.toSet()
+            }
+        }
+        if (selectedWithTransforms.isEmpty()) return
+        if (move && sourceRemovals.size == 1 && sourceRemovals.containsKey(targetLayerIndex) && safeDstFrame == frameIdx) {
+            showStatus("Pick a different layer or frame to move to")
+            return
+        }
+
+        val multiLayer = sourceRemovals.size > 1
+        val stamped = selectedWithTransforms.map { (el, srcT) ->
+            val remappedGroup = el.groupId?.let { old -> groupRemap.getOrPut(old) { "grp_${UUID.randomUUID().toString().take(8)}" } }
+            val pts = if (multiLayer) {
+                el.points.map { com.example.engine.LassoEngine.transformPointToCanvas(it, srcT) }
+            } else el.points
+            el.copy(
+                id = UUID.randomUUID().toString(),
+                groupId = remappedGroup,
+                isLocked = false,
+                points = pts,
+            )
+        }
+
+        commitMutation(
+            recordUndo = true,
+            historyLabel = if (move) "Move Selection" else "Copy Selection",
+        ) { p ->
+            val updatedLayers = p.layers.toMutableList()
+            if (move) {
+                sourceRemovals.forEach { (srcIdx, removingIds) ->
+                    val sl = updatedLayers.getOrNull(srcIdx) ?: return@forEach
+                    val sFrames = ensureFrameListSize(sl.frames, p.frameCount)
+                    val sf = sFrames[frameIdx]
+                    sFrames[frameIdx] = sf.copy(elements = sf.elements.filterNot { it.id in removingIds })
+                    updatedLayers[srcIdx] = sl.copy(frames = sFrames)
+                }
+            }
+            val dl = updatedLayers[targetLayerIndex]
+            val dFrames = ensureFrameListSize(dl.frames, p.frameCount)
+            val df = dFrames[safeDstFrame]
+            dFrames[safeDstFrame] = df.copy(elements = df.elements + stamped)
+            updatedLayers[targetLayerIndex] = dl.copy(frames = dFrames)
+            p.copy(layers = updatedLayers)
+        }
+
+        _uiState.update {
+            it.copy(
+                activeLayerIndex = targetLayerIndex,
+                currentFrameIndex = safeDstFrame,
+                selectedElementId = null,
+                selectedElementIds = stamped.map { e -> e.id }.toSet(),
+                selectedLassoPolygon = emptyList(),
+            )
+        }
+        val verb = if (move) "Moved" else "Copied"
+        showStatus("$verb ${stamped.size} item${if (stamped.size == 1) "" else "s"} to ${dstLayer.name} · F${safeDstFrame + 1}")
     }
 
     fun recordUndoCheckpoint(label: String = "Move element") {
@@ -1545,25 +1812,39 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val selIds = currentSelectionIds(state)
         if (selIds.isEmpty() || isSelectionLocked(state)) return
         commitMutation(recordUndo = false) { p ->
-            val updatedLayers = p.layers.toMutableList()
-            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
-            val frames = ensureFrameListSize(layer.frames, p.frameCount)
-            val frame = frames[state.currentFrameIndex]
-            val expanded = expandToGroupIds(frame, selIds)
-            val newEls = frame.elements.map { el ->
-                if (el.id in expanded && !el.isLocked) {
-                    el.copy(
-                        points = el.points.map { pt ->
-                            val nx = if (el.textContent != null) (pt.x + dxNorm).coerceIn(0.0f, 1.0f) else pt.x + dxNorm
-                            val ny = if (el.textContent != null) (pt.y + dyNorm).coerceIn(0.0f, 1.0f) else pt.y + dyNorm
-                            NormalizedPoint(nx, ny, pt.pressure)
-                        },
-                    )
-                } else el
+            val frameIdx = state.currentFrameIndex
+            val updatedLayers = p.layers.mapIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@mapIndexed layer
+                val frames = ensureFrameListSize(layer.frames, p.frameCount)
+                val frame = frames[frameIdx]
+                val expanded = expandIdsForState(state, frame, selIds)
+                if (frame.elements.none { it.id in expanded && !it.isLocked }) return@mapIndexed layer
+                val resolvedT = SceneSequenceEngine.resolveHierarchyTransform(p.layers, idx, frameIdx)
+                val (ldx, ldy) = com.example.engine.LassoEngine.transformDeltaToLayerLocal(dxNorm, dyNorm, resolvedT)
+                val newEls = frame.elements.map { el ->
+                    if (el.id in expanded && !el.isLocked) {
+                        el.copy(
+                            points = el.points.map { pt ->
+                                val nx = if (el.textContent != null) (pt.x + ldx).coerceIn(0.0f, 1.0f) else pt.x + ldx
+                                val ny = if (el.textContent != null) (pt.y + ldy).coerceIn(0.0f, 1.0f) else pt.y + ldy
+                                NormalizedPoint(nx, ny, pt.pressure)
+                            },
+                        )
+                    } else el
+                }
+                frames[frameIdx] = frame.copy(elements = newEls)
+                layer.copy(frames = frames)
             }
-            frames[state.currentFrameIndex] = frame.copy(elements = newEls)
-            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
             p.copy(layers = updatedLayers)
+        }
+        if (state.selectedLassoPolygon.isNotEmpty()) {
+            _uiState.update { cur ->
+                cur.copy(
+                    selectedLassoPolygon = cur.selectedLassoPolygon.map { pt ->
+                        NormalizedPoint(pt.x + dxNorm, pt.y + dyNorm, pt.pressure)
+                    }
+                )
+            }
         }
     }
 
@@ -1592,38 +1873,85 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val selIds = currentSelectionIds(state)
         if (selIds.isEmpty() || isSelectionLocked(state)) return
-        val rad = Math.toRadians(rotateDeg.toDouble())
-        val cosA = cos(rad).toFloat()
-        val sinA = sin(rad).toFloat()
+        val radCanvas = Math.toRadians(rotateDeg.toDouble())
+        val cosC = cos(radCanvas).toFloat()
+        val sinC = sin(radCanvas).toFloat()
         val safeScale = scaleFactor.coerceIn(0.5f, 2.0f)
         commitMutation(recordUndo = recordUndo, historyLabel = "Transform") { p ->
-            val updatedLayers = p.layers.toMutableList()
-            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
-            val frames = ensureFrameListSize(layer.frames, p.frameCount)
-            val frame = frames[state.currentFrameIndex]
-            val expanded = expandToGroupIds(frame, selIds)
-            val newEls = frame.elements.map { el ->
-                if (el.id in expanded && !el.isLocked && el.points.isNotEmpty()) {
-                    val transformedPts = el.points.map { pt ->
+            val frameIdx = state.currentFrameIndex
+            val updatedLayers = p.layers.mapIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@mapIndexed layer
+                val frames = ensureFrameListSize(layer.frames, p.frameCount)
+                val frame = frames[frameIdx]
+                val expanded = expandIdsForState(state, frame, selIds)
+                if (frame.elements.none { it.id in expanded && !it.isLocked && it.points.isNotEmpty() }) return@mapIndexed layer
+                val resolvedT = SceneSequenceEngine.resolveHierarchyTransform(p.layers, idx, frameIdx)
+                val localPivot = com.example.engine.LassoEngine.transformPointToLayerLocal(
+                    NormalizedPoint(pivotX, pivotY),
+                    resolvedT,
+                )
+                val isMirrored = (resolvedT.scale * resolvedT.scaleX) * (resolvedT.scale * resolvedT.scaleY) < 0f
+                val effRotDeg = if (isMirrored) -rotateDeg else rotateDeg
+                val rad = Math.toRadians(effRotDeg.toDouble())
+                val cosA = cos(rad).toFloat()
+                val sinA = sin(rad).toFloat()
+                val newEls = frame.elements.map { el ->
+                    if (el.id in expanded && !el.isLocked && el.points.isNotEmpty()) {
+                        val transformedPts = if (el.fillBitmapPath != null && el.points.size >= 2) {
+                            val minX = minOf(el.points.first().x, el.points.last().x)
+                            val maxX = maxOf(el.points.first().x, el.points.last().x)
+                            val minY = minOf(el.points.first().y, el.points.last().y)
+                            val maxY = maxOf(el.points.first().y, el.points.last().y)
+                            val cx = (minX + maxX) * 0.5f
+                            val cy = (minY + maxY) * 0.5f
+                            val halfW = (maxX - minX) * 0.5f * safeScale
+                            val halfH = (maxY - minY) * 0.5f * safeScale
+                            val dx = (cx - localPivot.x) * safeScale
+                            val dy = (cy - localPivot.y) * safeScale
+                            val ncx = localPivot.x + dx * cosA - dy * sinA
+                            val ncy = localPivot.y + dx * sinA + dy * cosA
+                            listOf(
+                                NormalizedPoint(ncx - halfW, ncy - halfH, 1f),
+                                NormalizedPoint(ncx + halfW, ncy + halfH, 1f),
+                            )
+                        } else {
+                            el.points.map { pt ->
+                                val dx = (pt.x - localPivot.x) * safeScale
+                                val dy = (pt.y - localPivot.y) * safeScale
+                                NormalizedPoint(
+                                    x = localPivot.x + dx * cosA - dy * sinA,
+                                    y = localPivot.y + dx * sinA + dy * cosA,
+                                    pressure = pt.pressure,
+                                )
+                            }
+                        }
+                        el.copy(
+                            points = transformedPts,
+                            strokeWidthNorm = (el.strokeWidthNorm * safeScale).coerceIn(0.004f, 0.08f),
+                            textSizeNorm = if (el.textContent != null) (el.textSizeNorm * safeScale).coerceIn(0.02f, 0.35f) else el.textSizeNorm,
+                            textRotationDeg = if (el.textContent != null) el.textRotationDeg + effRotDeg else el.textRotationDeg,
+                        )
+                    } else el
+                }
+                frames[frameIdx] = frame.copy(elements = newEls)
+                layer.copy(frames = frames)
+            }
+            p.copy(layers = updatedLayers)
+        }
+        if (state.selectedLassoPolygon.isNotEmpty()) {
+            _uiState.update { cur ->
+                cur.copy(
+                    selectedLassoPolygon = cur.selectedLassoPolygon.map { pt ->
                         val dx = (pt.x - pivotX) * safeScale
                         val dy = (pt.y - pivotY) * safeScale
                         NormalizedPoint(
-                            x = pivotX + dx * cosA - dy * sinA,
-                            y = pivotY + dx * sinA + dy * cosA,
+                            x = pivotX + dx * cosC - dy * sinC,
+                            y = pivotY + dx * sinC + dy * cosC,
                             pressure = pt.pressure,
                         )
                     }
-                    el.copy(
-                        points = transformedPts,
-                        strokeWidthNorm = (el.strokeWidthNorm * safeScale).coerceIn(0.004f, 0.08f),
-                        textSizeNorm = if (el.textContent != null) (el.textSizeNorm * safeScale).coerceIn(0.02f, 0.35f) else el.textSizeNorm,
-                        textRotationDeg = if (el.textContent != null) el.textRotationDeg + rotateDeg else el.textRotationDeg,
-                    )
-                } else el
+                )
             }
-            frames[state.currentFrameIndex] = frame.copy(elements = newEls)
-            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
-            p.copy(layers = updatedLayers)
         }
     }
 
@@ -1635,14 +1963,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             showStatus("Locked — tap Unlock to transform")
             return
         }
-        val frame = state.project?.layers?.getOrNull(state.activeLayerIndex)
-            ?.frames?.getOrNull(state.currentFrameIndex) ?: return
-        val expanded = expandToGroupIds(frame, selIds)
-        val selectedPts = frame.elements.filter { it.id in expanded }.flatMap { it.points }
-        if (selectedPts.isEmpty()) return
-        val cx = selectedPts.sumOf { it.x.toDouble() }.toFloat() / selectedPts.size
-        val cy = selectedPts.sumOf { it.y.toDouble() }.toFloat() / selectedPts.size
-        transformSelectionAroundPivot(scaleFactor, rotateDeg, cx, cy, recordUndo = true)
+        val project = state.project ?: return
+        val bounds = CanvasRenderer.computeProjectSelectionBounds(
+            project = project,
+            frameIndex = state.currentFrameIndex,
+            selectedIds = selIds,
+            soloLayerIndex = state.viewDrawingsLayerIndex,
+        ) ?: return
+        transformSelectionAroundPivot(scaleFactor, rotateDeg, bounds.centerX(), bounds.centerY(), recordUndo = true)
     }
 
     fun bringSelectedForward() {
@@ -1711,23 +2039,36 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             showStatus("Locked — tap Unlock to align")
             return
         }
+        var shiftDx = 0f
+        var shiftDy = 0f
         commitMutation(recordUndo = true, historyLabel = "Align") { p ->
-            val updatedLayers = p.layers.toMutableList()
-            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
-            val frames = ensureFrameListSize(layer.frames, p.frameCount)
-            val frame = frames[state.currentFrameIndex]
-            val expanded = expandToGroupIds(frame, selIds)
-            val bounds = CanvasRenderer.computeSelectionBounds(frame, expanded) ?: return@commitMutation p
-            val dx = if (horizontal) 0.5f - bounds.centerX() else 0f
-            val dy = if (vertical) 0.5f - bounds.centerY() else 0f
-            val newEls = frame.elements.map { el ->
-                if (el.id in expanded && !el.isLocked) {
-                    el.copy(points = el.points.map { pt -> NormalizedPoint(pt.x + dx, pt.y + dy, pt.pressure) })
-                } else el
+            val bounds = CanvasRenderer.computeProjectSelectionBounds(p, state.currentFrameIndex, selIds, state.viewDrawingsLayerIndex)
+                ?: return@commitMutation p
+            shiftDx = if (horizontal) 0.5f - bounds.centerX() else 0f
+            shiftDy = if (vertical) 0.5f - bounds.centerY() else 0f
+            val frameIdx = state.currentFrameIndex
+            val updatedLayers = p.layers.mapIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@mapIndexed layer
+                val frames = ensureFrameListSize(layer.frames, p.frameCount)
+                val frame = frames[frameIdx]
+                val expanded = expandIdsForState(state, frame, selIds)
+                if (frame.elements.none { it.id in expanded && !it.isLocked }) return@mapIndexed layer
+                val resolvedT = SceneSequenceEngine.resolveHierarchyTransform(p.layers, idx, frameIdx)
+                val (ldx, ldy) = com.example.engine.LassoEngine.transformDeltaToLayerLocal(shiftDx, shiftDy, resolvedT)
+                val newEls = frame.elements.map { el ->
+                    if (el.id in expanded && !el.isLocked) {
+                        el.copy(points = el.points.map { pt -> NormalizedPoint(pt.x + ldx, pt.y + ldy, pt.pressure) })
+                    } else el
+                }
+                frames[frameIdx] = frame.copy(elements = newEls)
+                layer.copy(frames = frames)
             }
-            frames[state.currentFrameIndex] = frame.copy(elements = newEls)
-            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
             p.copy(layers = updatedLayers)
+        }
+        if (state.selectedLassoPolygon.isNotEmpty() && (shiftDx != 0f || shiftDy != 0f)) {
+            _uiState.update { cur ->
+                cur.copy(selectedLassoPolygon = cur.selectedLassoPolygon.map { NormalizedPoint(it.x + shiftDx, it.y + shiftDy, it.pressure) })
+            }
         }
         showStatus(
             when {
@@ -1738,6 +2079,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    private fun flipBitmapFile(srcPath: String, horizontal: Boolean): String? = runCatching {
+        val src = BitmapFactory.decodeFile(srcPath) ?: return null
+        val m = Matrix().apply {
+            if (horizontal) preScale(-1f, 1f) else preScale(1f, -1f)
+        }
+        val flipped = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+        if (flipped !== src) src.recycle()
+        repository.fillsDir.mkdirs()
+        val outFile = File(repository.fillsDir, "lasso_flip_${UUID.randomUUID().toString().take(8)}.png")
+        FileOutputStream(outFile).use { flipped.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        flipped.recycle()
+        outFile.absolutePath
+    }.getOrNull()
+
     fun flipSelectedElements(horizontal: Boolean) {
         val state = _uiState.value
         val selIds = currentSelectionIds(state)
@@ -1746,31 +2101,59 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             showStatus("Locked — tap Unlock to flip")
             return
         }
+        var flipCx = 0.5f
+        var flipCy = 0.5f
+        var didFlip = false
         commitMutation(recordUndo = true, historyLabel = if (horizontal) "Flip H" else "Flip V") { p ->
-            val updatedLayers = p.layers.toMutableList()
-            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
-            val frames = ensureFrameListSize(layer.frames, p.frameCount)
-            val frame = frames[state.currentFrameIndex]
-            val expanded = expandToGroupIds(frame, selIds)
-            val bounds = CanvasRenderer.computeSelectionBounds(frame, expanded) ?: return@commitMutation p
-            val cx = bounds.centerX()
-            val cy = bounds.centerY()
-            val newEls = frame.elements.map { el ->
-                if (el.id in expanded && !el.isLocked) {
-                    el.copy(
-                        points = el.points.map { pt ->
+            val bounds = CanvasRenderer.computeProjectSelectionBounds(p, state.currentFrameIndex, selIds, state.viewDrawingsLayerIndex)
+                ?: return@commitMutation p
+            flipCx = bounds.centerX()
+            flipCy = bounds.centerY()
+            didFlip = true
+            val frameIdx = state.currentFrameIndex
+            val updatedLayers = p.layers.mapIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@mapIndexed layer
+                val frames = ensureFrameListSize(layer.frames, p.frameCount)
+                val frame = frames[frameIdx]
+                val expanded = expandIdsForState(state, frame, selIds)
+                if (frame.elements.none { it.id in expanded && !it.isLocked }) return@mapIndexed layer
+                val resolvedT = SceneSequenceEngine.resolveHierarchyTransform(p.layers, idx, frameIdx)
+                val localCenter = com.example.engine.LassoEngine.transformPointToLayerLocal(
+                    NormalizedPoint(flipCx, flipCy),
+                    resolvedT,
+                )
+                val newEls = frame.elements.map { el ->
+                    if (el.id in expanded && !el.isLocked) {
+                        val flippedPts = el.points.map { pt ->
                             NormalizedPoint(
-                                x = if (horizontal) (2f * cx - pt.x) else pt.x,
-                                y = if (!horizontal) (2f * cy - pt.y) else pt.y,
+                                x = if (horizontal) (2f * localCenter.x - pt.x) else pt.x,
+                                y = if (!horizontal) (2f * localCenter.y - pt.y) else pt.y,
                                 pressure = pt.pressure,
                             )
                         }
-                    )
-                } else el
+                        val nextBmpPath = if (el.fillBitmapPath != null && el.points.size >= 2) {
+                            flipBitmapFile(el.fillBitmapPath, horizontal) ?: el.fillBitmapPath
+                        } else el.fillBitmapPath
+                        el.copy(points = flippedPts, fillBitmapPath = nextBmpPath)
+                    } else el
+                }
+                frames[frameIdx] = frame.copy(elements = newEls)
+                layer.copy(frames = frames)
             }
-            frames[state.currentFrameIndex] = frame.copy(elements = newEls)
-            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
             p.copy(layers = updatedLayers)
+        }
+        if (didFlip && state.selectedLassoPolygon.isNotEmpty()) {
+            _uiState.update { cur ->
+                cur.copy(
+                    selectedLassoPolygon = cur.selectedLassoPolygon.map { pt ->
+                        NormalizedPoint(
+                            x = if (horizontal) (2f * flipCx - pt.x) else pt.x,
+                            y = if (!horizontal) (2f * flipCy - pt.y) else pt.y,
+                            pressure = pt.pressure,
+                        )
+                    }
+                )
+            }
         }
         showStatus(if (horizontal) "Flipped horizontally" else "Flipped vertically")
     }
@@ -1946,22 +2329,25 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         commitMutation(recordUndo = true) { p ->
-            val updatedLayers = p.layers.toMutableList()
-            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
-            val frames = ensureFrameListSize(layer.frames, p.frameCount)
-            val frame = frames[state.currentFrameIndex]
-            val expanded = expandToGroupIds(frame, selIds)
-            frames[state.currentFrameIndex] = frame.copy(
-                elements = frame.elements.map { el ->
-                    if (el.id in expanded && !el.isLocked) {
-                        el.copy(
-                            colorArgb = colorArgb,
-                            fillColorArgb = if (el.fillColorArgb != null) colorArgb else null,
-                        )
-                    } else el
-                }
-            )
-            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
+            val frameIdx = state.currentFrameIndex
+            val updatedLayers = p.layers.mapIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@mapIndexed layer
+                val frames = ensureFrameListSize(layer.frames, p.frameCount)
+                val frame = frames[frameIdx]
+                val expanded = expandIdsForState(state, frame, selIds)
+                if (frame.elements.none { it.id in expanded && !it.isLocked }) return@mapIndexed layer
+                frames[frameIdx] = frame.copy(
+                    elements = frame.elements.map { el ->
+                        if (el.id in expanded && !el.isLocked) {
+                            el.copy(
+                                colorArgb = colorArgb,
+                                fillColorArgb = if (el.fillColorArgb != null) colorArgb else null,
+                            )
+                        } else el
+                    }
+                )
+                layer.copy(frames = frames)
+            }
             p.copy(layers = updatedLayers)
         }
     }
@@ -1970,29 +2356,43 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val selIds = currentSelectionIds(state)
         if (selIds.isEmpty()) return
-        var newIds: Set<String> = emptySet()
+        val newIds = mutableSetOf<String>()
         commitMutation(recordUndo = true) { p ->
-            val updatedLayers = p.layers.toMutableList()
-            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
-            val frames = ensureFrameListSize(layer.frames, p.frameCount)
-            val frame = frames[state.currentFrameIndex]
-            val expanded = expandToGroupIds(frame, selIds)
+            val frameIdx = state.currentFrameIndex
             val groupRemap = mutableMapOf<String, String>()
-            val copies = frame.elements.filter { it.id in expanded }.map { target ->
-                val remappedGroup = target.groupId?.let { old -> groupRemap.getOrPut(old) { "grp_${UUID.randomUUID().toString().take(8)}" } }
-                target.copy(
-                    id = UUID.randomUUID().toString(),
-                    groupId = remappedGroup,
-                    isLocked = false,
-                    points = target.points.map { NormalizedPoint(it.x + 0.04f, it.y + 0.04f, it.pressure) },
-                )
+            val updatedLayers = p.layers.mapIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@mapIndexed layer
+                val frames = ensureFrameListSize(layer.frames, p.frameCount)
+                val frame = frames[frameIdx]
+                val expanded = expandIdsForState(state, frame, selIds)
+                val targets = frame.elements.filter { it.id in expanded }
+                if (targets.isEmpty()) return@mapIndexed layer
+                val resolvedT = SceneSequenceEngine.resolveHierarchyTransform(p.layers, idx, frameIdx)
+                val (ldx, ldy) = com.example.engine.LassoEngine.transformDeltaToLayerLocal(0.04f, 0.04f, resolvedT)
+                val copies = targets.map { target ->
+                    val remappedGroup = target.groupId?.let { old -> groupRemap.getOrPut(old) { "grp_${UUID.randomUUID().toString().take(8)}" } }
+                    target.copy(
+                        id = UUID.randomUUID().toString(),
+                        groupId = remappedGroup,
+                        isLocked = false,
+                        points = target.points.map { NormalizedPoint(it.x + ldx, it.y + ldy, it.pressure) },
+                    )
+                }
+                newIds.addAll(copies.map { it.id })
+                frames[frameIdx] = frame.copy(elements = frame.elements + copies)
+                layer.copy(frames = frames)
             }
-            newIds = copies.map { it.id }.toSet()
-            frames[state.currentFrameIndex] = frame.copy(elements = frame.elements + copies)
-            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
             p.copy(layers = updatedLayers)
         }
-        _uiState.update { it.copy(selectedElementId = null, selectedElementIds = newIds) }
+        _uiState.update { cur ->
+            cur.copy(
+                selectedElementId = null,
+                selectedElementIds = newIds,
+                selectedLassoPolygon = if (cur.selectedLassoPolygon.isNotEmpty()) {
+                    cur.selectedLassoPolygon.map { NormalizedPoint(it.x + 0.04f, it.y + 0.04f, it.pressure) }
+                } else emptyList(),
+            )
+        }
     }
 
     fun deleteSelectedStroke() {
@@ -2004,16 +2404,26 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         commitMutation(recordUndo = true) { p ->
-            val updatedLayers = p.layers.toMutableList()
-            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
-            val frames = ensureFrameListSize(layer.frames, p.frameCount)
-            val frame = frames[state.currentFrameIndex]
-            val expanded = expandToGroupIds(frame, selIds)
-            frames[state.currentFrameIndex] = frame.copy(elements = frame.elements.filterNot { it.id in expanded && !it.isLocked })
-            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
+            val frameIdx = state.currentFrameIndex
+            val updatedLayers = p.layers.mapIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@mapIndexed layer
+                val frames = ensureFrameListSize(layer.frames, p.frameCount)
+                val frame = frames[frameIdx]
+                val expanded = expandIdsForState(state, frame, selIds)
+                if (frame.elements.none { it.id in expanded && !it.isLocked }) return@mapIndexed layer
+                frames[frameIdx] = frame.copy(elements = frame.elements.filterNot { it.id in expanded && !it.isLocked })
+                layer.copy(frames = frames)
+            }
             p.copy(layers = updatedLayers)
         }
-        _uiState.update { it.copy(selectedElementId = null, selectedElementIds = emptySet()) }
+        _uiState.update {
+            it.copy(
+                selectedElementId = null,
+                selectedElementIds = emptySet(),
+                selectedLassoPolygon = emptyList(),
+                selectionMoveOnly = false,
+            )
+        }
     }
 
     // Wave 11: Vector Control-Point Editing & Post-Draw Restyling
@@ -2046,15 +2456,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (selIds.isEmpty() || isSelectionLocked(state)) return
         val clamped = widthNorm.coerceIn(0.004f, 0.08f)
         commitMutation(recordUndo = false) { p ->
-            val updatedLayers = p.layers.toMutableList()
-            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
-            val frames = ensureFrameListSize(layer.frames, p.frameCount)
-            val frame = frames[state.currentFrameIndex]
-            val expanded = expandToGroupIds(frame, selIds)
-            frames[state.currentFrameIndex] = frame.copy(
-                elements = frame.elements.map { if (it.id in expanded && !it.isLocked) it.copy(strokeWidthNorm = clamped) else it }
-            )
-            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
+            val frameIdx = state.currentFrameIndex
+            val updatedLayers = p.layers.mapIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@mapIndexed layer
+                val frames = ensureFrameListSize(layer.frames, p.frameCount)
+                val frame = frames[frameIdx]
+                val expanded = expandIdsForState(state, frame, selIds)
+                if (frame.elements.none { it.id in expanded && !it.isLocked }) return@mapIndexed layer
+                frames[frameIdx] = frame.copy(
+                    elements = frame.elements.map { if (it.id in expanded && !it.isLocked) it.copy(strokeWidthNorm = clamped) else it }
+                )
+                layer.copy(frames = frames)
+            }
             p.copy(layers = updatedLayers)
         }
     }
@@ -2065,15 +2478,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (selIds.isEmpty() || isSelectionLocked(state)) return
         val clamped = opacity.coerceIn(0.1f, 1f)
         commitMutation(recordUndo = false) { p ->
-            val updatedLayers = p.layers.toMutableList()
-            val layer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
-            val frames = ensureFrameListSize(layer.frames, p.frameCount)
-            val frame = frames[state.currentFrameIndex]
-            val expanded = expandToGroupIds(frame, selIds)
-            frames[state.currentFrameIndex] = frame.copy(
-                elements = frame.elements.map { if (it.id in expanded && !it.isLocked) it.copy(opacity = clamped) else it }
-            )
-            updatedLayers[state.activeLayerIndex] = layer.copy(frames = frames)
+            val frameIdx = state.currentFrameIndex
+            val updatedLayers = p.layers.mapIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@mapIndexed layer
+                val frames = ensureFrameListSize(layer.frames, p.frameCount)
+                val frame = frames[frameIdx]
+                val expanded = expandIdsForState(state, frame, selIds)
+                if (frame.elements.none { it.id in expanded && !it.isLocked }) return@mapIndexed layer
+                frames[frameIdx] = frame.copy(
+                    elements = frame.elements.map { if (it.id in expanded && !it.isLocked) it.copy(opacity = clamped) else it }
+                )
+                layer.copy(frames = frames)
+            }
             p.copy(layers = updatedLayers)
         }
     }
@@ -2418,7 +2834,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val p = _uiState.value.project ?: return
         val safe = index.coerceIn(0, (p.frameCount - 1).coerceAtLeast(0))
         val changed = safe != _uiState.value.currentFrameIndex
-        _uiState.update { it.copy(currentFrameIndex = safe, selectedElementId = null) }
+        _uiState.update { it.copy(currentFrameIndex = safe, selectedElementId = null, selectedElementIds = emptySet(), selectedLassoPolygon = emptyList()) }
         if (changed && _uiState.value.audioScrubEnabled) {
             playScrubTick()
         }
@@ -2429,7 +2845,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (p.frameCount <= 0) return
         stopPlayback()
         val next = (_uiState.value.currentFrameIndex + delta + p.frameCount) % p.frameCount
-        _uiState.update { it.copy(currentFrameIndex = next, selectedElementId = null) }
+        _uiState.update { it.copy(currentFrameIndex = next, selectedElementId = null, selectedElementIds = emptySet(), selectedLassoPolygon = emptyList()) }
         if (_uiState.value.audioScrubEnabled) playScrubTick()
     }
 
@@ -2471,7 +2887,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (!canSpanScenes && (p.frameCount <= 1 || loopEnd <= loopStart)) return
         playbackJob?.cancel()
         val initialIdx = _uiState.value.currentFrameIndex.coerceIn(loopStart, loopEnd)
-        _uiState.update { it.copy(isPlaying = true, currentFrameIndex = initialIdx, selectedElementId = null) }
+        _uiState.update { it.copy(isPlaying = true, currentFrameIndex = initialIdx, selectedElementId = null, selectedElementIds = emptySet(), selectedLassoPolygon = emptyList()) }
 
         val startExpanded = p.startExpandedIndexOf(initialIdx)
         val startMs = (startExpanded * 1000L) / p.fps.coerceIn(1, 60)
@@ -2641,7 +3057,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             targetFrame = idx
             updated
         }
-        _uiState.update { it.copy(currentFrameIndex = targetFrame, selectedElementId = null) }
+        _uiState.update { it.copy(currentFrameIndex = targetFrame, selectedElementId = null, selectedElementIds = emptySet(), selectedLassoPolygon = emptyList()) }
         showStatus("Added frame ${targetFrame + 1} on $activeLayerName")
     }
 
@@ -2662,6 +3078,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeLayerIndex = layerIndex,
                 currentFrameIndex = targetFrame,
                 selectedElementId = null,
+                selectedElementIds = emptySet(),
+                selectedLassoPolygon = emptyList(),
             )
         }
         showStatus("Added frame ${targetFrame + 1} on $layerName")
@@ -2677,7 +3095,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             targetFrame = idx
             updated
         }
-        _uiState.update { it.copy(currentFrameIndex = targetFrame, selectedElementId = null) }
+        _uiState.update { it.copy(currentFrameIndex = targetFrame, selectedElementId = null, selectedElementIds = emptySet(), selectedLassoPolygon = emptyList()) }
         showStatus("Duplicated frame ${state.currentFrameIndex + 1} on $activeLayerName")
     }
 
@@ -2935,7 +3353,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         commitMutation(recordUndo = true, historyLabel = "Move Frame ($activeLayerName)") { proj ->
             TimelineCellEngine.moveSingleCell(proj, state.activeLayerIndex, cur, state.activeLayerIndex, target)
         }
-        _uiState.update { it.copy(currentFrameIndex = target, selectedElementId = null) }
+        _uiState.update { it.copy(currentFrameIndex = target, selectedElementId = null, selectedElementIds = emptySet(), selectedLassoPolygon = emptyList()) }
         showStatus("Moved $activeLayerName F${cur + 1} → F${target + 1}")
     }
 
@@ -3164,7 +3582,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             updated.removeAt(index)
             proj.copy(layers = updated)
         }
-        _uiState.update { it.copy(activeLayerIndex = index - 1, selectedElementId = null, selectedElementIds = emptySet()) }
+        _uiState.update { it.copy(activeLayerIndex = index - 1, selectedElementId = null, selectedElementIds = emptySet(), selectedLassoPolygon = emptyList()) }
         showStatus("Merged \"${upper.name}\" into \"${lower.name}\"")
     }
 
@@ -3509,7 +3927,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     loopOutFrame = null,
                 )
             }
-            _uiState.update { it.copy(currentFrameIndex = 0, selectedElementId = null) }
+            _uiState.update { it.copy(currentFrameIndex = 0, selectedElementId = null, selectedElementIds = emptySet(), selectedLassoPolygon = emptyList()) }
             showStatus("Cropped all layers to F${rStart + 1}–F${rEnd + 1}")
         } else {
             val layer = current.layers.getOrNull(activeIdx) ?: return
@@ -3564,6 +3982,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 viewDrawingsLayerIndex = null,
                 selectedElementId = null,
                 selectedElementIds = emptySet(),
+                selectedLassoPolygon = emptyList(),
                 selectedTimelineCells = emptySet(),
                 showMoveCellsDialog = false,
             )
@@ -3598,6 +4017,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeLayerIndex = topLayer,
                 selectedElementId = null,
                 selectedElementIds = emptySet(),
+                selectedLassoPolygon = emptyList(),
                 selectedTimelineCells = emptySet(),
                 showMoveCellsDialog = false,
             )
@@ -3619,6 +4039,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeLayerIndex = (updated.layers.size - 1).coerceAtLeast(0),
                 selectedElementId = null,
                 selectedElementIds = emptySet(),
+                selectedLassoPolygon = emptyList(),
                 selectedTimelineCells = emptySet(),
                 showMoveCellsDialog = false,
             )
@@ -3667,6 +4088,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeLayerIndex = (updated.layers.size - 1).coerceAtLeast(0),
                 selectedElementId = null,
                 selectedElementIds = emptySet(),
+                selectedLassoPolygon = emptyList(),
                 selectedTimelineCells = emptySet(),
                 showMoveCellsDialog = false,
             )
@@ -4027,11 +4449,25 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun saveSelectionAsSymbol(name: String) {
         val state = _uiState.value
         val project = state.project ?: return
-        val frame = project.layers.getOrNull(state.activeLayerIndex)?.frames?.getOrNull(state.currentFrameIndex) ?: return
+        val frameIdx = state.currentFrameIndex
         val selIds = currentSelectionIds(state)
         val sourceEls = if (selIds.isNotEmpty()) {
-            frame.elements.filter { it.id in selIds }
+            val gathered = mutableListOf<StrokeElement>()
+            project.layers.forEachIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, project.frameCount)) return@forEachIndexed
+                val f = layer.frames.getOrNull(frameIdx) ?: return@forEachIndexed
+                val expanded = expandIdsForState(state, f, selIds)
+                val resolvedT = SceneSequenceEngine.resolveHierarchyTransform(project.layers, idx, frameIdx)
+                f.elements.filter { it.id in expanded }.forEach { el ->
+                    val pts = if (project.layers.size > 1) {
+                        el.points.map { com.example.engine.LassoEngine.transformPointToCanvas(it, resolvedT) }
+                    } else el.points
+                    gathered.add(el.copy(points = pts))
+                }
+            }
+            gathered
         } else {
+            val frame = project.layers.getOrNull(state.activeLayerIndex)?.frames?.getOrNull(frameIdx) ?: return
             frame.elements.filter { !it.isEraser && it.fillBitmapPath == null && it.fillColorArgb == null }
         }
         if (sourceEls.isEmpty()) {
@@ -4234,12 +4670,141 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             showStatus("Added \"${symbol.name}\" to canvas")
             return
         }
+        if (symbol.isAnimated) {
+            val state = _uiState.value
+            val project = state.project ?: return
+            val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
+            if (layer.isLocked) {
+                showStatus("Layer \"${layer.name}\" is locked")
+                return
+            }
+            val startFrame = state.currentFrameIndex
+            val neededFrames = (startFrame + symbol.frames.size).coerceAtLeast(project.frameCount)
+            commitMutation(recordUndo = true, historyLabel = "Insert Animated Asset") { p ->
+                val updatedLayers = p.layers.toMutableList()
+                val targetLayer = updatedLayers[state.activeLayerIndex]
+                val frames = ensureFrameListSize(targetLayer.frames, neededFrames)
+                symbol.frames.forEachIndexed { offset, assetFrame ->
+                    val dstIdx = startFrame + offset
+                    if (dstIdx in frames.indices) {
+                        val existing = frames[dstIdx]
+                        val groupId = if (assetFrame.elements.size > 1) "grp_${UUID.randomUUID().toString().take(8)}" else null
+                        val freshEls = assetFrame.elements.map { el ->
+                            el.copy(
+                                id = UUID.randomUUID().toString(),
+                                groupId = el.groupId ?: groupId,
+                                isLocked = false,
+                            )
+                        }
+                        frames[dstIdx] = existing.copy(
+                            elements = existing.elements + freshEls,
+                            holdCount = existing.holdCount.coerceAtLeast(assetFrame.holdCount),
+                        )
+                    }
+                }
+                updatedLayers[state.activeLayerIndex] = targetLayer.copy(frames = frames)
+                val bgUpdated = if (!symbol.isTransparentBg && symbol.backgroundColorArgb != null) {
+                    symbol.backgroundColorArgb
+                } else p.backgroundColorArgb
+                p.copy(
+                    layers = updatedLayers,
+                    frameCount = neededFrames,
+                    backgroundColorArgb = bgUpdated,
+                )
+            }
+            _uiState.update { it.copy(showAssetLibrarySheet = false) }
+            val bgLabel = if (symbol.isTransparentBg) " (transparent)" else ""
+            showStatus("Inserted \"${symbol.name}\" (${symbol.frames.size}f)$bgLabel at F${startFrame + 1}")
+            return
+        }
         insertElementsToCanvas(
             elements = symbol.elements,
             label = symbol.name,
             closeSheets = true,
             sourceSymbolId = symbol.id,
         )
+    }
+
+    fun saveAnimationOrCellsAsAsset(
+        name: String,
+        removeBackground: Boolean,
+        selectedCellsOnly: Boolean,
+        exportFile: Boolean,
+        onExportedFile: (java.io.File) -> Unit = {},
+    ) {
+        val state = _uiState.value
+        val project = state.project ?: return
+        val cells = if (selectedCellsOnly) state.selectedTimelineCells else emptySet()
+        if (selectedCellsOnly && cells.isEmpty()) {
+            showStatus("Select timeline frames first")
+            return
+        }
+        val asset = AssetPackageEngine.buildAssetFromProjectOrCells(
+            project = project,
+            name = name,
+            removeBackground = removeBackground,
+            selectedCells = cells,
+            folder = "Animations",
+        )
+        val updated = listOf(asset) + _uiState.value.symbols
+        _uiState.update {
+            it.copy(
+                symbols = updated,
+                selectedTimelineCells = if (selectedCellsOnly) emptySet() else it.selectedTimelineCells,
+            )
+        }
+        repository.saveSymbols(updated)
+
+        if (exportFile) {
+            val outDir = java.io.File(getApplication<Application>().cacheDir, "exported_assets")
+            val exported = runCatching {
+                AssetPackageEngine.exportAssetToFile(asset, outDir, removeBackground)
+            }.getOrNull()
+            if (exported != null) {
+                showStatus("Saved & exported \"${asset.name}\" (${asset.frames.size}f)")
+                onExportedFile(exported)
+                return
+            }
+        }
+        val bgHint = if (removeBackground) "no BG" else "with BG"
+        showStatus("Saved \"${asset.name}\" (${asset.frames.size}f · $bgHint) to My Assets")
+    }
+
+    fun exportSymbolAsPackage(
+        symbol: SymbolItem,
+        onExportedFile: (java.io.File) -> Unit,
+    ) {
+        val outDir = java.io.File(getApplication<Application>().cacheDir, "exported_assets")
+        val exported = runCatching {
+            AssetPackageEngine.exportAssetToFile(symbol, outDir, symbol.isTransparentBg)
+        }.getOrNull()
+        if (exported != null) {
+            showStatus("Exported \"${symbol.name}\" (.weasset.json)")
+            onExportedFile(exported)
+        } else {
+            showStatus("Could not export asset file")
+        }
+    }
+
+    fun importAssetPackageFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val imported = withContext(Dispatchers.IO) {
+                val imgDir = java.io.File(ctx.filesDir, "imported_assets")
+                ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                    AssetPackageEngine.importAssetFromStream(ctx, stream, imgDir, "Imported Asset")
+                }
+            }
+            if (imported != null) {
+                val updated = listOf(imported) + _uiState.value.symbols
+                _uiState.update { it.copy(symbols = updated) }
+                repository.saveSymbols(updated)
+                val info = if (imported.isAnimated) "${imported.frames.size}f" else "${imported.elements.size} items"
+                showStatus("Imported \"${imported.name}\" ($info) to My Assets")
+            } else {
+                showStatus("Invalid asset file — choose a .weasset.json export")
+            }
+        }
     }
 
     fun insertElementsToCanvas(
@@ -6271,6 +6836,223 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 },
             )
         }
+    }
+
+    // Frame Contents Inspector (deep z-index & per-drawing management)
+    fun openFrameContentsSheet(layerIdx: Int? = null, frameIdx: Int? = null) {
+        val st = _uiState.value
+        val p = st.project ?: return
+        val targetLayer = (layerIdx ?: st.activeLayerIndex).coerceIn(0, (p.layers.size - 1).coerceAtLeast(0))
+        val targetFrame = (frameIdx ?: st.currentFrameIndex).coerceIn(0, (p.frameCount - 1).coerceAtLeast(0))
+        stopPlayback()
+        _uiState.update {
+            it.copy(
+                activeLayerIndex = targetLayer,
+                currentFrameIndex = targetFrame,
+                showFrameContentsSheet = true,
+                frameContentsLayerIndex = targetLayer,
+                frameContentsFrameIndex = targetFrame,
+                frameContentsBadgeHighlighted = false,
+            )
+        }
+    }
+
+    fun closeFrameContentsSheet() {
+        _uiState.update { it.copy(showFrameContentsSheet = false) }
+    }
+
+    fun clearFrameContentsHighlight() {
+        _uiState.update { it.copy(frameContentsBadgeHighlighted = false) }
+    }
+
+    fun reorderFrameElement(layerIdx: Int, frameIdx: Int, elementId: String, toBackingIndex: Int) {
+        commitMutation(recordUndo = true, historyLabel = "Reorder Z-Index") { p ->
+            mutateFrameElements(p, layerIdx, frameIdx) { list ->
+                val from = list.indexOfFirst { it.id == elementId }
+                if (from < 0) return@mutateFrameElements list
+                val clampedTo = toBackingIndex.coerceIn(0, list.lastIndex)
+                if (from == clampedTo) return@mutateFrameElements list
+                val next = list.toMutableList()
+                val item = next.removeAt(from)
+                next.add(clampedTo, item)
+                next
+            }
+        }
+    }
+
+    fun moveFrameElementStep(layerIdx: Int, frameIdx: Int, elementId: String, delta: Int) {
+        val p = _uiState.value.project ?: return
+        val els = p.layers.getOrNull(layerIdx)?.frames?.getOrNull(frameIdx)?.elements ?: return
+        val cur = els.indexOfFirst { it.id == elementId }
+        if (cur < 0) return
+        reorderFrameElement(layerIdx, frameIdx, elementId, cur + delta)
+    }
+
+    fun moveFrameElementToExtreme(layerIdx: Int, frameIdx: Int, elementId: String, toFront: Boolean) {
+        val p = _uiState.value.project ?: return
+        val els = p.layers.getOrNull(layerIdx)?.frames?.getOrNull(frameIdx)?.elements ?: return
+        if (els.isEmpty()) return
+        reorderFrameElement(layerIdx, frameIdx, elementId, if (toFront) els.lastIndex else 0)
+    }
+
+    fun toggleFrameElementHidden(layerIdx: Int, frameIdx: Int, elementId: String) {
+        commitMutation(recordUndo = true, historyLabel = "Toggle Drawing Visibility") { p ->
+            mutateFrameElements(p, layerIdx, frameIdx) { list ->
+                list.map { if (it.id == elementId) it.copy(isHidden = !it.isHidden) else it }
+            }
+        }
+    }
+
+    fun soloFrameElement(layerIdx: Int, frameIdx: Int, elementId: String) {
+        commitMutation(recordUndo = true, historyLabel = "Solo Drawing") { p ->
+            mutateFrameElements(p, layerIdx, frameIdx) { list ->
+                val alreadySolo = list.all { (it.id == elementId && !it.isHidden) || (it.id != elementId && it.isHidden) }
+                if (alreadySolo) {
+                    list.map { it.copy(isHidden = false) }
+                } else {
+                    list.map { it.copy(isHidden = it.id != elementId) }
+                }
+            }
+        }
+    }
+
+    fun showAllFrameElements(layerIdx: Int, frameIdx: Int) {
+        commitMutation(recordUndo = true, historyLabel = "Show All Drawings") { p ->
+            mutateFrameElements(p, layerIdx, frameIdx) { list ->
+                list.map { if (it.isHidden) it.copy(isHidden = false) else it }
+            }
+        }
+    }
+
+    fun toggleFrameElementLocked(layerIdx: Int, frameIdx: Int, elementId: String) {
+        commitMutation(recordUndo = true, historyLabel = "Toggle Drawing Lock") { p ->
+            mutateFrameElements(p, layerIdx, frameIdx) { list ->
+                list.map { if (it.id == elementId) it.copy(isLocked = !it.isLocked) else it }
+            }
+        }
+    }
+
+    fun setFrameElementOpacity(layerIdx: Int, frameIdx: Int, elementId: String, opacity: Float) {
+        val clamped = opacity.coerceIn(0.05f, 1f)
+        commitMutation(recordUndo = false) { p ->
+            mutateFrameElements(p, layerIdx, frameIdx) { list ->
+                list.map { if (it.id == elementId) it.copy(opacity = clamped) else it }
+            }
+        }
+    }
+
+    fun recolorFrameElement(layerIdx: Int, frameIdx: Int, elementId: String, colorArgb: Long) {
+        commitMutation(recordUndo = true, historyLabel = "Recolor Drawing") { p ->
+            mutateFrameElements(p, layerIdx, frameIdx) { list ->
+                list.map { el ->
+                    if (el.id != elementId) el
+                    else if (el.fillColorArgb != null) el.copy(fillColorArgb = colorArgb, colorArgb = colorArgb)
+                    else el.copy(colorArgb = colorArgb)
+                }
+            }
+        }
+    }
+
+    fun toggleFrameElementAlphaClip(layerIdx: Int, frameIdx: Int, elementId: String) {
+        commitMutation(recordUndo = true, historyLabel = "Toggle Alpha Clip") { p ->
+            mutateFrameElements(p, layerIdx, frameIdx) { list ->
+                list.map { if (it.id == elementId) it.copy(alphaClipped = !it.alphaClipped) else it }
+            }
+        }
+    }
+
+    fun renameFrameElement(layerIdx: Int, frameIdx: Int, elementId: String, newLabel: String) {
+        val cleaned = newLabel.trim().take(36).ifBlank { null }
+        commitMutation(recordUndo = true, historyLabel = "Rename Drawing") { p ->
+            mutateFrameElements(p, layerIdx, frameIdx) { list ->
+                list.map { if (it.id == elementId) it.copy(label = cleaned) else it }
+            }
+        }
+    }
+
+    fun duplicateFrameElement(layerIdx: Int, frameIdx: Int, elementId: String) {
+        commitMutation(recordUndo = true, historyLabel = "Duplicate Drawing") { p ->
+            mutateFrameElements(p, layerIdx, frameIdx) { list ->
+                val idx = list.indexOfFirst { it.id == elementId }
+                if (idx < 0) return@mutateFrameElements list
+                val src = list[idx]
+                val copy = src.copy(
+                    id = java.util.UUID.randomUUID().toString(),
+                    points = src.points.map { NormalizedPoint(it.x + 0.025f, it.y + 0.025f, it.pressure) },
+                    label = src.label?.let { "$it copy" },
+                    isHidden = false,
+                )
+                list.toMutableList().apply { add(idx + 1, copy) }
+            }
+        }
+    }
+
+    fun extractFrameElementToNewLayer(layerIdx: Int, frameIdx: Int, elementId: String) {
+        val p = _uiState.value.project ?: return
+        val srcLayer = p.layers.getOrNull(layerIdx) ?: return
+        val srcFrame = srcLayer.frames.getOrNull(frameIdx) ?: return
+        val el = srcFrame.elements.firstOrNull { it.id == elementId } ?: return
+        val newName = el.label?.takeIf { it.isNotBlank() } ?: "${srcLayer.name} Extract"
+        commitMutation(recordUndo = true, historyLabel = "Extract Drawing to Layer") { proj ->
+            val layers = proj.layers.toMutableList()
+            val sLayer = layers.getOrNull(layerIdx) ?: return@commitMutation proj
+            val sFrames = ensureFrameListSize(sLayer.frames, proj.frameCount)
+            sFrames[frameIdx] = sFrames[frameIdx].copy(elements = sFrames[frameIdx].elements.filterNot { it.id == elementId })
+            layers[layerIdx] = sLayer.copy(frames = sFrames)
+            val newFrames = MutableList(proj.frameCount) { FrameData() }
+            newFrames[frameIdx] = FrameData(elements = listOf(el.copy(isHidden = false)))
+            val insertIdx = (layerIdx + 1).coerceIn(0, layers.size)
+            layers.add(insertIdx, LayerData(name = newName, frames = newFrames))
+            proj.copy(layers = layers)
+        }
+        val nextLayerIdx = (layerIdx + 1).coerceAtMost((_uiState.value.project?.layers?.lastIndex ?: layerIdx))
+        _uiState.update { it.copy(frameContentsLayerIndex = layerIdx, statusMessage = "Extracted to \"$newName\"") }
+    }
+
+    fun selectFrameElementOnCanvas(layerIdx: Int, frameIdx: Int, elementId: String) {
+        _uiState.update {
+            it.copy(
+                activeLayerIndex = layerIdx,
+                currentFrameIndex = frameIdx,
+                activeTool = DrawingTool.SELECT,
+                selectMode = SelectMode.STROKE,
+                selectedElementId = elementId,
+                selectedElementIds = emptySet(),
+                selectedLassoPolygon = emptyList(),
+                showFrameContentsSheet = false,
+            )
+        }
+    }
+
+    fun deleteFrameElement(layerIdx: Int, frameIdx: Int, elementId: String) {
+        commitMutation(recordUndo = true, historyLabel = "Delete Drawing") { p ->
+            mutateFrameElements(p, layerIdx, frameIdx) { list ->
+                list.filterNot { it.id == elementId }
+            }
+        }
+        _uiState.update { st ->
+            st.copy(
+                selectedElementId = if (st.selectedElementId == elementId) null else st.selectedElementId,
+                selectedElementIds = st.selectedElementIds - elementId,
+            )
+        }
+    }
+
+    private fun mutateFrameElements(
+        project: ProjectData,
+        layerIdx: Int,
+        frameIdx: Int,
+        transform: (List<StrokeElement>) -> List<StrokeElement>,
+    ): ProjectData {
+        val srcLayer = project.layers.getOrNull(layerIdx) ?: return project
+        if (frameIdx !in 0 until project.frameCount) return project
+        val frames = ensureFrameListSize(srcLayer.frames, project.frameCount)
+        val curFrame = frames[frameIdx]
+        val nextElements = transform(curFrame.elements)
+        frames[frameIdx] = curFrame.copy(elements = nextElements)
+        val layers = project.layers.toMutableList()
+        layers[layerIdx] = srcLayer.copy(frames = frames)
+        return project.copy(layers = layers)
     }
 
     private fun ensureFrameListSize(frames: List<FrameData>, targetSize: Int): MutableList<FrameData> {

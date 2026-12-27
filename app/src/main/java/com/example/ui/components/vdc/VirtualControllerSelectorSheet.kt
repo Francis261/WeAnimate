@@ -434,6 +434,31 @@ private fun UniversalAndAssistTabContent(
     VdcSwitchRow("Haptic Feedback", u.hapticFeedback, BrandPink) { v -> manager.updateUniversal { it.copy(hapticFeedback = v) } }
     VdcSwitchRow("Visible During Playback", u.visibleDuringPlayback, BrandPink) { v -> manager.updateUniversal { it.copy(visibleDuringPlayback = v) } }
 
+    if (u.showCursor) {
+        val activeThemeAccent = when (store.selectedType) {
+            ControllerType.JOYSTICK -> Color(store.joystick.theme.accentArgb)
+            ControllerType.MOUSE -> Color(store.mouse.cursorColorArgb)
+            ControllerType.TOUCHPAD -> Color(store.touchpad.theme.accentArgb)
+            ControllerType.DIRECTIONAL -> Color(store.directional.theme.accentArgb)
+            ControllerType.PRECISION -> Color(store.precision.theme.accentArgb)
+            ControllerType.HYBRID -> Color(store.hybrid.theme.accentArgb)
+        }
+        CursorCustomizationSection(
+            universal = u,
+            themeAccent = activeThemeAccent,
+            onUpdateUniversal = manager::updateUniversal,
+            onSyncMouseShapeAndSize = { shape, sizeDp, colorArgb ->
+                manager.updateMouse { m ->
+                    m.copy(
+                        cursorShape = shape ?: m.cursorShape,
+                        cursorSizeDp = sizeDp ?: m.cursorSizeDp,
+                        cursorColorArgb = colorArgb ?: m.cursorColorArgb,
+                    )
+                }
+            },
+        )
+    }
+
     VdcSectionHeader("Universal Quick Action Slots (up to 5)", BrandPink)
     val choices = ControllerAction.entries.filter { it != ControllerAction.NONE }
     Row(

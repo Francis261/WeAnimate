@@ -32,6 +32,7 @@ import com.example.data.model.HybridArrangement
 import com.example.data.model.HybridControllerConfig
 import com.example.data.model.LoupePosition
 import com.example.data.model.PrecisionControllerConfig
+import com.example.data.model.UniversalControllerSettings
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.StudioOutline
 import com.example.ui.theme.StudioSurfaceHigh
@@ -41,7 +42,9 @@ import com.example.ui.theme.TextSecondary
 @Composable
 fun DirectionalSettingsSheet(
     config: DirectionalControllerConfig,
+    universal: UniversalControllerSettings = UniversalControllerSettings(),
     onChange: ((DirectionalControllerConfig) -> DirectionalControllerConfig) -> Unit,
+    onUpdateUniversal: ((UniversalControllerSettings) -> UniversalControllerSettings) -> Unit = {},
     onReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -72,6 +75,12 @@ fun DirectionalSettingsSheet(
         VdcSliderRow("Button Spacing", "${config.buttonSpacingDp.toInt()}dp", config.buttonSpacingDp, 2f..10f, accent) { v -> onChange { it.copy(buttonSpacingDp = v) } }
         VdcSliderRow("Opacity", "${(config.opacity * 100).toInt()}%", config.opacity, 0.35f..1f, accent) { v -> onChange { it.copy(opacity = v) } }
         VdcThemePicker(config.theme) { v -> onChange { it.copy(theme = v) } }
+
+        CursorCustomizationSection(
+            universal = universal,
+            themeAccent = accent,
+            onUpdateUniversal = onUpdateUniversal,
+        )
     }
 }
 
@@ -79,7 +88,9 @@ fun DirectionalSettingsSheet(
 @Composable
 fun PrecisionSettingsSheet(
     config: PrecisionControllerConfig,
+    universal: UniversalControllerSettings = UniversalControllerSettings(),
     onChange: ((PrecisionControllerConfig) -> PrecisionControllerConfig) -> Unit,
+    onUpdateUniversal: ((UniversalControllerSettings) -> UniversalControllerSettings) -> Unit = {},
     onReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -116,7 +127,19 @@ fun PrecisionSettingsSheet(
         VdcSliderRow("Magnification Level", "${"%.1f".format(config.magnification)}×", config.magnification, 1.5f..8f, accent) { v -> onChange { it.copy(magnification = v) } }
         VdcSliderRow("Preview Window Size", "${config.previewSizeDp.toInt()}dp", config.previewSizeDp, 80f..168f, accent) { v -> onChange { it.copy(previewSizeDp = v) } }
         VdcChipSelector("Preview Position", LoupePosition.entries, config.previewPosition, accent, { it.label }) { v -> onChange { it.copy(previewPosition = v) } }
-        VdcSliderRow("Crosshair Size", "${config.crosshairSizeDp.toInt()}dp", config.crosshairSizeDp, 18f..52f, accent) { v -> onChange { it.copy(crosshairSizeDp = v) } }
+        VdcSliderRow("Crosshair Size", "${config.crosshairSizeDp.toInt()}dp", config.crosshairSizeDp, 14f..56f, accent) { v ->
+            onChange { it.copy(crosshairSizeDp = v) }
+            onUpdateUniversal { it.copy(cursorSizeDp = v) }
+        }
+
+        CursorCustomizationSection(
+            universal = universal,
+            themeAccent = accent,
+            onUpdateUniversal = onUpdateUniversal,
+            onSyncMouseShapeAndSize = { _, sizeDp, _ ->
+                if (sizeDp != null) onChange { it.copy(crosshairSizeDp = sizeDp) }
+            },
+        )
 
         VdcSectionHeader("Appearance", accent)
         VdcSliderRow("Opacity", "${(config.opacity * 100).toInt()}%", config.opacity, 0.35f..1f, accent) { v -> onChange { it.copy(opacity = v) } }
@@ -128,7 +151,9 @@ fun PrecisionSettingsSheet(
 @Composable
 fun HybridSettingsSheet(
     config: HybridControllerConfig,
+    universal: UniversalControllerSettings = UniversalControllerSettings(),
     onChange: ((HybridControllerConfig) -> HybridControllerConfig) -> Unit,
+    onUpdateUniversal: ((UniversalControllerSettings) -> UniversalControllerSettings) -> Unit = {},
     onReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -211,5 +236,11 @@ fun HybridSettingsSheet(
                 }
             }
         }
+
+        CursorCustomizationSection(
+            universal = universal,
+            themeAccent = accent,
+            onUpdateUniversal = onUpdateUniversal,
+        )
     }
 }

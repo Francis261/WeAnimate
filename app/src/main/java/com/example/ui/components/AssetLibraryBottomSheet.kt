@@ -241,6 +241,9 @@ fun AssetLibraryBottomSheet(
     onDismissUndo: () -> Unit = {},
     onDuplicateMyAsset: (SymbolItem) -> Unit = {},
     onExportMyAssetPng: (SymbolItem) -> Unit = {},
+    onExportMyAssetPackage: (SymbolItem) -> Unit = {},
+    onExportAnimationAsAsset: () -> Unit = {},
+    onImportAssetPackage: () -> Unit = {},
     onImportPhotoSticker: () -> Unit = {},
     onOpenAiGenerator: () -> Unit,
     onDismiss: () -> Unit,
@@ -464,6 +467,26 @@ fun AssetLibraryBottomSheet(
                         Spacer(Modifier.width(6.dp))
                         Text("Import Photo", color = OnionPrevBlue, style = MaterialTheme.typography.labelMedium)
                     }
+                    OutlinedButton(
+                        onClick = onImportAssetPackage,
+                        border = BorderStroke(1.dp, Color(0xFF00E5A3)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("my_asset_import_anim_btn"),
+                    ) {
+                        Icon(Icons.Rounded.LibraryAdd, contentDescription = null, tint = Color(0xFF00E5A3), modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Import Asset", color = Color(0xFF00E5A3), style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = onExportAnimationAsAsset,
+                        border = BorderStroke(1.dp, BrandPink),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("my_asset_export_anim_btn"),
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, tint = BrandPink, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Export Anim", color = BrandPink, style = MaterialTheme.typography.labelMedium)
+                    }
                     if (myAssets.size >= 2) {
                         Surface(
                             modifier = Modifier
@@ -662,6 +685,7 @@ fun AssetLibraryBottomSheet(
                                             },
                                             onDuplicate = { onDuplicateMyAsset(sym) },
                                             onExportPng = { onExportMyAssetPng(sym) },
+                                            onExportPackage = { onExportMyAssetPackage(sym) },
                                             onDelete = { onDeleteMyAsset(sym.id) },
                                             modifier = Modifier.weight(1f),
                                         )
@@ -1138,6 +1162,7 @@ private fun MyAssetCard(
     onSetFolder: () -> Unit,
     onDuplicate: () -> Unit,
     onExportPng: () -> Unit,
+    onExportPackage: () -> Unit = {},
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1254,7 +1279,26 @@ private fun MyAssetCard(
                                 )
                             }
                         }
-                        if (isPhoto) {
+                        if (symbol.isAnimated) {
+                            Surface(
+                                color = StudioSurface.copy(alpha = 0.92f),
+                                border = BorderStroke(1.dp, BrandPink.copy(alpha = 0.85f)),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .testTag("my_asset_anim_badge_${symbol.id}"),
+                            ) {
+                                Text(
+                                    text = if (symbol.isTransparentBg) "ANIM ${symbol.frames.size}f · NoBG" else "ANIM ${symbol.frames.size}f",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BrandPink,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                )
+                            }
+                        } else if (isPhoto) {
                             Surface(
                                 color = StudioSurface.copy(alpha = 0.90f),
                                 border = BorderStroke(1.dp, Color(0xFF00E5A3).copy(alpha = 0.72f)),
@@ -1391,6 +1435,11 @@ private fun MyAssetCard(
                                     text = { Text("Export PNG", color = TextPrimary) },
                                     leadingIcon = { Icon(Icons.Rounded.Share, null, tint = OnionPrevBlue) },
                                     onClick = { menuExpanded = false; onExportPng() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export Asset (.weasset)", color = Color(0xFF00E5A3)) },
+                                    leadingIcon = { Icon(Icons.Rounded.LibraryAdd, null, tint = Color(0xFF00E5A3)) },
+                                    onClick = { menuExpanded = false; onExportPackage() },
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Delete", color = BrandPink) },

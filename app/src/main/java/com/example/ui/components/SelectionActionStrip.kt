@@ -15,12 +15,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.Opacity
+import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -56,7 +60,8 @@ private val QUICK_RECOLOR_SWATCHES = listOf(
 /**
  * Compact floating strip shown when the Lasso / Select tool is active or when
  * 1+ elements are selected. Gives instant access to Replace/Add/Subtract lasso ops,
- * Extract to New Layer, batch Recolor, Opacity cycle, Flip H, Duplicate, and Delete.
+ * Duplicate, Copy, Copy To, Move To, Save as Asset, Extract to New Layer, batch Recolor,
+ * Opacity cycle, Flip H, and Delete.
  */
 @Composable
 fun SelectionActionStrip(
@@ -65,18 +70,24 @@ fun SelectionActionStrip(
     lassoOp: LassoSelectionOp,
     onLassoOpChange: (LassoSelectionOp) -> Unit,
     onExtractToNewLayer: () -> Unit,
+    onCopyToClipboard: () -> Unit = {},
+    onOpenCopyTo: () -> Unit = {},
+    onOpenMoveTo: () -> Unit = {},
+    onSaveAsAsset: () -> Unit = {},
     onRecolor: (Long) -> Unit,
     onCycleOpacity: () -> Unit,
     onFlipHorizontal: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onClearSelection: () -> Unit,
+    moveOnlyActive: Boolean = false,
+    onToggleMoveOnly: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = StudioSurfaceHigh.copy(alpha = 0.94f),
-        border = BorderStroke(1.dp, if (selectedCount > 0) SnapGuideColor.copy(alpha = 0.7f) else StudioOutline),
+        color = StudioSurfaceHigh.copy(alpha = 0.95f),
+        border = BorderStroke(1.dp, if (selectedCount > 0) SnapGuideColor.copy(alpha = 0.75f) else StudioOutline),
         shadowElevation = 6.dp,
         modifier = modifier.testTag("selection_action_strip"),
     ) {
@@ -87,35 +98,7 @@ fun SelectionActionStrip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (isLassoMode) {
-                LassoSelectionOp.entries.forEach { op ->
-                    val active = op == lassoOp
-                    Surface(
-                        onClick = { onLassoOpChange(op) },
-                        shape = RoundedCornerShape(7.dp),
-                        color = if (active) SnapGuideColor.copy(alpha = 0.24f) else Color.Transparent,
-                        border = BorderStroke(0.75.dp, if (active) SnapGuideColor else StudioOutline),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("lasso_op_${op.name.lowercase()}"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)) {
-                            Text(
-                                text = op.label,
-                                fontSize = 10.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) SnapGuideColor else TextSecondary,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-
             if (selectedCount > 0) {
-                if (isLassoMode) {
-                    Spacer(Modifier.width(2.dp))
-                }
                 Text(
                     text = "$selectedCount sel",
                     color = SnapGuideColor,
@@ -125,9 +108,52 @@ fun SelectionActionStrip(
                     modifier = Modifier.padding(horizontal = 3.dp),
                 )
                 StripChip(
+                    label = if (moveOnlyActive) "Move ON" else "Move",
+                    icon = Icons.Rounded.OpenWith,
+                    tint = Color(0xFF00E5A3),
+                    tag = "sel_move_only_btn",
+                    selected = moveOnlyActive,
+                    onClick = onToggleMoveOnly,
+                )
+                StripChip(
+                    label = "Dup",
+                    icon = Icons.Rounded.ContentCopy,
+                    tint = OnionPrevBlue,
+                    tag = "sel_duplicate_btn",
+                    onClick = onDuplicate,
+                )
+                StripChip(
+                    label = "Copy",
+                    icon = Icons.Rounded.LibraryAdd,
+                    tint = Color(0xFF7AD7F0),
+                    tag = "sel_copy_clip_btn",
+                    onClick = onCopyToClipboard,
+                )
+                StripChip(
+                    label = "Copy To",
+                    icon = Icons.Rounded.ContentCopy,
+                    tint = OnionPrevBlue,
+                    tag = "sel_copy_to_btn",
+                    onClick = onOpenCopyTo,
+                )
+                StripChip(
+                    label = "Move To",
+                    icon = Icons.Rounded.DriveFileMove,
+                    tint = TrimAccentAmber,
+                    tag = "sel_move_to_btn",
+                    onClick = onOpenMoveTo,
+                )
+                StripChip(
+                    label = "Save",
+                    icon = Icons.Rounded.BookmarkAdd,
+                    tint = Color(0xFF00E5A3),
+                    tag = "sel_save_asset_btn",
+                    onClick = onSaveAsAsset,
+                )
+                StripChip(
                     label = "Layer+",
                     icon = Icons.Rounded.Layers,
-                    tint = OnionPrevBlue,
+                    tint = BrandPink,
                     tag = "sel_extract_layer_btn",
                     onClick = onExtractToNewLayer,
                 )
@@ -156,13 +182,6 @@ fun SelectionActionStrip(
                             .testTag("sel_recolor_${argb.toString(16)}"),
                     )
                 }
-                StripChip(
-                    label = "Dup",
-                    icon = Icons.Rounded.ContentCopy,
-                    tint = OnionPrevBlue,
-                    tag = "sel_duplicate_btn",
-                    onClick = onDuplicate,
-                )
                 StripChip(
                     label = "Del",
                     icon = Icons.Rounded.DeleteOutline,
@@ -193,13 +212,16 @@ private fun StripChip(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     tint: Color,
     tag: String,
+    selected: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val bgColor = if (selected) tint.copy(alpha = 0.28f) else tint.copy(alpha = 0.14f)
+    val borderStroke = BorderStroke(if (selected) 1.2.dp else 0.5.dp, if (selected) tint else tint.copy(alpha = 0.55f))
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(7.dp),
-        color = tint.copy(alpha = 0.14f),
-        border = BorderStroke(0.5.dp, tint.copy(alpha = 0.55f)),
+        color = bgColor,
+        border = borderStroke,
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .testTag(tag),

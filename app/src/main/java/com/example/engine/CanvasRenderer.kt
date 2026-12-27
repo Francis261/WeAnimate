@@ -31,6 +31,7 @@ import com.example.data.model.LayerBlendMode
 import com.example.data.model.LayerData
 import com.example.data.model.LayerEffectConfig
 import com.example.data.model.LayerRigConfig
+import com.example.data.model.LayerTransform
 import com.example.data.model.LetterboxPreset
 import com.example.data.model.ModelSheetPreset
 import com.example.data.model.NormalizedPoint
@@ -92,6 +93,7 @@ object CanvasRenderer {
             h = h * 31L + java.lang.Float.floatToIntBits(el.opacity)
             h = h * 31L + el.brushStyle.ordinal
             h = h * 31L + if (el.isEraser) 1 else 0
+            h = h * 31L + if (el.isHidden) 1 else 0
             h = h * 31L + java.lang.Float.floatToIntBits(el.blurStrength)
             el.points.firstOrNull()?.let {
                 h = h * 31L + java.lang.Float.floatToIntBits(it.x)
@@ -187,9 +189,58 @@ object CanvasRenderer {
         if (selectedIds.isEmpty()) return null
         var union: RectF? = null
         for (el in frame.elements) {
+            if (el.isHidden) continue
             if (el.id in selectedIds) {
                 val b = computeElementBounds(el) ?: continue
                 union = if (union == null) RectF(b) else union.also { it.union(b) }
+            }
+        }
+        return union
+    }
+
+    /**
+     * Computes the combined selection bounding box in **canvas normalized space** across
+     * ALL visible, unlocked layers matching [selectedIds] (applying each layer's resolved
+     * hierarchy transform so multi-layer characters and flipped/scaled rigs align exactly).
+     */
+    fun computeProjectSelectionBounds(
+        project: ProjectData,
+        frameIndex: Int,
+        selectedIds: Set<String>,
+        soloLayerIndex: Int? = null,
+    ): RectF? {
+        if (selectedIds.isEmpty()) return null
+        val validSolo = soloLayerIndex?.takeIf { it in project.layers.indices }
+        var union: RectF? = null
+        project.layers.forEachIndexed { idx, layer ->
+            if (!layer.isVisible || layer.isLocked) return@forEachIndexed
+            if (!layer.isFrameInTrimRange(frameIndex, project.frameCount)) return@forEachIndexed
+            if (validSolo != null && idx != validSolo) return@forEachIndexed
+            val frame = layer.frames.getOrNull(frameIndex) ?: return@forEachIndexed
+            val t = SceneSequenceEngine.resolveHierarchyTransform(project.layers, idx, frameIndex)
+            val rad = Math.toRadians(t.rotationDeg.toDouble())
+            val cosR = cos(rad).toFloat()
+            val sinR = sin(rad).toFloat()
+            val sx = t.scale * t.scaleX
+            val sy = t.scale * t.scaleY
+            for (el in frame.elements) {
+                if (el.isHidden || el.id !in selectedIds) continue
+                val b = computeElementBounds(el) ?: continue
+                val corners = arrayOf(
+                    b.left to b.top, b.right to b.top,
+                    b.right to b.bottom, b.left to b.bottom,
+                )
+                for ((cx, cy) in corners) {
+                    val lx = (cx - 0.5f) * sx
+                    val ly = (cy - 0.5f) * sy
+                    val wx = 0.5f + t.offsetX + (lx * cosR - ly * sinR)
+                    val wy = 0.5f + t.offsetY + (lx * sinR + ly * cosR)
+                    if (union == null) {
+                        union = RectF(wx, wy, wx, wy)
+                    } else {
+                        union!!.union(wx, wy)
+                    }
+                }
             }
         }
         return union
@@ -202,7 +253,16 @@ object CanvasRenderer {
     }
 
     fun computeElementBounds(el: StrokeElement): RectF? {
-        if (el.isEraser || el.fillBitmapPath != null || el.points.isEmpty()) return null
+        if (el.isEraser) return null
+        if (el.fillBitmapPath != null) {
+            if (el.points.size < 2) return null
+            val minX = minOf(el.points.first().x, el.points.last().x)
+            val maxX = maxOf(el.points.first().x, el.points.last().x)
+            val minY = minOf(el.points.first().y, el.points.last().y)
+            val maxY = maxOf(el.points.first().y, el.points.last().y)
+            return RectF(minX, minY, maxX, maxY)
+        }
+        if (el.points.isEmpty()) return null
         if (el.fillColorArgb != null && el.points.size < 2) return null
         if (el.textContent != null) {
             val p = el.points.first()
@@ -281,6 +341,7 @@ object CanvasRenderer {
     fun findTextElementAt(frame: FrameData, normX: Float, normY: Float, extra: Float = 0.04f): StrokeElement? {
         val (rx, ry) = frameLocalPoint(frame, normX, normY)
         for (el in frame.elements.asReversed()) {
+            if (el.isHidden) continue
             if (el.textContent != null && hitTestTextElement(el, rx, ry, extra)) {
                 return el
             }
@@ -288,11 +349,28 @@ object CanvasRenderer {
         return null
     }
 
-    fun findElementAt(frame: FrameData, normX: Float, normY: Float): StrokeElement? {
-        val (rx, ry) = frameLocalPoint(frame, normX, normY)
+    fun findElementAt(
+        frame: FrameData,
+        normX: Float,
+        normY: Float,
+        overrideTransform: LayerTransform? = null,
+    ): StrokeElement? {
+        val (rx, ry) = if (overrideTransform != null) {
+            val local = LassoEngine.transformPointToLayerLocal(NormalizedPoint(normX, normY), overrideTransform)
+            local.x to local.y
+        } else {
+            frameLocalPoint(frame, normX, normY)
+        }
 
         for (el in frame.elements.asReversed()) {
-            if (el.isEraser || el.fillColorArgb != null || el.fillBitmapPath != null) continue
+            if (el.isHidden || el.isEraser || el.fillColorArgb != null) continue
+            if (el.fillBitmapPath != null) {
+                if (el.points.size >= 2) {
+                    val b = computeElementBounds(el) ?: continue
+                    if (rx in b.left..b.right && ry in b.top..b.bottom) return el
+                }
+                continue
+            }
             if (el.textContent != null) {
                 if (hitTestTextElement(el, rx, ry, extra = 0.035f)) return el
                 continue
@@ -301,6 +379,7 @@ object CanvasRenderer {
             val extra = 0.03f
             if (rx >= b.left - extra && rx <= b.right + extra && ry >= b.top - extra && ry <= b.bottom + extra) {
                 if (el.shapeKind != null) return el
+                if (el.shapeFilled && el.points.size >= 3 && pointInPolygon(rx, ry, el.points)) return el
                 if (el.points.any { hypot(it.x - rx, it.y - ry) <= (el.strokeWidthNorm + 0.055f) }) return el
             }
         }
@@ -371,11 +450,40 @@ object CanvasRenderer {
 
         val hits = linkedSetOf<String>()
         for (el in frame.elements) {
-            if (el.isEraser || el.fillBitmapPath != null || el.points.isEmpty()) continue
+            if (el.isHidden || el.isEraser || el.fillBitmapPath != null || el.points.isEmpty()) continue
             if (el.fillColorArgb != null && el.points.size < 2) continue
             val cx = el.points.sumOf { it.x.toDouble() }.toFloat() / el.points.size
             val cy = el.points.sumOf { it.y.toDouble() }.toFloat() / el.points.size
-            if (pointInPolygon(cx, cy, localPoly) || el.points.any { pointInPolygon(it.x, it.y, localPoly) }) {
+            val hitVertexOrCenter = pointInPolygon(cx, cy, localPoly) ||
+                el.points.any { pointInPolygon(it.x, it.y, localPoly) }
+            val hitShapeInterior = if (!hitVertexOrCenter && el.shapeKind != null && el.points.size >= 2) {
+                val p0 = el.points.first()
+                val p1 = el.points.last()
+                val minX = minOf(p0.x, p1.x)
+                val maxX = maxOf(p0.x, p1.x)
+                val minY = minOf(p0.y, p1.y)
+                val maxY = maxOf(p0.y, p1.y)
+                val samplePts = listOf(
+                    minX to minY, maxX to minY, minX to maxY, maxX to maxY,
+                    (minX + maxX) * 0.5f to minY, (minX + maxX) * 0.5f to maxY,
+                    minX to (minY + maxY) * 0.5f, maxX to (minY + maxY) * 0.5f,
+                )
+                samplePts.any { (sx, sy) -> pointInPolygon(sx, sy, localPoly) } ||
+                    localPoly.any { lp -> lp.x in minX..maxX && lp.y in minY..maxY }
+            } else false
+            val hitSegmentMid = if (!hitVertexOrCenter && !hitShapeInterior && el.points.size >= 2) {
+                var matched = false
+                for (i in 0 until el.points.lastIndex) {
+                    val a = el.points[i]
+                    val b = el.points[i + 1]
+                    if (pointInPolygon((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, localPoly)) {
+                        matched = true
+                        break
+                    }
+                }
+                matched
+            } else false
+            if (hitVertexOrCenter || hitShapeInterior || hitSegmentMid) {
                 hits.add(el.id)
             }
         }
@@ -396,6 +504,7 @@ object CanvasRenderer {
         selectedElementId: String? = null,
         selectedElementIds: Set<String> = emptySet(),
         lassoPolygon: List<NormalizedPoint> = emptyList(),
+        selectedLassoPolygon: List<NormalizedPoint> = emptyList(),
         lassoDashPhase: Float = 0f,
         soloLayerIndex: Int? = null,
         applyCamera: Boolean = false,
@@ -405,6 +514,7 @@ object CanvasRenderer {
         showRigOverlay: Boolean = false,
         activeDrawingColorArgb: Long? = null,
         isDrawingNow: Boolean = false,
+        showElementSelectionOverlay: Boolean = true,
     ) {
         canvas.drawColor(project.backgroundColorArgb.toInt())
 
@@ -460,6 +570,7 @@ object CanvasRenderer {
             }
             val effectiveAlpha = if (isSoloGhost) (layer.opacity * 0.24f).coerceIn(0.08f, 0.28f) else layer.opacity
 
+            val combinedSelectedIds = if (selectedElementId != null) selectedElementIds + selectedElementId else selectedElementIds
             drawLayerFrame(
                 canvas = canvas,
                 layer = layer,
@@ -469,8 +580,8 @@ object CanvasRenderer {
                 tintColorArgb = ghostTintArgb,
                 alphaMultiplier = effectiveAlpha,
                 activeStrokes = liveStrokes,
-                selectedElementIds = if (idx == safeActiveIdx && !isSoloGhost) {
-                    if (selectedElementId != null) selectedElementIds + selectedElementId else selectedElementIds
+                selectedElementIds = if (showElementSelectionOverlay && !isSoloGhost && layer.isVisible && !layer.isLocked && selectedLassoPolygon.size < 3) {
+                    combinedSelectedIds
                 } else emptySet(),
                 maskSourceLayer = maskLayer,
                 overrideTransform = resolvedTransform,
@@ -549,6 +660,64 @@ object CanvasRenderer {
             val tipPt = lassoPolygon.last()
             canvas.drawCircle(tipPt.x * width, tipPt.y * height, 6.5f, dotHalo)
             canvas.drawCircle(tipPt.x * width, tipPt.y * height, 4f, tipFill)
+        } else if (showElementSelectionOverlay && selectedLassoPolygon.size >= 3) {
+            val selPath = LassoEngine.buildSmoothPath(selectedLassoPolygon, width, height, closed = true)
+            val tintP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(26, 0, 229, 163)
+                style = Paint.Style.FILL
+            }
+            val haloP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(200, 12, 16, 26)
+                style = Paint.Style.STROKE
+                strokeWidth = 4.6f
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+            val antsP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#00E5A3")
+                style = Paint.Style.STROKE
+                strokeWidth = 2.6f
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+                pathEffect = DashPathEffect(floatArrayOf(12f, 9f), lassoDashPhase)
+            }
+            canvas.drawPath(selPath, tintP)
+            canvas.drawPath(selPath, haloP)
+            canvas.drawPath(selPath, antsP)
+
+            val combIds = if (selectedElementId != null) selectedElementIds + selectedElementId else selectedElementIds
+            val combBounds = computeProjectSelectionBounds(project, frameIndex, combIds, soloLayerIndex)
+            if (combBounds != null) {
+                val rect = RectF(
+                    combBounds.left * width,
+                    combBounds.top * height,
+                    combBounds.right * width,
+                    combBounds.bottom * height,
+                )
+                val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(180, 255, 31, 113)
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2f
+                    pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f)
+                }
+                val knobFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL }
+                val knobStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#FF1F71")
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2.5f
+                }
+                canvas.drawRoundRect(rect, 6f, 6f, boxPaint)
+                for ((cx, cy) in arrayOf(rect.left to rect.top, rect.right to rect.top, rect.left to rect.bottom, rect.right to rect.bottom)) {
+                    canvas.drawCircle(cx, cy, 7.5f, knobFill)
+                    canvas.drawCircle(cx, cy, 7.5f, knobStroke)
+                }
+                val (rxN, ryN) = rotationHandleNorm(combBounds)
+                val rx = rxN * width
+                val ry = ryN * height
+                canvas.drawLine(rect.centerX(), rect.top, rx, ry, knobStroke)
+                canvas.drawCircle(rx, ry, 8.5f, Paint(knobFill).apply { color = Color.parseColor("#FF1F71") })
+                canvas.drawCircle(rx, ry, 4f, knobFill)
+            }
         }
 
         if (showMotionHeatmap) {
@@ -1579,7 +1748,7 @@ object CanvasRenderer {
                     canvas.translate(-width / 2f, -height / 2f)
                 }
                 for (el in frame.elements) {
-                    if (!el.isEraser && el.fillColorArgb == null && el.fillBitmapPath == null) {
+                    if (!el.isHidden && !el.isEraser && el.fillColorArgb == null && el.fillBitmapPath == null) {
                         drawElement(canvas, el, width, height, baseScale, true)
                     }
                 }
@@ -1607,7 +1776,7 @@ object CanvasRenderer {
                     canvas.translate(-width / 2f, -height / 2f)
                 }
                 for (el in frame.elements) {
-                    if (!el.isEraser && el.fillColorArgb == null && el.fillBitmapPath == null) {
+                    if (!el.isHidden && !el.isEraser && el.fillColorArgb == null && el.fillBitmapPath == null) {
                         drawElement(canvas, el, width, height, baseScale, true)
                     }
                 }
@@ -1666,6 +1835,7 @@ object CanvasRenderer {
                     baseCanvas.scale(scaleX, scaleY)
                     try {
                         for (el in frame.elements) {
+                            if (el.isHidden) continue
                             when {
                                 el.brushStyle == BrushStyle.BLUR_BRUSH && !el.isEraser && el.points.isNotEmpty() ->
                                     applySoftBlurStroke(baseCanvas, cachedBase, el, width, height, baseScale, scaleX, scaleY)
@@ -1840,6 +2010,57 @@ object CanvasRenderer {
         }
     }
 
+    /**
+     * Renders a single [StrokeElement] zoomed and centered to fill a square/rectangular thumbnail
+     * for the Frame Contents Inspector — even when the drawing itself is hidden on the main canvas.
+     */
+    fun drawElementPreview(
+        canvas: Canvas,
+        el: StrokeElement,
+        width: Float,
+        height: Float,
+    ) {
+        if (width <= 1f || height <= 1f) return
+        val baseScale = min(width, height)
+        val previewEl = if (el.isHidden) el.copy(isHidden = false, opacity = el.opacity.coerceAtLeast(0.85f)) else el
+        val b = computeElementBounds(previewEl)
+        canvas.save()
+        try {
+            if (b != null && b.width() > 0.002f && b.height() > 0.002f) {
+                val pad = 0.14f
+                val spanW = (b.width()).coerceAtLeast(0.05f)
+                val spanH = (b.height()).coerceAtLeast(0.05f)
+                val fitScale = ((1f - pad * 2f) / maxOf(spanW, spanH)).coerceIn(0.6f, 8f)
+                val cx = b.centerX() * width
+                val cy = b.centerY() * height
+                canvas.translate(width * 0.5f, height * 0.5f)
+                canvas.scale(fitScale, fitScale)
+                canvas.translate(-cx, -cy)
+            }
+            if (previewEl.isEraser) {
+                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = (previewEl.strokeWidthNorm * baseScale).coerceAtLeast(2.5f)
+                    strokeCap = Paint.Cap.ROUND
+                    strokeJoin = Paint.Join.ROUND
+                    color = 0xFFFF6B9E.toInt()
+                }
+                if (previewEl.points.size >= 2) {
+                    val path = android.graphics.Path()
+                    path.moveTo(previewEl.points.first().x * width, previewEl.points.first().y * height)
+                    for (i in 1 until previewEl.points.size) {
+                        path.lineTo(previewEl.points[i].x * width, previewEl.points[i].y * height)
+                    }
+                    canvas.drawPath(path, p)
+                }
+            } else {
+                drawElement(canvas, previewEl, width, height, baseScale, false)
+            }
+        } finally {
+            canvas.restore()
+        }
+    }
+
     private fun drawElement(
         canvas: Canvas,
         el: StrokeElement,
@@ -1848,12 +2069,22 @@ object CanvasRenderer {
         baseScale: Float,
         isOnionTint: Boolean,
     ) {
+        if (el.isHidden) return
         if (el.fillBitmapPath != null) {
             loadBitmapCached(el.fillBitmapPath)?.let { bmp ->
                 val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
                     alpha = (el.opacity.coerceIn(0f, 1f) * 255f).toInt()
                 }
-                canvas.drawBitmap(bmp, null, RectF(0f, 0f, width, height), p)
+                val dst = if (el.points.size >= 2) {
+                    val l = minOf(el.points.first().x, el.points.last().x) * width
+                    val t = minOf(el.points.first().y, el.points.last().y) * height
+                    val r = maxOf(el.points.first().x, el.points.last().x) * width
+                    val b = maxOf(el.points.first().y, el.points.last().y) * height
+                    RectF(l, t, r, b)
+                } else {
+                    RectF(0f, 0f, width, height)
+                }
+                canvas.drawBitmap(bmp, null, dst, p)
             }
             return
         }
@@ -1934,6 +2165,21 @@ object CanvasRenderer {
 
         if (el.shapeKind != null && el.points.size >= 2) {
             drawShape(canvas, el.shapeKind, el.points.first(), el.points.last(), width, height, paint)
+            return
+        }
+
+        // Filled freehand polygon (e.g. from Lasso cut-out of a filled shape)
+        if (el.shapeFilled && el.shapeKind == null && !el.isEraser && el.points.size >= 3) {
+            val polyPath = Path().apply {
+                fillType = Path.FillType.EVEN_ODD
+                moveTo(el.points[0].x * width, el.points[0].y * height)
+                for (i in 1 until el.points.size) {
+                    lineTo(el.points[i].x * width, el.points[i].y * height)
+                }
+                close()
+            }
+            val fillPaint = Paint(paint).apply { style = Paint.Style.FILL }
+            canvas.drawPath(polyPath, fillPaint)
             return
         }
 

@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.ClickAction
 import com.example.data.model.ControllerTheme
 import com.example.data.model.CursorShape
+import com.example.data.model.UniversalControllerSettings
 import com.example.data.model.DoubleClickAction
 import com.example.data.model.ResponseCurve
 import com.example.data.model.VirtualJoystickConfig
@@ -288,7 +289,9 @@ fun VdcSettingsSheetFrame(
 @Composable
 fun JoystickSettingsSheet(
     config: VirtualJoystickConfig,
+    universal: UniversalControllerSettings = UniversalControllerSettings(),
     onChange: ((VirtualJoystickConfig) -> VirtualJoystickConfig) -> Unit,
+    onUpdateUniversal: ((UniversalControllerSettings) -> UniversalControllerSettings) -> Unit = {},
     onReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -336,6 +339,12 @@ fun JoystickSettingsSheet(
         VdcSwitchRow("Invert Vertical Axis", config.invertY, accent) { v -> onChange { it.copy(invertY = v) } }
         VdcSwitchRow("Canvas-Relative Movement", config.canvasRelativeMovement, accent) { v -> onChange { it.copy(canvasRelativeMovement = v) } }
         VdcSwitchRow("Enable Diagonal Movement", config.enableDiagonalMovement, accent) { v -> onChange { it.copy(enableDiagonalMovement = v) } }
+
+        CursorCustomizationSection(
+            universal = universal,
+            themeAccent = accent,
+            onUpdateUniversal = onUpdateUniversal,
+        )
     }
 }
 
@@ -343,12 +352,13 @@ fun JoystickSettingsSheet(
 @Composable
 fun MouseSettingsSheet(
     config: VirtualMouseConfig,
+    universal: UniversalControllerSettings = UniversalControllerSettings(),
     onChange: ((VirtualMouseConfig) -> VirtualMouseConfig) -> Unit,
+    onUpdateUniversal: ((UniversalControllerSettings) -> UniversalControllerSettings) -> Unit = {},
     onReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val accent = Color(config.theme.accentArgb)
-    val cursorColors = listOf(0xFFFF1F71L, 0xFF00B8FFL, 0xFFFFC845L, 0xFF2ED573L, 0xFFFFFFFFL)
     VdcSettingsSheetFrame(
         title = "Virtual Mouse Settings",
         accent = accent,
@@ -356,14 +366,30 @@ fun MouseSettingsSheet(
         onDismiss = onDismiss,
         preview = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text("Cursor: ${config.cursorShape.label}", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                Text("Pointer: ${config.cursorShape.label} · ${config.cursorSizeDp.toInt()}dp", style = MaterialTheme.typography.labelMedium, color = Color.White)
                 Box(
                     modifier = Modifier
-                        .size((config.cursorSizeDp.coerceIn(14f, 38f)).dp)
-                        .clip(CircleShape)
-                        .background(Color(config.cursorColorArgb).copy(alpha = 0.25f))
-                        .border(2.dp, Color(config.cursorColorArgb), CircleShape),
-                )
+                        .size(54.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF191C28)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val c = when (config.cursorShape) {
+                            CursorShape.ARROW, CursorShape.POINTER_HAND -> Offset(size.width * 0.34f, size.height * 0.28f)
+                            CursorShape.STYLUS_PEN -> Offset(size.width * 0.24f, size.height * 0.72f)
+                            else -> Offset(size.width * 0.5f, size.height * 0.5f)
+                        }
+                        drawCursorGlyph(
+                            shape = config.cursorShape,
+                            center = c,
+                            radiusPx = (config.cursorSizeDp.dp.toPx() * 0.46f).coerceIn(7f, 24f),
+                            color = Color(config.cursorColorArgb),
+                            strokeWidthPx = 1.9.dp.toPx(),
+                            showHalo = true,
+                        )
+                    }
+                }
             }
         },
     ) {
@@ -371,22 +397,25 @@ fun MouseSettingsSheet(
         VdcSliderRow("Pointer Speed", "${"%.2f".format(config.pointerSpeed)}×", config.pointerSpeed, 0.3f..3.0f, accent) { v -> onChange { it.copy(pointerSpeed = v) } }
         VdcSliderRow("Pointer Acceleration", "${"%.2f".format(config.pointerAcceleration)}×", config.pointerAcceleration, 1.0f..2.8f, accent) { v -> onChange { it.copy(pointerAcceleration = v) } }
         VdcSliderRow("Pointer Smoothing", "${(config.pointerSmoothing * 100).toInt()}%", config.pointerSmoothing, 0f..0.8f, accent) { v -> onChange { it.copy(pointerSmoothing = v) } }
-        VdcSliderRow("Cursor Size", "${config.cursorSizeDp.toInt()}dp", config.cursorSizeDp, 14f..42f, accent) { v -> onChange { it.copy(cursorSizeDp = v) } }
-        VdcChipSelector("Cursor Shape", CursorShape.entries, config.cursorShape, accent, { it.label }) { v -> onChange { it.copy(cursorShape = v) } }
         VdcSwitchRow("Cursor Visible", config.cursorVisible, accent) { v -> onChange { it.copy(cursorVisible = v) } }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Cursor Color", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-            cursorColors.forEach { argb ->
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(Color(argb))
-                        .border(if (config.cursorColorArgb == argb) 2.dp else 1.dp, if (config.cursorColorArgb == argb) Color.White else StudioOutline, CircleShape)
-                        .clickable { onChange { it.copy(cursorColorArgb = argb) } },
-                )
-            }
-        }
+        CursorCustomizationSection(
+            universal = universal.copy(
+                cursorShape = config.cursorShape,
+                cursorSizeDp = config.cursorSizeDp,
+                cursorColorArgb = config.cursorColorArgb,
+            ),
+            themeAccent = accent,
+            onUpdateUniversal = onUpdateUniversal,
+            onSyncMouseShapeAndSize = { shape, sizeDp, colorArgb ->
+                onChange { cur ->
+                    cur.copy(
+                        cursorShape = shape ?: cur.cursorShape,
+                        cursorSizeDp = sizeDp ?: cur.cursorSizeDp,
+                        cursorColorArgb = colorArgb ?: cur.cursorColorArgb,
+                    )
+                }
+            },
+        )
 
         VdcSectionHeader("Interaction", accent)
         VdcChipSelector("Single-Click Action", ClickAction.entries, config.singleClickAction, accent, { it.label }) { v -> onChange { it.copy(singleClickAction = v) } }
@@ -407,7 +436,9 @@ fun MouseSettingsSheet(
 @Composable
 fun TouchpadSettingsSheet(
     config: VirtualTouchpadConfig,
+    universal: UniversalControllerSettings = UniversalControllerSettings(),
     onChange: ((VirtualTouchpadConfig) -> VirtualTouchpadConfig) -> Unit,
+    onUpdateUniversal: ((UniversalControllerSettings) -> UniversalControllerSettings) -> Unit = {},
     onReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -452,5 +483,11 @@ fun TouchpadSettingsSheet(
         VdcSliderRow("Background Alpha", "${(config.backgroundAlpha * 100).toInt()}%", config.backgroundAlpha, 0.18f..0.95f, accent) { v -> onChange { it.copy(backgroundAlpha = v) } }
         VdcSwitchRow("Show Border", config.showBorder, accent) { v -> onChange { it.copy(showBorder = v) } }
         VdcThemePicker(config.theme) { v -> onChange { it.copy(theme = v) } }
+
+        CursorCustomizationSection(
+            universal = universal,
+            themeAccent = accent,
+            onUpdateUniversal = onUpdateUniversal,
+        )
     }
 }
