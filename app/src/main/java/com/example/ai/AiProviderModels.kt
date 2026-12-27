@@ -166,11 +166,12 @@ object AiDefaultProviders {
             requiresApiKey = true,
             supportsVision = false,
             accentColorArgb = 0xFF76B900L,
-            description = "NVIDIA NIM hosted models via integrate.api.nvidia.com.",
+            description = "NVIDIA NIM hosted models via integrate.api.nvidia.com (text chat & planning).",
             models = listOf(
-                AiProviderModelEntry("meta/llama-3.3-70b-instruct", "Llama 3.3 70B", supportsVision = false, maxOutputTokens = 8_192),
-                AiProviderModelEntry("deepseek-ai/deepseek-r1", "DeepSeek R1", supportsVision = false, maxOutputTokens = 16_384),
-                AiProviderModelEntry("nvidia/llama-3.1-nemotron-70b-instruct", "Nemotron 70B", supportsVision = false, maxOutputTokens = 8_192),
+                AiProviderModelEntry("nvidia/nemotron-3.5-lightning-30b-a3b", "Nemotron 3.5 Lightning 30B", supportsVision = false, maxOutputTokens = 8_192),
+                AiProviderModelEntry("nvidia/nemotron-3.5-super-vl-120b-a12b", "Nemotron 3.5 Super 120B", supportsVision = false, maxOutputTokens = 8_192),
+                AiProviderModelEntry("qwen/qwen4-35b-a3b", "Qwen 4 35B", supportsVision = false, maxOutputTokens = 8_192),
+                AiProviderModelEntry("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "Nemotron 3 Nano 30B", supportsVision = false, maxOutputTokens = 8_192),
             ),
         ),
         AiProviderConfig(
@@ -188,6 +189,14 @@ object AiDefaultProviders {
                 AiProviderModelEntry("grok-3-mini", "Grok 3 Mini", supportsVision = false, maxOutputTokens = 16_384),
                 AiProviderModelEntry("grok-2-vision-1212", "Grok 2 Vision", supportsVision = true, maxOutputTokens = 8_192),
             ),
+        ),
+    )
+
+    val retiredModelIdsByProvider: Map<String, Set<String>> = mapOf(
+        NVIDIA_ID to setOf(
+            "meta/llama-3.3-70b-instruct",
+            "deepseek-ai/deepseek-r1",
+            "nvidia/llama-3.1-nemotron-70b-instruct",
         ),
     )
 

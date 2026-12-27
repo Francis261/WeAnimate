@@ -1,7 +1,13 @@
 package com.example.ui.components
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,8 +25,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,19 +37,25 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.Compress
-import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
@@ -57,7 +71,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,9 +81,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -86,19 +101,24 @@ import com.example.ai.AiLongTermMemory
 import com.example.ai.AiPlanCardData
 import com.example.ai.AiStudioMemoryManager
 import com.example.ai.AiStudioModelOption
+import com.example.ai.AiToolCallStatus
 import com.example.ai.artist.AiArtistRunMode
 import com.example.ai.artist.AiArtistUiState
 import com.example.ui.theme.BrandPink
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.OnionPrevBlue
+import com.example.ui.theme.StudioBlack
 import com.example.ui.theme.StudioError
 import com.example.ui.theme.StudioOutline
+import com.example.ui.theme.StudioOutlineSubtle
 import com.example.ui.theme.StudioSuccess
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceHigh
 import com.example.ui.theme.StudioSurfaceHighest
+import com.example.ui.theme.StudioWarning
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TextTertiary
 
 @Composable
 fun AiStudioChatDialog(
@@ -115,6 +135,7 @@ fun AiStudioChatDialog(
     selectedImageModel: AiImageModelOption = AiImageModelOption.DEFAULT,
     activeProviderLabel: String = "Gemini",
     activeModelShortLabel: String? = null,
+    activeModelSupportsVision: Boolean = true,
     aiMemory: AiLongTermMemory = AiLongTermMemory(),
     onOpenProviderSettings: () -> Unit = {},
     onSelectChatMode: (AiChatMode) -> Unit = {},
@@ -125,6 +146,8 @@ fun AiStudioChatDialog(
     onExecutePlan: (AiPlanCardData) -> Unit = {},
     onRetryMessage: (AiChatMessage, Boolean) -> Unit = { _, _ -> },
     onSendMessage: (prompt: String, attachFrame: Boolean) -> Unit,
+    onStopGeneration: () -> Unit = {},
+    onMinimize: () -> Unit = {},
     onSetImageAsBgLayer: (filePath: String) -> Unit,
     onAddRasterAssetLayer: (filePath: String, name: String) -> Unit = { p, _ -> onSetImageAsBgLayer(p) },
     onSaveRasterAsset: (filePath: String, name: String, transparentBg: Boolean) -> Unit = { _, _, _ -> },
@@ -145,20 +168,36 @@ fun AiStudioChatDialog(
     onDismissAiArtist: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
+    var isFullscreen by remember { mutableStateOf(true) }
+
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        onDismissRequest = onMinimize,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
         Surface(
-            modifier = Modifier
-                .widthIn(max = 720.dp)
-                .fillMaxWidth(0.96f)
-                .fillMaxHeight(0.92f)
-                .imePadding()
-                .testTag("ai_chat_dialog"),
-            shape = RoundedCornerShape(24.dp),
-            color = StudioSurface,
-            border = BorderStroke(1.dp, StudioOutline),
+            modifier = if (isFullscreen) {
+                Modifier
+                    .fillMaxSize()
+                    .background(StudioBlack)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .testTag("ai_chat_dialog")
+            } else {
+                Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth(0.95f)
+                    .fillMaxHeight(0.86f)
+                    .imePadding()
+                    .testTag("ai_chat_dialog")
+            },
+            shape = if (isFullscreen) RoundedCornerShape(0.dp) else RoundedCornerShape(18.dp),
+            color = StudioBlack,
+            border = if (isFullscreen) null else BorderStroke(1.dp, StudioOutline),
+            shadowElevation = if (isFullscreen) 0.dp else 16.dp,
         ) {
             AiDirectorChatPanel(
                 projectTitle = projectTitle,
@@ -174,6 +213,7 @@ fun AiStudioChatDialog(
                 selectedImageModel = selectedImageModel,
                 activeProviderLabel = activeProviderLabel,
                 activeModelShortLabel = activeModelShortLabel,
+                activeModelSupportsVision = activeModelSupportsVision,
                 aiMemory = aiMemory,
                 onOpenProviderSettings = onOpenProviderSettings,
                 onSelectChatMode = onSelectChatMode,
@@ -184,6 +224,10 @@ fun AiStudioChatDialog(
                 onExecutePlan = onExecutePlan,
                 onRetryMessage = onRetryMessage,
                 onSendMessage = onSendMessage,
+                onStopGeneration = onStopGeneration,
+                onMinimize = onMinimize,
+                isFullscreen = isFullscreen,
+                onToggleFullscreen = { isFullscreen = !isFullscreen },
                 onSetImageAsBgLayer = onSetImageAsBgLayer,
                 onAddRasterAssetLayer = onAddRasterAssetLayer,
                 onSaveRasterAsset = onSaveRasterAsset,
@@ -209,6 +253,116 @@ fun AiStudioChatDialog(
     }
 }
 
+/**
+ * Compact floating status pill shown over the canvas when the AI chat window is minimized
+ * so generation continues uninterrupted in the background.
+ */
+@Composable
+fun AiChatMinimizedPill(
+    isRunning: Boolean,
+    statusText: String,
+    modelLabel: String,
+    onRestore: () -> Unit,
+    onStop: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = StudioSurfaceHigh,
+        border = BorderStroke(1.dp, if (isRunning) OnionPrevBlue.copy(alpha = 0.55f) else StudioOutline),
+        shadowElevation = 10.dp,
+        modifier = modifier
+            .widthIn(max = 360.dp)
+            .clickable(onClick = onRestore)
+            .testTag("ai_chat_minimized_pill"),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (isRunning) {
+                CircularProgressIndicator(
+                    color = OnionPrevBlue,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(StudioSuccess),
+                )
+            }
+            Column(modifier = Modifier.weight(1f, fill = false)) {
+                Text(
+                    text = if (isRunning) statusText.ifBlank { "Generating response…" } else "Assistant minimized",
+                    color = TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "$modelLabel · Tap to expand",
+                    color = TextSecondary,
+                    fontSize = 10.sp,
+                    fontFamily = MonoFontFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (isRunning) {
+                IconButton(
+                    onClick = onStop,
+                    modifier = Modifier.testTag("ai_minimized_stop_btn"),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(StudioError.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = "Stop AI",
+                            tint = StudioError,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+            IconButton(
+                onClick = onRestore,
+                modifier = Modifier.testTag("ai_minimized_expand_btn"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.OpenInFull,
+                    contentDescription = "Maximize AI chat",
+                    tint = TextPrimary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            if (!isRunning) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("ai_minimized_dismiss_btn"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Dismiss indicator",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun AiDirectorChatPanel(
     projectTitle: String,
@@ -224,6 +378,7 @@ fun AiDirectorChatPanel(
     selectedImageModel: AiImageModelOption = AiImageModelOption.DEFAULT,
     activeProviderLabel: String = "Gemini",
     activeModelShortLabel: String? = null,
+    activeModelSupportsVision: Boolean = true,
     aiMemory: AiLongTermMemory = AiLongTermMemory(),
     onOpenProviderSettings: () -> Unit = {},
     onSelectChatMode: (AiChatMode) -> Unit = {},
@@ -234,6 +389,10 @@ fun AiDirectorChatPanel(
     onExecutePlan: (AiPlanCardData) -> Unit = {},
     onRetryMessage: (AiChatMessage, Boolean) -> Unit = { _, _ -> },
     onSendMessage: (prompt: String, attachFrame: Boolean) -> Unit,
+    onStopGeneration: () -> Unit = {},
+    onMinimize: (() -> Unit)? = null,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
     onSetImageAsBgLayer: (filePath: String) -> Unit,
     onAddRasterAssetLayer: (filePath: String, name: String) -> Unit = { p, _ -> onSetImageAsBgLayer(p) },
     onSaveRasterAsset: (filePath: String, name: String, transparentBg: Boolean) -> Unit = { _, _, _ -> },
@@ -258,6 +417,7 @@ fun AiDirectorChatPanel(
 ) {
     var inputText by remember { mutableStateOf("") }
     var attachFrame by remember { mutableStateOf(false) }
+    var showQuickTools by remember { mutableStateOf(false) }
     var showAnimaticBuilder by remember { mutableStateOf(false) }
     var showArtistPanel by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
@@ -272,8 +432,13 @@ fun AiDirectorChatPanel(
     val approachingLimit = remember(messages, aiMemory) {
         AiStudioMemoryManager.isApproachingTokenLimit(messages, aiMemory)
     }
-    val modeAccent = if (activeChatMode == AiChatMode.PLAN) OnionPrevBlue else BrandPink
     val isBusy = isThinking || artistState.isRunning
+    val effectiveAttachFrame = attachFrame && activeModelSupportsVision
+    val displayedModel = activeModelShortLabel ?: selectedModel.shortName
+
+    LaunchedEffect(activeModelSupportsVision) {
+        if (!activeModelSupportsVision) attachFrame = false
+    }
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.effectiveToolBlocks?.size, isThinking) {
         val target = (messages.size + if (isThinking) 1 else 0).coerceAtLeast(1) - 1
@@ -302,48 +467,51 @@ fun AiDirectorChatPanel(
         )
     }
 
-    Column(modifier = modifier.fillMaxSize().background(StudioSurface)) {
-        // Redesigned Studio Header
+    Column(modifier = modifier.fillMaxSize().background(StudioBlack)) {
+        // --- Clean Studio Top Bar ---
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(StudioSurfaceHigh)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .background(StudioSurface),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(modeAccent.copy(alpha = 0.2f)),
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(StudioSurfaceHighest),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = if (activeChatMode == AiChatMode.PLAN) Icons.Rounded.Route else Icons.Rounded.AutoAwesome,
                             contentDescription = null,
-                            tint = modeAccent,
-                            modifier = Modifier.size(20.dp),
+                            tint = TextPrimary,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
-                    Spacer(Modifier.width(9.dp))
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "AI Studio",
+                            text = "Assistant",
                             color = TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = "$projectTitle · F${currentFrameIndex + 1}/$frameCount · ${layerCount}L · ${fps}fps",
-                            color = TextSecondary,
+                            color = TextTertiary,
                             fontFamily = MonoFontFamily,
                             fontSize = 10.sp,
                             maxLines = 1,
@@ -352,509 +520,646 @@ fun AiDirectorChatPanel(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onMinimize != null && !isDocked) {
+                        IconButton(
+                            onClick = onMinimize,
+                            modifier = Modifier.testTag("ai_chat_minimize_btn"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Remove,
+                                contentDescription = "Minimize chat",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    if (onToggleFullscreen != null && !isDocked) {
+                        IconButton(
+                            onClick = onToggleFullscreen,
+                            modifier = Modifier.testTag("ai_chat_maximize_btn"),
+                        ) {
+                            Icon(
+                                imageVector = if (isFullscreen) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
+                                contentDescription = if (isFullscreen) "Exit full screen" else "Expand full screen",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onOpenProviderSettings,
                         modifier = Modifier.testTag("ai_chat_settings_btn"),
                     ) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "AI provider settings", tint = TextPrimary)
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "AI provider settings",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(19.dp),
+                        )
                     }
                     if (messages.isNotEmpty()) {
-                        IconButton(onClick = onClearChat, modifier = Modifier.testTag("ai_chat_clear")) {
-                            Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear chat", tint = TextSecondary)
+                        IconButton(
+                            onClick = onClearChat,
+                            modifier = Modifier.testTag("ai_chat_clear"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Clear conversation",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(19.dp),
+                            )
                         }
                     }
                     if (onClose != null) {
-                        IconButton(onClick = onClose, modifier = Modifier.testTag("ai_chat_close")) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextSecondary)
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.testTag("ai_chat_close"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
                 }
             }
 
-            // Compact Model Selector + Memory Pill row
+            // --- Compact Control Strip: Mode Tabs + Model + Memory ---
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Surface(
-                    onClick = {
-                        if (activeProviderLabel.equals("Gemini", ignoreCase = true)) showModelPicker = true
-                        else onOpenProviderSettings()
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    color = StudioSurfaceHighest,
-                    border = BorderStroke(1.dp, StudioOutline),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("ai_model_picker_chip"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = BrandPink, modifier = Modifier.size(14.dp))
-                        Text(
-                            text = activeModelShortLabel ?: selectedModel.shortName,
-                            color = TextPrimary,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = activeProviderLabel,
-                            color = BrandPink,
-                            fontSize = 9.5.sp,
-                            fontFamily = MonoFontFamily,
-                            maxLines = 1,
-                        )
-                        Icon(Icons.Rounded.ExpandMore, contentDescription = "Change model", tint = TextSecondary, modifier = Modifier.size(16.dp))
-                    }
-                }
+                AiModeSegmentedTabs(
+                    activeMode = activeChatMode,
+                    onSelectMode = onSelectChatMode,
+                    modifier = Modifier.widthIn(min = 160.dp, max = 210.dp),
+                    showSubtitle = false,
+                )
 
-                Surface(
-                    onClick = { showMemorySheet = true },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (aiMemory.hasContent) OnionPrevBlue.copy(alpha = 0.14f) else StudioSurfaceHighest,
-                    border = BorderStroke(1.dp, if (aiMemory.hasContent) OnionPrevBlue.copy(alpha = 0.5f) else StudioOutline),
+                Row(
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("ai_memory_chip"),
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(Icons.Rounded.Memory, contentDescription = null, tint = if (aiMemory.hasContent) OnionPrevBlue else TextSecondary, modifier = Modifier.size(14.dp))
-                        Text(
-                            text = if (aiMemory.totalFactsCount > 0) "Memory · ${aiMemory.totalFactsCount}" else "Memory",
-                            color = if (aiMemory.hasContent) TextPrimary else TextSecondary,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = "~${estimatedTokens}t",
-                            color = if (approachingLimit) Color(0xFFFFD166) else TextSecondary,
-                            fontSize = 9.5.sp,
-                            fontFamily = MonoFontFamily,
-                        )
-                    }
-                }
-
-                if (approachingLimit && messages.size > AiStudioMemoryManager.KEEP_RECENT_MESSAGES) {
                     Surface(
-                        onClick = onCompactMemoryNow,
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color(0xFFFFD166).copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, Color(0xFFFFD166).copy(alpha = 0.6f)),
+                        onClick = {
+                            if (activeProviderLabel.equals("Gemini", ignoreCase = true)) showModelPicker = true
+                            else onOpenProviderSettings()
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = StudioSurfaceHigh,
+                        border = BorderStroke(1.dp, StudioOutlineSubtle),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
-                            .testTag("ai_header_compact_chip"),
+                            .testTag("ai_model_picker_chip"),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Icon(Icons.Rounded.Compress, contentDescription = null, tint = Color(0xFFFFD166), modifier = Modifier.size(14.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isBusy) OnionPrevBlue else StudioSuccess),
+                            )
                             Text(
-                                text = "Compact",
-                                color = Color(0xFFFFE599),
+                                text = displayedModel,
+                                color = TextPrimary,
                                 fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = activeProviderLabel,
+                                color = TextTertiary,
+                                fontSize = 10.sp,
+                                fontFamily = MonoFontFamily,
+                                maxLines = 1,
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ExpandMore,
+                                contentDescription = "Change model",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(15.dp),
                             )
                         }
                     }
-                }
 
-                // Engine toggle inside Draw mode
-                if (activeChatMode == AiChatMode.DRAW) {
                     Surface(
-                        onClick = { showArtistPanel = !showArtistPanel },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (showArtistPanel || artistState.isActive) BrandPink.copy(alpha = 0.18f) else StudioSurfaceHighest,
-                        border = BorderStroke(1.dp, if (showArtistPanel || artistState.isActive) BrandPink.copy(alpha = 0.6f) else StudioOutline),
+                        onClick = { showMemorySheet = true },
+                        shape = RoundedCornerShape(8.dp),
+                        color = StudioSurfaceHigh,
+                        border = BorderStroke(1.dp, if (aiMemory.hasContent) OnionPrevBlue.copy(alpha = 0.4f) else StudioOutlineSubtle),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
-                            .testTag("ai_quick_artist"),
+                            .testTag("ai_memory_chip"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(Icons.Rounded.Brush, contentDescription = null, tint = BrandPink, modifier = Modifier.size(13.dp))
-                            Text(
-                                text = if (artistState.isRunning) "Artist Live" else "Artist Engine",
-                                color = if (showArtistPanel || artistState.isActive) BrandPink else TextPrimary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
+                            Icon(
+                                imageVector = Icons.Rounded.Memory,
+                                contentDescription = null,
+                                tint = if (aiMemory.hasContent) OnionPrevBlue else TextTertiary,
+                                modifier = Modifier.size(14.dp),
                             )
+                            Text(
+                                text = "~${estimatedTokens}t",
+                                color = if (approachingLimit) StudioWarning else TextSecondary,
+                                fontSize = 10.5.sp,
+                                fontFamily = MonoFontFamily,
+                            )
+                        }
+                    }
+
+                    if (approachingLimit && messages.size > AiStudioMemoryManager.KEEP_RECENT_MESSAGES) {
+                        Surface(
+                            onClick = onCompactMemoryNow,
+                            shape = RoundedCornerShape(8.dp),
+                            color = StudioWarning.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, StudioWarning.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("ai_header_compact_chip"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.Compress, contentDescription = null, tint = StudioWarning, modifier = Modifier.size(14.dp))
+                                Text("Compact", color = StudioWarning, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
             }
-
-            // Prominent Plan | Draw Mode Switcher
-            AiModeSegmentedTabs(
-                activeMode = activeChatMode,
-                onSelectMode = onSelectChatMode,
-            )
+            HorizontalDivider(color = StudioOutlineSubtle, thickness = 1.dp)
         }
 
-        HorizontalDivider(color = StudioOutline)
-
-        // Expandable / active Autonomous AI Artist panel
+        // Expandable Autonomous AI Artist panel
         AnimatedVisibility(visible = showArtistPanel || artistState.isActive) {
-            AiArtistActivityPanel(
-                state = artistState,
-                onSelectRunMode = onSelectArtistRunMode,
-                onStartArtist = { p ->
-                    onSelectChatMode(AiChatMode.DRAW)
-                    onStartAiArtist(p)
-                    showArtistPanel = false
-                },
-                onPauseToggle = onPauseResumeAiArtist,
-                onStop = onStopAiArtist,
-                onUndoLastStage = onUndoAiArtistStep,
-                onSendSteering = onSendAiArtistSteering,
-                onResolveConfirmation = onResolveAiArtistConfirm,
-                onDismissTask = {
-                    onDismissAiArtist()
-                    showArtistPanel = false
-                },
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(StudioSurface)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                AiArtistActivityPanel(
+                    state = artistState,
+                    onSelectRunMode = onSelectArtistRunMode,
+                    onStartArtist = { p ->
+                        onSelectChatMode(AiChatMode.DRAW)
+                        onStartAiArtist(p)
+                        showArtistPanel = false
+                    },
+                    onPauseToggle = onPauseResumeAiArtist,
+                    onStop = onStopAiArtist,
+                    onUndoLastStage = onUndoAiArtistStep,
+                    onSendSteering = onSendAiArtistSteering,
+                    onResolveConfirmation = onResolveAiArtistConfirm,
+                    onDismissTask = {
+                        onDismissAiArtist()
+                        showArtistPanel = false
+                    },
+                    modifier = Modifier.widthIn(max = 760.dp),
+                )
+            }
         }
 
         // Expandable Script-to-Multi-Scene Animatic builder
         AnimatedVisibility(visible = showAnimaticBuilder) {
-            Surface(
-                color = StudioSurfaceHigh,
-                border = BorderStroke(1.dp, OnionPrevBlue.copy(alpha = 0.5f)),
-                shape = RoundedCornerShape(14.dp),
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                Surface(
+                    color = StudioSurfaceHigh,
+                    border = BorderStroke(1.dp, StudioOutline),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Script → Multi-Scene Animatic", color = OnionPrevBlue, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                        Text("$animaticScenes scenes", color = TextSecondary, fontFamily = MonoFontFamily, fontSize = 11.sp)
-                    }
-                    OutlinedTextField(
-                        value = animaticPremise,
-                        onValueChange = { animaticPremise = it.take(180) },
-                        placeholder = { Text("e.g. A stray robot finds a glowing flower in the rain", color = TextSecondary, fontSize = 12.sp) },
-                        maxLines = 2,
-                        modifier = Modifier.fillMaxWidth().testTag("animatic_premise_input"),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = OnionPrevBlue,
-                            unfocusedBorderColor = StudioOutline,
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary,
-                        ),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        listOf(2, 3, 4).forEach { count ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Multi-Scene Animatic Builder", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("$animaticScenes scenes", color = TextTertiary, fontFamily = MonoFontFamily, fontSize = 11.sp)
+                        }
+                        OutlinedTextField(
+                            value = animaticPremise,
+                            onValueChange = { animaticPremise = it.take(180) },
+                            placeholder = { Text("Describe the story premise…", color = TextTertiary, fontSize = 13.sp) },
+                            maxLines = 2,
+                            modifier = Modifier.fillMaxWidth().testTag("animatic_premise_input"),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = OnionPrevBlue,
+                                unfocusedBorderColor = StudioOutline,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary,
+                            ),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            listOf(2, 3, 4).forEach { count ->
+                                Surface(
+                                    onClick = { animaticScenes = count },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (animaticScenes == count) StudioSurfaceHighest else StudioSurface,
+                                    border = BorderStroke(1.dp, if (animaticScenes == count) OnionPrevBlue else StudioOutlineSubtle),
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                        Text("${count}S", color = if (animaticScenes == count) TextPrimary else TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                                    }
+                                }
+                            }
                             Surface(
-                                onClick = { animaticScenes = count },
+                                onClick = { animaticGenBgs = !animaticGenBgs },
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (animaticScenes == count) OnionPrevBlue.copy(alpha = 0.22f) else StudioSurfaceHighest,
-                                border = BorderStroke(1.dp, if (animaticScenes == count) OnionPrevBlue else StudioOutline),
+                                color = if (animaticGenBgs) StudioSurfaceHighest else StudioSurface,
+                                border = BorderStroke(1.dp, if (animaticGenBgs) BrandPink.copy(alpha = 0.7f) else StudioOutlineSubtle),
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
-                                    Text("${count}S", color = if (animaticScenes == count) OnionPrevBlue else TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                                    Text(if (animaticGenBgs) "BG On" else "BG Off", color = if (animaticGenBgs) TextPrimary else TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                                 }
                             }
-                        }
-                        Surface(
-                            onClick = { animaticGenBgs = !animaticGenBgs },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (animaticGenBgs) BrandPink.copy(alpha = 0.2f) else StudioSurfaceHighest,
-                            border = BorderStroke(1.dp, if (animaticGenBgs) BrandPink else StudioOutline),
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
-                                Text(if (animaticGenBgs) "BG: ON" else "BG: OFF", color = if (animaticGenBgs) BrandPink else TextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.weight(1f))
+                            Button(
+                                onClick = {
+                                    val p = animaticPremise.trim()
+                                    if (p.isNotEmpty() && !isBusy) {
+                                        onGenerateAnimatic(p, animaticScenes, animaticGenBgs)
+                                        showAnimaticBuilder = false
+                                        animaticPremise = ""
+                                    }
+                                },
+                                enabled = animaticPremise.isNotBlank() && !isBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = TextPrimary),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("generate_animatic_btn"),
+                            ) {
+                                Text("Generate", color = StudioBlack, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                             }
-                        }
-                        Spacer(Modifier.weight(1f))
-                        Button(
-                            onClick = {
-                                val p = animaticPremise.trim()
-                                if (p.isNotEmpty() && !isBusy) {
-                                    onGenerateAnimatic(p, animaticScenes, animaticGenBgs)
-                                    showAnimaticBuilder = false
-                                    animaticPremise = ""
-                                }
-                            },
-                            enabled = animaticPremise.isNotBlank() && !isBusy,
-                            colors = ButtonDefaults.buttonColors(containerColor = OnionPrevBlue),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("generate_animatic_btn"),
-                        ) {
-                            Text("Build", color = Color(0xFF06131C), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
             }
         }
 
-        // Chat Stream
+        // --- Full-Height Editorial Conversation Stream ---
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (messages.isEmpty()) {
                 item(key = "welcome_card") {
-                    AiWelcomeCard(
-                        mode = activeChatMode,
-                        selectedModel = selectedModel,
-                        memory = aiMemory,
-                        onPickPrompt = { prompt, withFrame ->
-                            if (isBusy) return@AiWelcomeCard
-                            attachFrame = withFrame
-                            inputText = prompt
-                        },
-                        onOpenMemory = { showMemorySheet = true },
-                    )
+                    Box(modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
+                        AiWelcomeCard(
+                            mode = activeChatMode,
+                            providerLabel = activeProviderLabel,
+                            modelLabel = displayedModel,
+                            supportsVision = activeModelSupportsVision,
+                            memory = aiMemory,
+                            onPickPrompt = { prompt, withFrame ->
+                                if (isBusy) return@AiWelcomeCard
+                                attachFrame = withFrame && activeModelSupportsVision
+                                inputText = prompt
+                            },
+                            onOpenMemory = { showMemorySheet = true },
+                        )
+                    }
                 }
             }
 
             items(messages, key = { it.id }) { msg ->
-                AiMessageBubble(
-                    message = msg,
-                    isBusy = isBusy,
-                    onExecutePlan = onExecutePlan,
-                    onRetry = { compactFirst -> onRetryMessage(msg, compactFirst) },
-                    onOpenMemory = { showMemorySheet = true },
-                    onSetImageAsBgLayer = onSetImageAsBgLayer,
-                    onAddRasterAssetLayer = onAddRasterAssetLayer,
-                    onSaveRasterAsset = onSaveRasterAsset,
-                    onAddAnimatedClipToTimeline = onAddAnimatedClipToTimeline,
-                    onSaveAnimatedClipAsset = onSaveAnimatedClipAsset,
-                    onExportVideoNow = onExportVideoNow,
-                    onPreviewLoopNow = onPreviewLoopNow,
-                )
+                Box(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+                    AiMessageBubble(
+                        message = msg,
+                        isBusy = isBusy,
+                        onExecutePlan = onExecutePlan,
+                        onRetry = { compactFirst -> onRetryMessage(msg, compactFirst) },
+                        onOpenMemory = { showMemorySheet = true },
+                        onSetImageAsBgLayer = onSetImageAsBgLayer,
+                        onAddRasterAssetLayer = onAddRasterAssetLayer,
+                        onSaveRasterAsset = onSaveRasterAsset,
+                        onAddAnimatedClipToTimeline = onAddAnimatedClipToTimeline,
+                        onSaveAnimatedClipAsset = onSaveAnimatedClipAsset,
+                        onExportVideoNow = onExportVideoNow,
+                        onPreviewLoopNow = onPreviewLoopNow,
+                    )
+                }
             }
 
             val hasLiveRunningTool = messages.lastOrNull()?.effectiveToolBlocks?.any {
-                it.status == com.example.ai.AiToolCallStatus.RUNNING
+                it.status == AiToolCallStatus.RUNNING
             } == true
             if (isThinking && !hasLiveRunningTool) {
                 item(key = "thinking_bubble") {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = StudioSurfaceHigh,
-                        border = BorderStroke(1.dp, modeAccent.copy(alpha = 0.45f)),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            CircularProgressIndicator(
-                                color = modeAccent,
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = thinkingLabel.ifBlank {
-                                    if (activeChatMode == AiChatMode.PLAN) "Checking canvas & building plan..."
-                                    else "Checking canvas, planning & running tools..."
-                                },
-                                color = TextPrimary,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Scrollable Quick Tool Dock
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(StudioSurfaceHigh.copy(alpha = 0.65f))
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            AI_QUICK_TOOL_PROMPTS.forEach { tool ->
-                Surface(
-                    onClick = {
-                        if (isBusy) return@Surface
-                        if (tool.id == "animatic") {
-                            showAnimaticBuilder = !showAnimaticBuilder
-                        } else {
-                            attachFrame = tool.attachFrame
-                            inputText = tool.prefillPrompt
-                        }
-                    },
-                    shape = RoundedCornerShape(10.dp),
-                    color = StudioSurfaceHighest,
-                    border = BorderStroke(1.dp, StudioOutline.copy(alpha = 0.8f)),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("ai_quick_${tool.id}"),
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = tool.label,
-                            color = if (tool.id == "clip" || tool.id == "cutout" || tool.id == "video") modeAccent else TextPrimary,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
-        }
-
-        // Floating-style Docked Composer
-        Surface(
-            color = StudioSurfaceHigh,
-            border = BorderStroke(1.dp, StudioOutline),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (attachFrame) {
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(OnionPrevBlue.copy(alpha = 0.16f))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                            .widthIn(max = 760.dp)
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(Icons.Rounded.Visibility, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(14.dp))
-                        Text(
-                            text = "Frame F${currentFrameIndex + 1} attached for vision",
+                        CircularProgressIndicator(
                             color = OnionPrevBlue,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = thinkingLabel.ifBlank {
+                                if (activeChatMode == AiChatMode.PLAN) "Reviewing project context and drafting plan…"
+                                else "Analyzing canvas and preparing actions…"
+                            },
+                            color = TextSecondary,
+                            fontSize = 12.5.sp,
+                            fontFamily = MonoFontFamily,
+                        )
+                    }
+                }
+            }
+        }
+
+        // --- Professional Docked Composer ---
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(StudioSurface),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            HorizontalDivider(color = StudioOutlineSubtle, thickness = 1.dp)
+
+            AnimatedVisibility(
+                visible = showQuickTools,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 760.dp)
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AI_QUICK_TOOL_PROMPTS.forEach { tool ->
+                        Surface(
+                            onClick = {
+                                if (isBusy) return@Surface
+                                if (tool.id == "animatic") {
+                                    showAnimaticBuilder = !showAnimaticBuilder
+                                } else {
+                                    attachFrame = tool.attachFrame && activeModelSupportsVision
+                                    inputText = tool.prefillPrompt
+                                }
+                                showQuickTools = false
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = StudioSurfaceHigh,
+                            border = BorderStroke(1.dp, StudioOutlineSubtle),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("ai_quick_${tool.id}"),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = tool.label,
+                                    color = TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (effectiveAttachFrame) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(StudioSurfaceHigh)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(Icons.Rounded.Visibility, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(13.dp))
+                        Text(
+                            text = "Frame F${currentFrameIndex + 1} attached",
+                            color = TextSecondary,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontFamily = MonoFontFamily,
                         )
                     }
                 }
 
-                Row(
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = StudioSurfaceHigh,
+                    border = BorderStroke(1.dp, if (isBusy) OnionPrevBlue.copy(alpha = 0.45f) else StudioOutline),
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    IconButton(
-                        onClick = { attachFrame = !attachFrame },
+                    Column(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (attachFrame) OnionPrevBlue.copy(alpha = 0.24f) else StudioSurfaceHighest)
-                            .testTag("ai_attach_frame_btn"),
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 4.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Image,
-                            contentDescription = "Attach current frame",
-                            tint = if (attachFrame) OnionPrevBlue else TextSecondary,
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        placeholder = {
-                            Text(
-                                text = if (activeChatMode == AiChatMode.PLAN) {
-                                    "Plan scenes, layers, style, palette..."
-                                } else {
-                                    "Draw, refine, add FX, create clips..."
-                                },
-                                color = TextSecondary,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("ai_chat_input"),
-                        shape = RoundedCornerShape(16.dp),
-                        maxLines = 4,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = modeAccent,
-                            unfocusedBorderColor = StudioOutline,
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary,
-                        ),
-                    )
-
-                    if (artistState.isRunning) {
-                        IconButton(
-                            onClick = onStopAiArtist,
+                        Box(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(StudioError)
-                                .testTag("ai_chat_stop_btn"),
+                                .fillMaxWidth()
+                                .heightIn(min = 38.dp, max = 132.dp)
+                                .padding(end = 8.dp),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Stop,
-                                contentDescription = "Stop AI Artist",
-                                tint = Color.White,
+                            if (inputText.isEmpty()) {
+                                Text(
+                                    text = if (activeChatMode == AiChatMode.PLAN) {
+                                        "Describe what to plan…"
+                                    } else {
+                                        "Ask Assistant to draw, refine, or animate…"
+                                    },
+                                    color = TextTertiary,
+                                    fontSize = 14.sp,
+                                )
+                            }
+                            BasicTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                textStyle = TextStyle(
+                                    color = TextPrimary,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp,
+                                ),
+                                cursorBrush = SolidColor(TextPrimary),
+                                maxLines = 5,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ai_chat_input"),
                             )
                         }
-                    } else {
-                        IconButton(
-                            onClick = {
-                                val msg = inputText.trim()
-                                if (msg.isNotEmpty() && !isBusy) {
-                                    onSendMessage(msg, attachFrame)
-                                    inputText = ""
-                                }
-                            },
-                            enabled = inputText.isNotBlank() && !isBusy,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (inputText.isNotBlank() && !isBusy) modeAccent else StudioSurfaceHighest)
-                                .testTag("ai_chat_send_btn"),
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "Send",
-                                tint = if (inputText.isNotBlank() && !isBusy) {
-                                    if (activeChatMode == AiChatMode.PLAN) Color(0xFF06131C) else Color.White
-                                } else TextSecondary,
-                            )
+                            IconButton(
+                                onClick = { showQuickTools = !showQuickTools },
+                                modifier = Modifier.testTag("ai_quick_tools_toggle"),
+                            ) {
+                                Icon(
+                                    imageVector = if (showQuickTools) Icons.Rounded.Close else Icons.Rounded.Add,
+                                    contentDescription = "Quick prompts",
+                                    tint = if (showQuickTools) TextPrimary else TextSecondary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    if (activeModelSupportsVision) attachFrame = !attachFrame
+                                },
+                                enabled = activeModelSupportsVision,
+                                modifier = Modifier.testTag("ai_attach_frame_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Image,
+                                    contentDescription = if (activeModelSupportsVision) "Attach current frame" else "Frame attachment unavailable for text-only model",
+                                    tint = when {
+                                        !activeModelSupportsVision -> TextTertiary.copy(alpha = 0.45f)
+                                        effectiveAttachFrame -> OnionPrevBlue
+                                        else -> TextSecondary
+                                    },
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+
+                            if (activeChatMode == AiChatMode.DRAW) {
+                                IconButton(
+                                    onClick = { showArtistPanel = !showArtistPanel },
+                                    modifier = Modifier.testTag("ai_quick_artist"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Brush,
+                                        contentDescription = "Autonomous Artist Engine",
+                                        tint = if (showArtistPanel || artistState.isActive) BrandPink else TextSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+
+                            if (!activeModelSupportsVision) {
+                                Text(
+                                    text = "Text-only",
+                                    color = TextTertiary,
+                                    fontSize = 10.sp,
+                                    fontFamily = MonoFontFamily,
+                                )
+                            }
+
+                            Spacer(Modifier.weight(1f))
+
+                            AnimatedContent(
+                                targetState = isBusy,
+                                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                                label = "send_stop_swap",
+                            ) { running ->
+                                if (running) {
+                                    IconButton(
+                                        onClick = {
+                                            if (artistState.isRunning) onStopAiArtist()
+                                            onStopGeneration()
+                                        },
+                                        modifier = Modifier.testTag("ai_chat_stop_btn"),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(StudioError),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Stop,
+                                                contentDescription = "Stop generation",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    val canSend = inputText.isNotBlank()
+                                    IconButton(
+                                        onClick = {
+                                            val msg = inputText.trim()
+                                            if (msg.isNotEmpty()) {
+                                                onSendMessage(msg, effectiveAttachFrame)
+                                                inputText = ""
+                                                showQuickTools = false
+                                            }
+                                        },
+                                        enabled = canSend,
+                                        modifier = Modifier.testTag("ai_chat_send_btn"),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (canSend) TextPrimary else StudioSurfaceHighest),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ArrowUpward,
+                                                contentDescription = "Send",
+                                                tint = if (canSend) StudioBlack else TextTertiary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -866,125 +1171,125 @@ fun AiDirectorChatPanel(
 @Composable
 private fun AiWelcomeCard(
     mode: AiChatMode,
-    selectedModel: AiStudioModelOption,
+    providerLabel: String,
+    modelLabel: String,
+    supportsVision: Boolean,
     memory: AiLongTermMemory,
     onPickPrompt: (prompt: String, attachFrame: Boolean) -> Unit,
     onOpenMemory: () -> Unit,
 ) {
-    val accent = if (mode == AiChatMode.PLAN) OnionPrevBlue else BrandPink
     val starters = if (mode == AiChatMode.PLAN) {
         listOf(
-            Triple("Check my current canvas and plan a complete 2D anime character illustration with layered lighting, palette, and line art", true, "Plan Character Illustration"),
-            Triple("Plan a 4-stage cyberpunk rooftop background with atmospheric depth, parallax layers, and neon glow FX", false, "Plan Background Scene"),
-            Triple("Plan a smooth 12-frame jump animation with anticipation, squash & stretch, dust FX, and camera shake", false, "Plan Animation Sequence"),
-            Triple("Review what's currently on my canvas and suggest the highest-impact next polish steps", true, "Audit & Suggest Next Steps"),
+            Triple("Check my current canvas and plan a layered character illustration with lighting, palette, and line art", true, "Plan a character illustration"),
+            Triple("Plan a 4-stage atmospheric background with depth, parallax layers, and subtle lighting", false, "Plan a background scene"),
+            Triple("Plan a 12-frame jump animation with anticipation, squash and stretch, and secondary motion", false, "Plan a jump animation"),
+            Triple("Review what exists in the project and recommend the highest-impact polish steps", true, "Audit scene and suggest next steps"),
         )
     } else {
         listOf(
-            Triple("Check what exists on my canvas, plan the steps, and draw a detailed 2D cartoon knight holding a sword with layered shading", false, "Draw Native Layered Character"),
-            Triple("Generate a Studio Pro 6-frame anime cel-shaded sprite-sheet animation clip of a brave fox knight running, transparent background", false, "Generate AI Animation Clip"),
-            Triple("Generate a Studio Pro transparent cutout character asset of a cute cyberpunk cat drone in crisp anime cel style", false, "Create Cutout Asset"),
-            Triple("Restyle my current frame into polished anime cel-shaded production art while preserving the exact pose", true, "Restyle Current Frame"),
+            Triple("Inspect the canvas, outline the steps, and draw a layered 2D character with shading", false, "Draw a layered character"),
+            Triple("Create a 6-frame cel-shaded running cycle animation clip with transparent background", false, "Generate an animation clip"),
+            Triple("Generate a transparent cutout prop asset ready to composite on the canvas", false, "Create a cutout asset"),
+            Triple("Restyle the current frame into clean cel-shaded production artwork keeping the pose", true, "Restyle current frame"),
         )
     }
 
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = StudioSurfaceHigh,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth(),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 28.dp, bottom = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = accent.copy(alpha = 0.2f),
-                ) {
-                    Text(
-                        text = "${mode.label.uppercase()} MODE",
-                        color = accent,
-                        fontFamily = MonoFontFamily,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
-                Text(
-                    text = selectedModel.displayName,
-                    color = TextSecondary,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StudioSurfaceHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (mode == AiChatMode.PLAN) Icons.Rounded.Route else Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = TextPrimary,
+                    modifier = Modifier.size(22.dp),
                 )
             }
             Text(
-                text = if (mode == AiChatMode.PLAN) "Plan before you paint" else "Check, plan, and draw live",
+                text = if (mode == AiChatMode.PLAN) "Plan your next sequence" else "How can I help with this scene?",
                 color = TextPrimary,
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 19.sp,
             )
             Text(
                 text = if (mode == AiChatMode.PLAN) {
-                    "I inspect your existing layers, saved assets, and studio memory to build an actionable blueprint without changing your artwork until you tap Start Drawing."
+                    "Read-only planning using $providerLabel · $modelLabel"
                 } else {
-                    "In Draw mode I still inspect what already exists first, plan the remaining steps, and post live tool-call blocks as I draw directly with native studio tools."
+                    "Inspects existing layers first · $providerLabel · $modelLabel" + if (!supportsVision) " (text-only)" else ""
                 },
                 color = TextSecondary,
                 fontSize = 12.5.sp,
-                lineHeight = 18.sp,
             )
-            if (memory.hasContent) {
-                Surface(
-                    onClick = onOpenMemory,
-                    shape = RoundedCornerShape(10.dp),
-                    color = OnionPrevBlue.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, OnionPrevBlue.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        }
+
+        if (memory.hasContent) {
+            Surface(
+                onClick = onOpenMemory,
+                shape = RoundedCornerShape(10.dp),
+                color = StudioSurface,
+                border = BorderStroke(1.dp, StudioOutlineSubtle),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(Icons.Rounded.Memory, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = "Remembered: ${memory.achievedItems.size} achieved · ${memory.nextSteps.size} next steps",
-                            color = TextPrimary,
-                            fontSize = 11.5.sp,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text("View", color = OnionPrevBlue, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    }
+                    Icon(Icons.Rounded.Memory, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "Project memory active · ${memory.achievedItems.size} completed · ${memory.nextSteps.size} queued",
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("Inspect", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             starters.forEach { (prompt, withFrame, title) ->
                 Surface(
                     onClick = { onPickPrompt(prompt, withFrame) },
                     shape = RoundedCornerShape(12.dp),
-                    color = StudioSurfaceHighest,
-                    border = BorderStroke(1.dp, StudioOutline.copy(alpha = 0.7f)),
+                    color = StudioSurface,
+                    border = BorderStroke(1.dp, StudioOutlineSubtle),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp),
+                        .heightIn(min = 52.dp),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(title, color = TextPrimary, fontWeight = FontWeight.Medium, fontSize = 13.5.sp)
+                            Text(prompt, color = TextTertiary, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                         Icon(
-                            imageVector = if (mode == AiChatMode.PLAN) Icons.Rounded.Route else Icons.Rounded.AutoAwesome,
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                             contentDescription = null,
-                            tint = accent,
+                            tint = TextTertiary,
                             modifier = Modifier.size(16.dp),
                         )
-                        Column(Modifier.weight(1f)) {
-                            Text(title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
-                            Text(prompt, color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
                     }
                 }
             }
@@ -1010,14 +1315,15 @@ private fun AiMessageBubble(
     if (message.wasCompacted) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-            horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            HorizontalDivider(color = StudioOutlineSubtle, modifier = Modifier.weight(1f))
             Surface(
                 onClick = onOpenMemory,
-                shape = RoundedCornerShape(99.dp),
-                color = OnionPrevBlue.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, OnionPrevBlue.copy(alpha = 0.4f)),
+                shape = RoundedCornerShape(8.dp),
+                color = StudioSurface,
+                border = BorderStroke(1.dp, StudioOutlineSubtle),
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Row(
@@ -1025,128 +1331,162 @@ private fun AiMessageBubble(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Icon(Icons.Rounded.Compress, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(13.dp))
-                    Text(message.text, color = OnionPrevBlue, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Rounded.Compress, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(13.dp))
+                    Text(message.text, color = TextSecondary, fontSize = 11.sp, fontFamily = MonoFontFamily)
+                }
+            }
+            HorizontalDivider(color = StudioOutlineSubtle, modifier = Modifier.weight(1f))
+        }
+        return
+    }
+
+    val isUser = message.role == AiChatRole.USER
+    val toolBlocks = message.effectiveToolBlocks
+
+    if (isUser) {
+        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 14.dp, bottomEnd = 4.dp),
+                color = StudioSurfaceHigh,
+                border = BorderStroke(1.dp, StudioOutline),
+                modifier = Modifier.widthIn(max = 520.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (message.attachedFrameLabel != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Rounded.Visibility, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(12.dp))
+                            Text(
+                                text = message.attachedFrameLabel,
+                                color = TextSecondary,
+                                fontSize = 10.sp,
+                                fontFamily = MonoFontFamily,
+                            )
+                        }
+                    }
+                    Text(
+                        text = message.text,
+                        color = TextPrimary,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                    )
                 }
             }
         }
         return
     }
 
-    val isUser = message.role == AiChatRole.USER
-    val modeAccent = if (message.mode == AiChatMode.PLAN) OnionPrevBlue else BrandPink
-    val align = if (isUser) Alignment.CenterEnd else Alignment.CenterStart
-    val bgColor = when {
-        message.isError -> StudioError.copy(alpha = 0.14f)
-        isUser -> modeAccent.copy(alpha = 0.18f)
-        else -> StudioSurfaceHigh
-    }
-    val borderColor = when {
-        message.isError -> StudioError.copy(alpha = 0.55f)
-        isUser -> modeAccent.copy(alpha = 0.45f)
-        else -> StudioOutline
-    }
-    val toolBlocks = message.effectiveToolBlocks
-
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = align) {
-        Surface(
-            shape = RoundedCornerShape(
-                topStart = 16.dp,
-                topEnd = 16.dp,
-                bottomStart = if (isUser) 16.dp else 4.dp,
-                bottomEnd = if (isUser) 4.dp else 16.dp,
-            ),
-            color = bgColor,
-            border = BorderStroke(1.dp, borderColor),
-            modifier = Modifier.widthIn(max = if (isUser) 330.dp else 520.dp),
+    // Editorial full-width assistant response directly on dark studio backdrop
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                // Header tag row (mode + model + attached frame)
-                if (!isUser || message.attachedFrameLabel != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            message.isError -> StudioError
+                            message.mode == AiChatMode.PLAN -> OnionPrevBlue
+                            else -> BrandPink
+                        }
+                    ),
+            )
+            Text(
+                text = if (message.mode == AiChatMode.PLAN) "Assistant · Plan" else "Assistant",
+                color = TextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (message.modelLabel.isNotBlank()) {
+                Text(
+                    text = message.modelLabel,
+                    color = TextTertiary,
+                    fontSize = 10.5.sp,
+                    fontFamily = MonoFontFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        // Live vision preview thumbnail when inspecting canvas
+        if (!message.visionPreviewPath.isNullOrBlank()) {
+            val vBmp = remember(message.visionPreviewPath) {
+                runCatching { BitmapFactory.decodeFile(message.visionPreviewPath) }.getOrNull()
+            }
+            if (vBmp != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(124.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(StudioSurface),
+                ) {
+                    Image(
+                        bitmap = vBmp.asImageBitmap(),
+                        contentDescription = "Canvas inspection preview",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = StudioBlack.copy(alpha = 0.72f),
+                        modifier = Modifier.align(Alignment.BottomStart).padding(8.dp),
                     ) {
-                        if (!isUser && !message.isError) {
-                            Surface(
-                                shape = RoundedCornerShape(5.dp),
-                                color = modeAccent.copy(alpha = 0.18f),
-                            ) {
-                                Text(
-                                    text = message.mode.label.uppercase(),
-                                    color = modeAccent,
-                                    fontSize = 8.5.sp,
-                                    fontFamily = MonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
-                            }
-                        }
-                        if (!isUser && message.modelLabel.isNotBlank()) {
-                            Text(
-                                text = message.modelLabel,
-                                color = TextSecondary,
-                                fontSize = 9.5.sp,
-                                fontFamily = MonoFontFamily,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (message.attachedFrameLabel != null) {
-                            Icon(Icons.Rounded.Visibility, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(12.dp))
-                            Text(message.attachedFrameLabel, color = OnionPrevBlue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                        }
+                        Text(
+                            text = "Canvas frame",
+                            color = TextPrimary,
+                            fontSize = 10.sp,
+                            fontFamily = MonoFontFamily,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
                     }
                 }
+            }
+        }
 
-                // Live vision preview thumbnail when inspecting canvas
-                if (!message.visionPreviewPath.isNullOrBlank()) {
-                    val vBmp = remember(message.visionPreviewPath) {
-                        runCatching { BitmapFactory.decodeFile(message.visionPreviewPath) }.getOrNull()
-                    }
-                    if (vBmp != null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(108.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.Black),
-                        ) {
-                            Image(
-                                bitmap = vBmp.asImageBitmap(),
-                                contentDescription = "AI live canvas inspection preview",
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop,
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = Color.Black.copy(alpha = 0.68f),
-                                modifier = Modifier.align(Alignment.BottomStart).padding(6.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Visibility, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(11.dp))
-                                    Text("Canvas Inspection", color = Color.White, fontSize = 9.5.sp, fontFamily = MonoFontFamily)
-                                }
-                            }
-                        }
-                    }
-                }
+        // Rich expandable tool-call execution log
+        if (toolBlocks.isNotEmpty()) {
+            AiToolCallsBlockCard(
+                blocks = toolBlocks,
+                initiallyExpanded = toolBlocks.size <= 3,
+            )
+        }
 
-                // Message text
-                if (message.isError) {
+        // Message prose or refined error banner
+        if (message.isError) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = StudioError.copy(alpha = 0.08f),
+                border = BorderStroke(1.dp, StudioError.copy(alpha = 0.38f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Row(
                         verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = StudioError, modifier = Modifier.size(16.dp))
-                        Text(message.text, color = TextPrimary, fontSize = 12.5.sp, lineHeight = 17.sp)
+                        Text(
+                            text = message.text,
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                        )
                     }
                     AiErrorActionRow(
                         isMaxTokenError = message.isMaxTokenError,
@@ -1154,126 +1494,119 @@ private fun AiMessageBubble(
                         onRetry = { onRetry(false) },
                         onCompactAndRetry = { onRetry(true) },
                     )
-                } else {
-                    Text(
-                        text = message.text,
-                        color = TextPrimary,
-                        fontSize = 13.sp,
-                        lineHeight = 18.5.sp,
+                }
+            }
+        } else {
+            Text(
+                text = message.text,
+                color = TextPrimary,
+                fontSize = 14.sp,
+                lineHeight = 21.sp,
+            )
+        }
+
+        // Structured Plan Card
+        if (message.planCard != null) {
+            AiPlanCardView(
+                plan = message.planCard,
+                isBusy = isBusy,
+                onExecutePlan = onExecutePlan,
+            )
+        }
+
+        // Generated Animated Clip or Raster Image Preview
+        if (message.generatedFramePaths.size > 1) {
+            val clipName = message.generatedTitle.ifBlank { "AI Clip" }
+            AnimatedClipPreviewCard(
+                name = clipName,
+                framePaths = message.generatedFramePaths,
+                fps = message.generatedFps,
+                subtitle = "${message.generatedFramePaths.size}F loop · ${if (message.generatedIsCutout) "Cutout PNG" else "Full frame"}",
+                transparentBg = message.generatedIsCutout,
+                onAddToTimeline = { onAddAnimatedClipToTimeline(message.generatedFramePaths, clipName, message.generatedFps) },
+                onSaveAsset = { onSaveAnimatedClipAsset(message.generatedFramePaths, clipName, message.generatedFps, message.generatedIsCutout) },
+            )
+        } else if (!message.generatedImagePath.isNullOrBlank()) {
+            val bmp = remember(message.generatedImagePath) {
+                runCatching { BitmapFactory.decodeFile(message.generatedImagePath) }.getOrNull()
+            }
+            if (bmp != null) {
+                val assetTitle = message.generatedTitle.ifBlank { "AI Asset" }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (message.generatedIsCutout) Color(0xFF1D202A) else Color.Black),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "Generated AI asset",
+                        modifier = Modifier.fillMaxSize().padding(if (message.generatedIsCutout) 8.dp else 0.dp),
+                        contentScale = if (message.generatedIsCutout) ContentScale.Fit else ContentScale.Crop,
                     )
                 }
-
-                // Interactive Plan Card (Plan mode blueprint OR Draw mode pre-flight plan)
-                if (message.planCard != null) {
-                    AiPlanCardView(
-                        plan = message.planCard,
-                        isBusy = isBusy,
-                        onExecutePlan = onExecutePlan,
-                    )
-                }
-
-                // Rich Expandable Tool Call Block UI
-                if (toolBlocks.isNotEmpty()) {
-                    AiToolCallsBlockCard(
-                        blocks = toolBlocks,
-                        initiallyExpanded = toolBlocks.size <= 4,
-                    )
-                }
-
-                // Inline Animated Clip or Raster Image Preview
-                if (message.generatedFramePaths.size > 1) {
-                    val clipName = message.generatedTitle.ifBlank { "AI Clip" }
-                    AnimatedClipPreviewCard(
-                        name = clipName,
-                        framePaths = message.generatedFramePaths,
-                        fps = message.generatedFps,
-                        subtitle = "${message.generatedFramePaths.size}F loop · ${if (message.generatedIsCutout) "Cutout PNG" else "Full frame"}",
-                        transparentBg = message.generatedIsCutout,
-                        onAddToTimeline = { onAddAnimatedClipToTimeline(message.generatedFramePaths, clipName, message.generatedFps) },
-                        onSaveAsset = { onSaveAnimatedClipAsset(message.generatedFramePaths, clipName, message.generatedFps, message.generatedIsCutout) },
-                    )
-                } else if (!message.generatedImagePath.isNullOrBlank()) {
-                    val bmp = remember(message.generatedImagePath) {
-                        runCatching { BitmapFactory.decodeFile(message.generatedImagePath) }.getOrNull()
-                    }
-                    if (bmp != null) {
-                        val assetTitle = message.generatedTitle.ifBlank { "AI Asset" }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(168.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (message.generatedIsCutout) Color(0xFF222633) else Color.Black),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = "Generated AI asset",
-                                modifier = Modifier.fillMaxSize().padding(if (message.generatedIsCutout) 6.dp else 0.dp),
-                                contentScale = if (message.generatedIsCutout) ContentScale.Fit else ContentScale.Crop,
-                            )
-                        }
-                        if (message.generatedIsCutout) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Button(
-                                    onClick = { onAddRasterAssetLayer(message.generatedImagePath, assetTitle) },
-                                    modifier = Modifier.weight(1.2f).heightIn(min = 48.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
-                                    shape = RoundedCornerShape(10.dp),
-                                ) {
-                                    Text("Add Layer", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                }
-                                OutlinedButton(
-                                    onClick = { onSaveRasterAsset(message.generatedImagePath, assetTitle, true) },
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                    border = BorderStroke(1.dp, StudioOutline),
-                                    shape = RoundedCornerShape(10.dp),
-                                ) {
-                                    Text("Save Asset", color = TextPrimary, fontSize = 12.sp)
-                                }
-                            }
-                        } else {
-                            Button(
-                                onClick = { onSetImageAsBgLayer(message.generatedImagePath) },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
-                                shape = RoundedCornerShape(10.dp),
-                            ) {
-                                Text("Add Image as BG Layer", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                            }
-                        }
-                    }
-                }
-
-                if (message.hasExportAction) {
+                if (message.generatedIsCutout) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Button(
+                            onClick = { onAddRasterAssetLayer(message.generatedImagePath, assetTitle) },
+                            modifier = Modifier.weight(1.2f).heightIn(min = 48.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = TextPrimary),
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Text("Add Layer", color = StudioBlack, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                        }
                         OutlinedButton(
-                            onClick = onPreviewLoopNow,
+                            onClick = { onSaveRasterAsset(message.generatedImagePath, assetTitle, true) },
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             border = BorderStroke(1.dp, StudioOutline),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(8.dp),
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Play", color = TextPrimary, fontSize = 12.sp)
-                        }
-                        Button(
-                            onClick = onExportVideoNow,
-                            modifier = Modifier.weight(1.2f).heightIn(min = 48.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = StudioSuccess),
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Icon(Icons.Rounded.Movie, contentDescription = null, tint = Color(0xFF0A140F), modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Export MP4", color = Color(0xFF0A140F), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("Save Asset", color = TextPrimary, fontSize = 12.5.sp)
                         }
                     }
+                } else {
+                    Button(
+                        onClick = { onSetImageAsBgLayer(message.generatedImagePath) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = TextPrimary),
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text("Add as Background Layer", color = StudioBlack, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                    }
+                }
+            }
+        }
+
+        if (message.hasExportAction) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onPreviewLoopNow,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    border = BorderStroke(1.dp, StudioOutline),
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Preview", color = TextPrimary, fontSize = 12.5.sp)
+                }
+                Button(
+                    onClick = onExportVideoNow,
+                    modifier = Modifier.weight(1.2f).heightIn(min = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioSurfaceHighest),
+                    border = BorderStroke(1.dp, StudioOutline),
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Icon(Icons.Rounded.Movie, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Export MP4", color = TextPrimary, fontWeight = FontWeight.Medium, fontSize = 12.5.sp)
                 }
             }
         }

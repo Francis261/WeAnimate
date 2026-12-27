@@ -635,6 +635,10 @@ fun formatFriendlyAiError(e: Throwable): String {
             "App Check rejected this request. Verify App Check setup for this build."
         "timeout" in lower || "deadline" in lower ->
             "The model took too long to respond. Try Gemini 3.5 Flash-Lite or a simpler request."
+        "enable-multimodal" in lower || "multimodal processing is not enabled" in lower || "received multimodal data" in lower || "does not support image" in lower ->
+            "This model does not accept image attachments. We automatically switch to text-only, or choose a vision-capable model."
+        "content safety screening" in lower ->
+            "The provider's image safety screen is temporarily unavailable. Retry in a moment or send without an image attachment."
         raw.isNotBlank() -> raw.take(180)
         else -> "AI request could not complete. Please retry."
     }

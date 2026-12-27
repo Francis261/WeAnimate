@@ -242,6 +242,7 @@ data class EditorUiState(
     val showTransitionsDialog: Boolean = false,
     // AI Studio fields
     val showAiStudioDialog: Boolean = false,
+    val aiChatMinimized: Boolean = false,
     val aiState: AiStudioUiState = AiStudioUiState.Idle,
     val aiChatMessages: List<AiChatMessage> = emptyList(),
     val aiIsThinking: Boolean = false,
@@ -326,6 +327,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val voiceoverPlayer = TimelineAudioPlayer()
     private val voiceRecorder = VoiceRecorderEngine()
     private var recordingTimerJob: Job? = null
+    private var aiChatJob: Job? = null
+    private var activeLiveAiMsgId: String? = null
     private var scrubTone: ToneGenerator? = null
     private val activeSfxPlayers = mutableListOf<MediaPlayer>()
 
@@ -6171,9 +6174,70 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 showAiStudioDialog = show,
+                aiChatMinimized = if (show) false else it.aiChatMinimized,
                 aiState = if (!show) AiStudioUiState.Idle else it.aiState,
             )
         }
+    }
+
+    fun minimizeAiChat() {
+        _uiState.update {
+            it.copy(
+                showAiStudioDialog = false,
+                aiChatMinimized = true,
+            )
+        }
+    }
+
+    fun restoreAiChatFromMinimized() {
+        _uiState.update {
+            it.copy(
+                showAiStudioDialog = true,
+                aiChatMinimized = false,
+            )
+        }
+    }
+
+    fun dismissMinimizedAiChat() {
+        _uiState.update { it.copy(aiChatMinimized = false) }
+    }
+
+    fun stopAiChatTurn() {
+        val job = aiChatJob
+        aiChatJob = null
+        val targetMsgId = activeLiveAiMsgId
+        activeLiveAiMsgId = null
+        job?.cancel()
+        if (_uiState.value.aiArtistState.isRunning) {
+            stopAiArtist()
+        }
+        _uiState.update { st ->
+            val updatedMessages = if (targetMsgId != null) {
+                st.aiChatMessages.map { msg ->
+                    if (msg.id == targetMsgId) {
+                        val stoppedBlocks = msg.toolBlocks.map { blk ->
+                            if (blk.status == com.example.ai.AiToolCallStatus.RUNNING) {
+                                blk.copy(
+                                    status = com.example.ai.AiToolCallStatus.SKIPPED,
+                                    summary = "Stopped by user",
+                                )
+                            } else blk
+                        }
+                        msg.copy(
+                            text = "Generation stopped.",
+                            toolBlocks = stoppedBlocks,
+                            canRetry = true,
+                        )
+                    } else msg
+                }
+            } else st.aiChatMessages
+            st.copy(
+                aiChatMessages = updatedMessages,
+                aiIsThinking = false,
+                aiThinkingLabel = "",
+            )
+        }
+        showStatus("Stopped AI generation")
     }
 
     fun setAiChatMode(mode: com.example.ai.AiChatMode) {
@@ -6428,6 +6492,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearAiChat() {
+        aiChatJob?.cancel()
+        aiChatJob = null
+        activeLiveAiMsgId = null
         _uiState.update {
             it.copy(
                 aiChatMessages = emptyList(),
@@ -6546,7 +6613,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        viewModelScope.launch {
+        activeLiveAiMsgId = liveMsgId
+        aiChatJob?.cancel()
+        aiChatJob = viewModelScope.launch {
             var attachedBmp: Bitmap? = null
             try {
                 val inspectStartMs = System.currentTimeMillis()
@@ -6905,6 +6974,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } finally {
                 attachedBmp?.recycle()
+                if (activeLiveAiMsgId == liveMsgId) {
+                    activeLiveAiMsgId = null
+                    aiChatJob = null
+                }
             }
         }
     }

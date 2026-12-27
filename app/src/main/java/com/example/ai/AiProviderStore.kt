@@ -95,12 +95,18 @@ class AiProviderStore(
             val builtIns = defaults.map { def ->
                 val override = savedById[def.id]
                 if (override == null) def
-                else def.copy(
-                    baseUrl = override.baseUrl.ifBlank { def.baseUrl },
-                    supportsVision = override.supportsVision,
-                    models = override.models.ifEmpty { def.models },
-                    enabled = override.enabled,
-                )
+                else {
+                    val retired = AiDefaultProviders.retiredModelIdsByProvider[def.id].orEmpty()
+                    val hadRetired = override.models.any { it.id in retired }
+                    val keptModels = override.models.filterNot { it.id in retired }
+                    val mergedModels = keptModels.ifEmpty { def.models }
+                    def.copy(
+                        baseUrl = override.baseUrl.ifBlank { def.baseUrl },
+                        supportsVision = if (def.id == AiDefaultProviders.NVIDIA_ID && hadRetired) def.supportsVision else override.supportsVision,
+                        models = mergedModels,
+                        enabled = override.enabled,
+                    )
+                }
             }
             val customOnly = loadedConfig.providers.filter { !it.isBuiltIn && AiDefaultProviders.byId(it.id) == null }
             builtIns + customOnly

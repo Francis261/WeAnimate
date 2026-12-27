@@ -190,4 +190,91 @@ class AiProviderSettingsTest {
         assertEquals("••••56", maskApiKeyHint("123456"))
         assertEquals("sk-a••••wxyz", maskApiKeyHint("sk-abcdefghwxyz"))
     }
+
+    @Test
+    fun nvidiaModelsFilterNonChatAndMigrateRetiredDefaults() {
+        val nvidiaRaw = """
+            {"data":[
+              {"id":"nvidia/embed-qa-4"},
+              {"id":"nvidia/llama-3.1-nemotron-safety-guard-8b-v3"},
+              {"id":"nvidia/nemotron-3.5-decision-8b","supported_endpoints":["/v1/decisions"]},
+              {"id":"nvidia/nvclip"},
+              {"id":"fastino/gliner2-pii"},
+              {"id":"nvidia/ai-synthetic-video-detector"},
+              {"id":"nvidia/riva-translate-4b-instruct-v2"},
+              {"id":"qwen/qwen4-35b-a3b","supports_structured_output":true,"supports_tools":true},
+              {"id":"nvidia/nemotron-3.5-lightning-30b-a3b"},
+              {"id":"bigcode/starcoder2-15b"}
+            ]}
+        """.trimIndent()
+
+        val filtered = ExternalAiChatClient.parseModelsListJson(nvidiaRaw, defaultVision = false, isNvidia = true)
+        val ids = filtered.map { it.id }
+        assertTrue(ids.contains("nvidia/nemotron-3.5-lightning-30b-a3b"))
+        assertTrue(ids.contains("qwen/qwen4-35b-a3b"))
+        assertFalse(ids.any { "embed" in it || "guard" in it || "decision" in it || "nvclip" in it || "pii" in it || "detector" in it || "translate" in it })
+        assertFalse("NVIDIA free models should stay text-only by default", filtered.any { it.supportsVision })
+        assertTrue(ExternalAiChatClient.isNvidiaNimHost("https://integrate.api.nvidia.com/v1"))
+        assertFalse(ExternalAiChatClient.isNvidiaNimHost("https://api.openai.com/v1"))
+
+        val dir = Files.createTempDirectory("ai_nvidia_migrate_test").toFile()
+        try {
+            val store = AiProviderStore(dir, testCipher)
+            val staleNvidia = AiDefaultProviders.byId(AiDefaultProviders.NVIDIA_ID)!!.copy(
+                models = listOf(
+                    AiProviderModelEntry("meta/llama-3.3-70b-instruct", "Old Llama"),
+                    AiProviderModelEntry("deepseek-ai/deepseek-r1", "Old R1"),
+                    AiProviderModelEntry("nvidia/llama-3.1-nemotron-70b-instruct", "Old Nemotron"),
+                ),
+            )
+            store.upsertProvider(staleNvidia)
+            store.selectActive(AiDefaultProviders.NVIDIA_ID, "meta/llama-3.3-70b-instruct")
+
+            val migrated = store.loadRegistry()
+            val nvidia = migrated.providers.first { it.id == AiDefaultProviders.NVIDIA_ID }
+            assertEquals("nvidia/nemotron-3.5-lightning-30b-a3b", nvidia.models.first().id)
+            assertEquals("nvidia/nemotron-3.5-lightning-30b-a3b", migrated.activeModelId)
+        } finally {
+            dir.deleteRecursively()
+        }
+
+        val emptyReplyJson = """{"reply":"","tools":[],"plan":{"objective":"Bounce","summary":"6-frame bounce cycle","existingContextCheck":"ok","styleNotes":"ink","paletteHexes":["#FF1F71"],"steps":[]}}"""
+        val turn = ExternalAiChatClient.parseFlexibleTurnResponse(emptyReplyJson, "NVIDIA · Nemotron 3 Nano", AiChatMode.PLAN)
+        assertEquals("6-frame bounce cycle", turn.reply)
+    }
+
+    @Test
+    fun multimodalAndSafetyScreeningErrorsTriggerFallbackAndFriendlyMessages() {
+        val mmError = "Received multimodal data but multimodal processing is not enabled. Use --enable-multimodal flag to enable multimodal processing."
+        val safetyError = "Provider temporarily unavailable (HTTP 503): content safety screening is temporarily unavailable"
+
+        assertTrue(ExternalAiChatClient.shouldRetryTextOnly(mmError))
+        assertTrue(ExternalAiChatClient.shouldRetryTextOnly(safetyError))
+        assertFalse(ExternalAiChatClient.shouldRetryTextOnly("Rate limit reached (HTTP 429)"))
+
+        assertTrue(ExternalAiChatClient.isTransientSafetyScreenError(safetyError))
+        assertFalse(ExternalAiChatClient.isTransientSafetyScreenError(mmError))
+
+        val friendlyMm = com.example.ai.formatFriendlyAiError(IllegalStateException(mmError))
+        assertFalse(friendlyMm.contains("--enable-multimodal"))
+        assertTrue(friendlyMm.contains("text-only", ignoreCase = true))
+
+        val friendlySafety = com.example.ai.formatFriendlyAiError(IllegalStateException(safetyError))
+        assertTrue(friendlySafety.contains("safety screen", ignoreCase = true))
+
+        // Verify legacy NVIDIA supportsVision=true resets when migrating retired defaults
+        val dir = Files.createTempDirectory("ai_nvidia_vision_reset_test").toFile()
+        try {
+            val store = AiProviderStore(dir, testCipher)
+            val staleVisionNvidia = AiDefaultProviders.byId(AiDefaultProviders.NVIDIA_ID)!!.copy(
+                supportsVision = true,
+                models = listOf(AiProviderModelEntry("meta/llama-3.3-70b-instruct", "Old Llama", supportsVision = true)),
+            )
+            store.upsertProvider(staleVisionNvidia)
+            val migrated = store.loadRegistry().providers.first { it.id == AiDefaultProviders.NVIDIA_ID }
+            assertFalse("Legacy NVIDIA supportsVision should reset to false on migration", migrated.supportsVision)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

@@ -23,7 +23,7 @@ import java.net.URL
 object ExternalAiChatClient {
 
     private const val CONNECT_TIMEOUT_MS = 15_000
-    private const val READ_TIMEOUT_MS = 60_000
+    private const val READ_TIMEOUT_MS = 75_000
     private const val ANTHROPIC_VERSION = "2023-06-01"
 
     private fun buildSystemPrompt(chatMode: AiChatMode): String = buildString {
@@ -73,12 +73,13 @@ object ExternalAiChatClient {
             appendLine("USER_REQUEST: $userMessage")
         }
 
+        val isNvidia = isNvidiaNimHost(cleanUrl)
         val jpegBase64 = if (attachedFrameBitmap != null && provider.supportsVision && model.supportsVision) {
             encodeBitmapJpegBase64(attachedFrameBitmap)
         } else null
 
         val rawResult = when (provider.protocol) {
-            AiProviderProtocol.ANTHROPIC -> callAnthropicMessages(
+            AiProviderProtocol.ANTHROPIC -> callAnthropicWithFallbacks(
                 baseUrl = cleanUrl,
                 modelId = model.id,
                 apiKey = apiKey,
@@ -88,7 +89,7 @@ object ExternalAiChatClient {
                 imageBase64 = jpegBase64,
                 maxTokens = maxTokens,
             )
-            AiProviderProtocol.OPENAI_COMPATIBLE -> callOpenAiCompatible(
+            AiProviderProtocol.OPENAI_COMPATIBLE -> callOpenAiWithFallbacks(
                 baseUrl = cleanUrl,
                 modelId = model.id,
                 apiKey = apiKey,
@@ -97,6 +98,7 @@ object ExternalAiChatClient {
                 userPayload = userPayload,
                 imageBase64 = jpegBase64,
                 maxTokens = maxTokens,
+                disableThinking = isNvidia,
             )
             AiProviderProtocol.FIREBASE_GEMINI -> {
                 throw IllegalStateException("Built-in Gemini uses Firebase AI Logic directly.")
@@ -104,7 +106,7 @@ object ExternalAiChatClient {
         }
 
         val modelLabel = "${provider.name} · ${model.displayName.take(18)}"
-        if (rawResult.hitMaxTokens) {
+        if (rawResult.hitMaxTokens || rawResult.text.isBlank()) {
             // Automatic compact retry once with trimmed history & tighter token budget
             val compactRetry = runCatching {
                 when (provider.protocol) {
@@ -118,7 +120,7 @@ object ExternalAiChatClient {
                         imageBase64 = null,
                         maxTokens = maxTokens.coerceAtMost(4096),
                     )
-                    AiProviderProtocol.OPENAI_COMPATIBLE -> callOpenAiCompatible(
+                    AiProviderProtocol.OPENAI_COMPATIBLE -> callOpenAiWithFallbacks(
                         baseUrl = cleanUrl,
                         modelId = model.id,
                         apiKey = apiKey,
@@ -127,6 +129,7 @@ object ExternalAiChatClient {
                         userPayload = "${canvasInventory.take(600)}\nRequest: $userMessage",
                         imageBase64 = null,
                         maxTokens = maxTokens.coerceAtMost(4096),
+                        disableThinking = isNvidia,
                     )
                     AiProviderProtocol.FIREBASE_GEMINI -> rawResult
                 }
@@ -154,8 +157,11 @@ object ExternalAiChatClient {
             }
             val conn = openConnection("$cleanUrl/models", "GET", provider.protocol, apiKey)
             val body = readResponseBody(conn)
-            parseModelsListJson(body, provider.supportsVision)
-                .ifEmpty { throw IllegalStateException("No models returned by ${provider.name}.") }
+            parseModelsListJson(
+                rawJson = body,
+                defaultVision = provider.supportsVision,
+                isNvidia = isNvidiaNimHost(cleanUrl),
+            ).ifEmpty { throw IllegalStateException("No chat models returned by ${provider.name}.") }
         }
     }
 
@@ -187,15 +193,16 @@ object ExternalAiChatClient {
                 message = "API key is missing.",
             )
         }
+        val isNvidia = isNvidiaNimHost(cleanUrl)
         return@withContext try {
             val conn = openConnection("$cleanUrl/models", "GET", provider.protocol, apiKey)
             val body = readResponseBody(conn)
-            val count = parseModelsListJson(body, provider.supportsVision).size
+            val count = parseModelsListJson(body, provider.supportsVision, isNvidia = isNvidia).size
             val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
             AiProviderConnectionResult(
                 providerId = provider.id,
                 ok = true,
-                message = if (count > 0) "Connected · $count models available (${elapsed}ms)" else "Connected (${elapsed}ms)",
+                message = if (count > 0) "Connected · $count chat models available (${elapsed}ms)" else "Connected (${elapsed}ms)",
                 latencyMs = elapsed,
             )
         } catch (e: Exception) {
@@ -204,7 +211,7 @@ object ExternalAiChatClient {
             val msg = e.localizedMessage?.take(120).orEmpty()
             val fallbackOk = runCatching {
                 when (provider.protocol) {
-                    AiProviderProtocol.OPENAI_COMPATIBLE -> callOpenAiCompatible(
+                    AiProviderProtocol.OPENAI_COMPATIBLE -> callOpenAiWithFallbacks(
                         baseUrl = cleanUrl,
                         modelId = modelId,
                         apiKey = apiKey,
@@ -213,6 +220,7 @@ object ExternalAiChatClient {
                         userPayload = "ping",
                         imageBase64 = null,
                         maxTokens = 16,
+                        disableThinking = isNvidia,
                     )
                     AiProviderProtocol.ANTHROPIC -> callAnthropicMessages(
                         baseUrl = cleanUrl,
@@ -250,6 +258,156 @@ object ExternalAiChatClient {
         val hitMaxTokens: Boolean,
     )
 
+    private fun callOpenAiWithFallbacks(
+        baseUrl: String,
+        modelId: String,
+        apiKey: String,
+        systemPrompt: String,
+        recentHistory: List<AiChatMessage>,
+        userPayload: String,
+        imageBase64: String?,
+        maxTokens: Int,
+        disableThinking: Boolean,
+        retriedSafetyOnce: Boolean = false,
+    ): RawCompletion {
+        try {
+            return callOpenAiCompatible(
+                baseUrl = baseUrl,
+                modelId = modelId,
+                apiKey = apiKey,
+                systemPrompt = systemPrompt,
+                recentHistory = recentHistory,
+                userPayload = userPayload,
+                imageBase64 = imageBase64,
+                maxTokens = maxTokens,
+                disableThinking = disableThinking,
+            )
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty().lowercase()
+            // Some custom/NVIDIA models reject chat_template_kwargs — retry once without it.
+            if (disableThinking && ("chat_template_kwargs" in msg || "enable_thinking" in msg || "extra_forbidden" in msg || "unknown field" in msg)) {
+                return callOpenAiWithFallbacks(
+                    baseUrl = baseUrl,
+                    modelId = modelId,
+                    apiKey = apiKey,
+                    systemPrompt = systemPrompt,
+                    recentHistory = recentHistory,
+                    userPayload = userPayload,
+                    imageBase64 = imageBase64,
+                    maxTokens = maxTokens,
+                    disableThinking = false,
+                    retriedSafetyOnce = retriedSafetyOnce,
+                )
+            }
+            // Any model that rejects multimodal inputs (e.g. "--enable-multimodal", NIM safety screen 503) — retry text-only.
+            if (imageBase64 != null && shouldRetryTextOnly(msg)) {
+                return callOpenAiWithFallbacks(
+                    baseUrl = baseUrl,
+                    modelId = modelId,
+                    apiKey = apiKey,
+                    systemPrompt = systemPrompt,
+                    recentHistory = recentHistory,
+                    userPayload = userPayload,
+                    imageBase64 = null,
+                    maxTokens = maxTokens,
+                    disableThinking = disableThinking,
+                    retriedSafetyOnce = retriedSafetyOnce,
+                )
+            }
+            // Transient upstream content safety screening 503 — wait briefly and retry once.
+            if (!retriedSafetyOnce && isTransientSafetyScreenError(msg)) {
+                runCatching { Thread.sleep(700L) }
+                return callOpenAiWithFallbacks(
+                    baseUrl = baseUrl,
+                    modelId = modelId,
+                    apiKey = apiKey,
+                    systemPrompt = systemPrompt,
+                    recentHistory = recentHistory,
+                    userPayload = userPayload,
+                    imageBase64 = null,
+                    maxTokens = maxTokens,
+                    disableThinking = disableThinking,
+                    retriedSafetyOnce = true,
+                )
+            }
+            throw e
+        }
+    }
+
+    private fun callAnthropicWithFallbacks(
+        baseUrl: String,
+        modelId: String,
+        apiKey: String,
+        systemPrompt: String,
+        recentHistory: List<AiChatMessage>,
+        userPayload: String,
+        imageBase64: String?,
+        maxTokens: Int,
+        retriedSafetyOnce: Boolean = false,
+    ): RawCompletion {
+        return try {
+            callAnthropicMessages(
+                baseUrl = baseUrl,
+                modelId = modelId,
+                apiKey = apiKey,
+                systemPrompt = systemPrompt,
+                recentHistory = recentHistory,
+                userPayload = userPayload,
+                imageBase64 = imageBase64,
+                maxTokens = maxTokens,
+            )
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty().lowercase()
+            if (imageBase64 != null && shouldRetryTextOnly(msg)) {
+                callAnthropicWithFallbacks(
+                    baseUrl = baseUrl,
+                    modelId = modelId,
+                    apiKey = apiKey,
+                    systemPrompt = systemPrompt,
+                    recentHistory = recentHistory,
+                    userPayload = userPayload,
+                    imageBase64 = null,
+                    maxTokens = maxTokens,
+                    retriedSafetyOnce = retriedSafetyOnce,
+                )
+            } else if (!retriedSafetyOnce && isTransientSafetyScreenError(msg)) {
+                runCatching { Thread.sleep(700L) }
+                callAnthropicWithFallbacks(
+                    baseUrl = baseUrl,
+                    modelId = modelId,
+                    apiKey = apiKey,
+                    systemPrompt = systemPrompt,
+                    recentHistory = recentHistory,
+                    userPayload = userPayload,
+                    imageBase64 = null,
+                    maxTokens = maxTokens,
+                    retriedSafetyOnce = true,
+                )
+            } else {
+                throw e
+            }
+        }
+    }
+
+    internal fun shouldRetryTextOnly(errorMessage: String): Boolean {
+        val lower = errorMessage.lowercase()
+        return "content safety screening" in lower ||
+            "received multimodal data" in lower ||
+            "enable-multimodal" in lower ||
+            "multimodal processing" in lower ||
+            "not a multimodal" in lower ||
+            "multimodal" in lower ||
+            "image_url" in lower ||
+            "does not support image" in lower ||
+            "vision" in lower ||
+            "unsupported media" in lower
+    }
+
+    internal fun isTransientSafetyScreenError(errorMessage: String): Boolean {
+        val lower = errorMessage.lowercase()
+        return "content safety screening" in lower || "safety screening is temporarily unavailable" in lower
+    }
+
     private fun callOpenAiCompatible(
         baseUrl: String,
         modelId: String,
@@ -259,6 +417,7 @@ object ExternalAiChatClient {
         userPayload: String,
         imageBase64: String?,
         maxTokens: Int,
+        disableThinking: Boolean = false,
     ): RawCompletion {
         val messages = JSONArray()
         messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
@@ -287,6 +446,9 @@ object ExternalAiChatClient {
             put("model", modelId)
             put("messages", messages)
             put("max_tokens", maxTokens)
+            if (disableThinking) {
+                put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
+            }
         }
         val conn = openConnection("$baseUrl/chat/completions", "POST", AiProviderProtocol.OPENAI_COMPATIBLE, apiKey)
         writeJsonBody(conn, body.toString())
@@ -392,11 +554,17 @@ object ExternalAiChatClient {
                 )
             }.getOrNull()
             if (parsed != null) {
-                return if (chatMode == AiChatMode.PLAN) parsed.copy(toolCalls = emptyList()) else parsed
+                val safeReply = parsed.reply.ifBlank {
+                    parsed.planCard?.summary?.takeIf { it.isNotBlank() }
+                        ?: parsed.planCard?.objective?.takeIf { it.isNotBlank() }
+                        ?: ""
+                }
+                val normalized = parsed.copy(reply = safeReply)
+                return if (chatMode == AiChatMode.PLAN) normalized.copy(toolCalls = emptyList()) else normalized
             }
         }
         // Clean prose fallback if a third-party model ignored strict JSON formatting
-        val fallbackReply = rawText.trim().ifBlank { "Received an empty response from $modelLabel." }
+        val fallbackReply = rawText.trim().ifBlank { "Received an empty response from $modelLabel. Try a faster chat model or retry." }
         return AiAgentTurnResult(
             reply = fallbackReply,
             toolCalls = emptyList(),
@@ -404,23 +572,61 @@ object ExternalAiChatClient {
         )
     }
 
-    internal fun parseModelsListJson(rawJson: String, defaultVision: Boolean): List<AiProviderModelEntry> {
+    internal fun parseModelsListJson(
+        rawJson: String,
+        defaultVision: Boolean,
+        isNvidia: Boolean = false,
+    ): List<AiProviderModelEntry> {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
         val arr = root.optJSONArray("data") ?: root.optJSONArray("models") ?: JSONArray()
-        val out = mutableListOf<AiProviderModelEntry>()
+        val scored = mutableListOf<Pair<Int, AiProviderModelEntry>>()
         val seen = mutableSetOf<String>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val id = o.optString("id", o.optString("name", "")).trim()
             if (id.isEmpty() || !seen.add(id)) continue
-            val display = o.optString("display_name", id).trim().ifBlank { id }
             val lower = id.lowercase()
-            val visionGuess = defaultVision || "vision" in lower || "4o" in lower || "4.1" in lower ||
-                "claude" in lower || "gemini" in lower
-            out.add(AiProviderModelEntry(id = id, displayName = display, supportsVision = visionGuess))
+            // Skip non-chat utility models (embeddings, guards, detectors, translators, decision endpoints).
+            if (NON_CHAT_MODEL_TOKENS.any { token -> token in lower }) continue
+            val endpoints = o.optJSONArray("supported_endpoints")
+            if (endpoints != null && endpoints.length() > 0) {
+                val hasChat = (0 until endpoints.length()).any { idx ->
+                    val ep = endpoints.optString(idx, "").lowercase()
+                    "chat" in ep || "completion" in ep
+                }
+                if (!hasChat) continue
+            }
+            val display = o.optString("display_name", id).trim().ifBlank { id }
+            val visionGuess = if (isNvidia) {
+                defaultVision
+            } else {
+                defaultVision || "vision" in lower || "4o" in lower || "4.1" in lower ||
+                    "claude" in lower || "gemini" in lower
+            }
+            val rank = when {
+                o.optBoolean("supports_structured_output", false) || o.optBoolean("supports_tools", false) -> 0
+                "nemotron-3.5-lightning" in lower || "nemotron-3.5-super" in lower || "qwen4" in lower || "nemotron-3-nano" in lower -> 0
+                "instruct" in lower || "chat" in lower || "flash" in lower || "pro" in lower -> 1
+                else -> 2
+            }
+            scored.add(rank to AiProviderModelEntry(id = id, displayName = display, supportsVision = visionGuess))
         }
-        return out.sortedBy { it.id }.take(80)
+        return scored
+            .sortedWith(compareBy<Pair<Int, AiProviderModelEntry>> { it.first }.thenBy { it.second.id })
+            .map { it.second }
+            .take(80)
     }
+
+    internal fun isNvidiaNimHost(baseUrl: String): Boolean {
+        val lower = baseUrl.lowercase()
+        return "integrate.api.nvidia.com" in lower || ".api.nvidia.com" in lower
+    }
+
+    private val NON_CHAT_MODEL_TOKENS = listOf(
+        "embed", "rerank", "nvclip", "clip", "guard", "safety", "pii",
+        "decision", "detector", "calibration", "translate", "whisper",
+        "nemoretriever", "parse", "reward", "tts", "asr", "ocr",
+    )
 
     internal fun extractFirstJsonObject(raw: String): String? {
         val trimmed = raw.trim()
@@ -475,14 +681,18 @@ object ExternalAiChatClient {
         if (code !in 200..299) {
             val detail = runCatching {
                 val obj = JSONObject(text)
-                obj.optJSONObject("error")?.optString("message")
+                obj.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+                    ?: obj.optString("detail").takeIf { it.isNotBlank() }
                     ?: obj.optString("message").takeIf { it.isNotBlank() }
+                    ?: obj.optString("title").takeIf { it.isNotBlank() }
             }.getOrNull().orEmpty()
             val friendly = when (code) {
                 401, 403 -> "Authentication failed (HTTP $code). Check your API key."
-                404 -> "Endpoint or model not found (HTTP 404). Verify base URL and model ID."
+                404 -> if (detail.isNotBlank()) "Model or endpoint not found: $detail" else "Endpoint or model not found (HTTP 404). Tap Fetch Models to pick a live model."
+                410 -> if (detail.isNotBlank()) "Model retired (HTTP 410): $detail" else "This model has been retired (HTTP 410). Tap Reset Defaults or Fetch Models."
                 429 -> "Rate limit or quota reached (HTTP 429). Retry shortly."
-                else -> detail.ifBlank { "HTTP $code from provider." }.take(160)
+                503 -> if (detail.isNotBlank()) "Provider temporarily unavailable (HTTP 503): $detail" else "Provider temporarily unavailable (HTTP 503). Retry shortly."
+                else -> detail.ifBlank { text.take(160).ifBlank { "HTTP $code from provider." } }.take(200)
             }
             throw IllegalStateException(friendly)
         }

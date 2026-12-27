@@ -273,6 +273,7 @@ import com.example.ui.components.StoryboardDialog
 import com.example.ui.components.StudioBottomBar
 import com.example.ui.components.SymbolLibraryDialog
 import com.example.ui.components.ActionBurstDialog
+import com.example.ui.components.AiChatMinimizedPill
 import com.example.ui.components.AiProviderSettingsDialog
 import com.example.ui.components.AiStudioChatDialog
 import com.example.ui.components.BeatSyncDialog
@@ -1141,7 +1142,9 @@ fun EditorScreen(
                             } else {
                                 state.aiProviderRegistry.activeModel.displayName
                             },
+                            activeAiModelSupportsVision = state.aiProviderRegistry.activeProvider.supportsVision && state.aiProviderRegistry.activeModel.supportsVision,
                             onOpenAiProviderSettings = { viewModel.setShowAiProviderSettings(true) },
+                            onStopAiGeneration = viewModel::stopAiChatTurn,
                             onCompactAiMemoryNow = { viewModel.compactAiMemoryNow(false) },
                             onClearAiMemory = viewModel::clearAiMemory,
                             onExecuteAiPlan = viewModel::executeAiPlanCard,
@@ -2657,12 +2660,15 @@ fun EditorScreen(
             } else {
                 state.aiProviderRegistry.activeModel.displayName
             },
+            activeModelSupportsVision = state.aiProviderRegistry.activeProvider.supportsVision && state.aiProviderRegistry.activeModel.supportsVision,
             onOpenProviderSettings = { viewModel.setShowAiProviderSettings(true) },
             onCompactMemoryNow = { viewModel.compactAiMemoryNow(false) },
             onClearMemory = viewModel::clearAiMemory,
             onExecutePlan = viewModel::executeAiPlanCard,
             onRetryMessage = viewModel::retryAiChatMessage,
             onSendMessage = viewModel::sendAiChatMessage,
+            onStopGeneration = viewModel::stopAiChatTurn,
+            onMinimize = viewModel::minimizeAiChat,
             onGenerateAnimatic = viewModel::generateAiAnimatic,
             onSetImageAsBgLayer = viewModel::setAiImageAsBgLayer,
             onAddRasterAssetLayer = { path, name -> viewModel.addAiRasterAssetToCanvas(path, name) },
@@ -3204,6 +3210,31 @@ fun EditorScreen(
                     onPauseToggle = { viewModel.pauseResumeAiArtist() },
                     onStop = { if (state.aiArtistState.isRunning) viewModel.stopAiArtist() else viewModel.dismissAiArtistPanel() },
                     onOpenPanel = { viewModel.setShowAiStudioDialog(true) },
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .padding(top = 56.dp, start = 12.dp, end = 12.dp),
+                )
+            }
+        } else if ((state.aiChatMinimized || state.aiIsThinking) && !state.showAiStudioDialog) {
+            androidx.compose.ui.window.Popup(
+                alignment = Alignment.TopCenter,
+                properties = androidx.compose.ui.window.PopupProperties(
+                    focusable = false,
+                    dismissOnBackPress = false,
+                    dismissOnClickOutside = false,
+                ),
+            ) {
+                AiChatMinimizedPill(
+                    isRunning = state.aiIsThinking,
+                    statusText = state.aiThinkingLabel,
+                    modelLabel = if (state.aiProviderRegistry.activeProvider.protocol == com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
+                        state.selectedAiModel.shortName
+                    } else {
+                        "${state.aiProviderRegistry.activeProvider.name} · ${state.aiProviderRegistry.activeModel.displayName.take(16)}"
+                    },
+                    onRestore = { viewModel.restoreAiChatFromMinimized() },
+                    onStop = { viewModel.stopAiChatTurn() },
+                    onDismiss = { viewModel.dismissMinimizedAiChat() },
                     modifier = Modifier
                         .statusBarsPadding()
                         .padding(top = 56.dp, start = 12.dp, end = 12.dp),

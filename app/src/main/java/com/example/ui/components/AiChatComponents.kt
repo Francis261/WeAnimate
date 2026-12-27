@@ -97,39 +97,36 @@ fun AiModeSegmentedTabs(
     activeMode: AiChatMode,
     onSelectMode: (AiChatMode) -> Unit,
     modifier: Modifier = Modifier,
+    showSubtitle: Boolean = true,
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = StudioSurfaceHighest,
+            shape = RoundedCornerShape(10.dp),
+            color = StudioSurfaceHigh,
             border = BorderStroke(1.dp, StudioOutline),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 AiChatMode.entries.forEach { mode ->
                     val selected = activeMode == mode
                     val accent = if (mode == AiChatMode.PLAN) OnionPrevBlue else BrandPink
                     val bgColor by animateColorAsState(
-                        targetValue = if (selected) accent.copy(alpha = 0.22f) else Color.Transparent,
+                        targetValue = if (selected) StudioSurfaceHighest else Color.Transparent,
                         label = "ai_mode_bg",
-                    )
-                    val borderColor by animateColorAsState(
-                        targetValue = if (selected) accent.copy(alpha = 0.72f) else Color.Transparent,
-                        label = "ai_mode_border",
                     )
                     Surface(
                         onClick = { onSelectMode(mode) },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(7.dp),
                         color = bgColor,
-                        border = if (selected) BorderStroke(1.dp, borderColor) else null,
+                        border = if (selected) BorderStroke(1.dp, StudioOutline) else null,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -138,20 +135,20 @@ fun AiModeSegmentedTabs(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         ) {
-                            Icon(
-                                imageVector = if (mode == AiChatMode.PLAN) Icons.Rounded.Route else Icons.Rounded.Brush,
-                                contentDescription = mode.label,
-                                tint = if (selected) accent else TextSecondary,
-                                modifier = Modifier.size(16.dp),
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selected) accent else Color.Transparent),
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text(
                                 text = mode.label,
-                                color = if (selected) Color.White else TextSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) TextPrimary else TextSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1,
                             )
                         }
@@ -159,26 +156,28 @@ fun AiModeSegmentedTabs(
                 }
             }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(
-                imageVector = if (activeMode == AiChatMode.PLAN) Icons.Rounded.Visibility else Icons.Rounded.AutoAwesome,
-                contentDescription = null,
-                tint = if (activeMode == AiChatMode.PLAN) OnionPrevBlue else BrandPink,
-                modifier = Modifier.size(12.dp),
-            )
-            Text(
-                text = activeMode.subtitle,
-                color = TextSecondary,
-                fontSize = 10.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        if (showSubtitle) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = if (activeMode == AiChatMode.PLAN) Icons.Rounded.Visibility else Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = TextSecondary,
+                    modifier = Modifier.size(12.dp),
+                )
+                Text(
+                    text = activeMode.subtitle,
+                    color = TextSecondary,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -212,9 +211,9 @@ fun AiToolCallsBlockCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = StudioSurface,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
+        border = BorderStroke(1.dp, StudioOutline),
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize()
@@ -315,9 +314,9 @@ private fun AiSingleToolRow(item: AiToolCallBlockItem) {
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(9.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(StudioSurfaceHigh)
-            .border(1.dp, statusColor.copy(alpha = 0.25f), RoundedCornerShape(9.dp))
+            .border(1.dp, StudioOutline.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
             .then(
                 if (hasDetails) Modifier.clickable { showDetails = !showDetails } else Modifier
             )
@@ -440,9 +439,9 @@ fun AiPlanCardView(
 ) {
     val accent = if (plan.isPreFlightForDraw) BrandPink else OnionPrevBlue
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = StudioSurface,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
+        border = BorderStroke(1.dp, StudioOutline),
         modifier = modifier
             .fillMaxWidth()
             .testTag("ai_plan_card"),
@@ -608,19 +607,19 @@ fun AiPlanCardView(
                 Button(
                     onClick = { onExecutePlan(plan) },
                     enabled = !isBusy,
-                    colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
-                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = TextPrimary),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
                         .testTag("ai_execute_plan_btn"),
                 ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = StudioSurface, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = if (plan.isExecuted) "Run Plan Again in Draw Mode" else "Start Drawing This Plan",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
+                        color = StudioSurface,
+                        fontWeight = FontWeight.SemiBold,
                         fontSize = 12.5.sp,
                     )
                 }
