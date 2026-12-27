@@ -97,7 +97,7 @@ object AiAssetAgent {
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = assetSchema
-                maxOutputTokens = 8192
+                maxOutputTokens = 16_384
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = level
                 }
@@ -150,18 +150,46 @@ object AiAssetAgent {
         require(cleanPrompt.isNotEmpty()) { "Describe the asset you want to generate." }
 
         val userMsg = "Create a 2D animation vector asset for category \"${category.label}\": \"$cleanPrompt\"."
-        val rawJson = runWithFallback { model ->
-            val buf = StringBuilder()
-            model.generateContentStream(userMsg).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) buf.append(delta)
+        val rawJson = try {
+            runWithFallback { model ->
+                val buf = StringBuilder()
+                model.generateContentStream(userMsg).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) buf.append(delta)
+                }
+                buf.toString()
             }
-            buf.toString()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!e.isMaxTokenStop()) throw e
+            Log.w(TAG, "Asset generator hit max tokens; retrying compactly", e)
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                val buf = StringBuilder()
+                fallbackModel.generateContentStream(
+                    "Create a compact vector asset (8 to 10 shapes, max 6 points per PATH) for category \"${category.label}\": \"$cleanPrompt\"."
+                ).collect { chunk ->
+                    chunk.text?.let { buf.append(it) }
+                }
+                buf.toString()
+            }
         }
         if (rawJson.isBlank()) {
             throw IllegalStateException("AI returned an empty asset response.")
         }
-        return parseAssetJson(rawJson, category, cleanPrompt)
+        return runCatching { parseAssetJson(rawJson, category, cleanPrompt) }.getOrElse {
+            Log.w(TAG, "Asset JSON truncated; retrying compactly", it)
+            val retryJson = withTimeout(FALLBACK_TIMEOUT_MS) {
+                val buf = StringBuilder()
+                fallbackModel.generateContentStream(
+                    "Return valid compact JSON for a 6-8 shape vector asset in category \"${category.label}\": \"$cleanPrompt\"."
+                ).collect { chunk ->
+                    chunk.text?.let { buf.append(it) }
+                }
+                buf.toString()
+            }
+            parseAssetJson(retryJson, category, cleanPrompt)
+        }
     }
 
     internal fun parseAssetJson(

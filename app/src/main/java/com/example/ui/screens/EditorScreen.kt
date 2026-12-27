@@ -273,6 +273,7 @@ import com.example.ui.components.StoryboardDialog
 import com.example.ui.components.StudioBottomBar
 import com.example.ui.components.SymbolLibraryDialog
 import com.example.ui.components.ActionBurstDialog
+import com.example.ui.components.AiProviderSettingsDialog
 import com.example.ui.components.AiStudioChatDialog
 import com.example.ui.components.BeatSyncDialog
 import com.example.ui.components.CelShadeDialog
@@ -1134,6 +1135,13 @@ fun EditorScreen(
                             onSelectAiChatMode = viewModel::setAiChatMode,
                             onSelectAiModel = viewModel::setAiModel,
                             onSelectAiImageModel = viewModel::setAiImageModel,
+                            activeAiProviderLabel = state.aiProviderRegistry.activeProvider.name,
+                            activeAiModelShortLabel = if (state.aiProviderRegistry.activeProvider.protocol == com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
+                                state.selectedAiModel.shortName
+                            } else {
+                                state.aiProviderRegistry.activeModel.displayName
+                            },
+                            onOpenAiProviderSettings = { viewModel.setShowAiProviderSettings(true) },
                             onCompactAiMemoryNow = { viewModel.compactAiMemoryNow(false) },
                             onClearAiMemory = viewModel::clearAiMemory,
                             onExecuteAiPlan = viewModel::executeAiPlanCard,
@@ -2643,6 +2651,13 @@ fun EditorScreen(
             onSelectChatMode = viewModel::setAiChatMode,
             onSelectModel = viewModel::setAiModel,
             onSelectImageModel = viewModel::setAiImageModel,
+            activeProviderLabel = state.aiProviderRegistry.activeProvider.name,
+            activeModelShortLabel = if (state.aiProviderRegistry.activeProvider.protocol == com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
+                state.selectedAiModel.shortName
+            } else {
+                state.aiProviderRegistry.activeModel.displayName
+            },
+            onOpenProviderSettings = { viewModel.setShowAiProviderSettings(true) },
             onCompactMemoryNow = { viewModel.compactAiMemoryNow(false) },
             onClearMemory = viewModel::clearAiMemory,
             onExecutePlan = viewModel::executeAiPlanCard,
@@ -2667,6 +2682,26 @@ fun EditorScreen(
             onResolveAiArtistConfirm = { viewModel.resolveAiArtistConfirmation(it) },
             onDismissAiArtist = { viewModel.dismissAiArtistPanel() },
             onDismiss = { viewModel.setShowAiStudioDialog(false) },
+        )
+    }
+    if (state.showAiProviderSettings) {
+        AiProviderSettingsDialog(
+            registry = state.aiProviderRegistry,
+            selectedImageModel = state.selectedAiImageModel,
+            connectionResult = state.aiProviderTestResult,
+            isTestingConnection = state.aiProviderTesting,
+            isFetchingModels = state.aiProviderFetchingModels,
+            fetchModelsMessage = state.aiProviderFetchMessage,
+            onSelectActive = viewModel::selectActiveAiProviderModel,
+            onSelectImageModel = viewModel::setAiImageModel,
+            onSaveProvider = viewModel::saveAiProviderConfig,
+            onClearApiKey = viewModel::clearAiProviderApiKey,
+            onResetBuiltIn = viewModel::resetBuiltInAiProvider,
+            onDeleteCustomProvider = viewModel::deleteCustomAiProvider,
+            onTestConnection = viewModel::testAiProviderConnection,
+            onFetchModels = viewModel::fetchAiProviderModels,
+            onClearTransientStatus = viewModel::clearAiProviderTransientStatus,
+            onDismiss = { viewModel.setShowAiProviderSettings(false) },
         )
     }
     if (state.showSceneManagerDialog && project != null) {

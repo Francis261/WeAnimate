@@ -117,7 +117,7 @@ object AiAnimationAssistant {
         generationConfig = generationConfig {
             responseMimeType = "application/json"
             responseSchema = schema
-            maxOutputTokens = 4096
+            maxOutputTokens = 8_192
             thinkingConfig = thinkingConfig {
                 thinkingLevel = level
             }
@@ -204,12 +204,26 @@ object AiAnimationAssistant {
     ): AiStoryboardResult {
         val prompt = "Plan a $frameCount-frame animation at $fps FPS for this idea: \"$idea\". " +
             "Provide 4 to 6 key shot beats with 1-based frameNumber between 1 and $frameCount."
-        val jsonRaw = runWithFallback(primaryStoryboardModel, fallbackStoryboardModel) { model ->
-            val buf = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                buf.append(chunk.text.orEmpty())
+        val jsonRaw = try {
+            runWithFallback(primaryStoryboardModel, fallbackStoryboardModel) { model ->
+                val buf = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buf.append(chunk.text.orEmpty())
+                }
+                buf.toString()
             }
-            buf.toString()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!e.isMaxTokenStop()) throw e
+            Log.w(TAG, "Storyboard hit max tokens; retrying compactly", e)
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                val buf = StringBuilder()
+                fallbackStoryboardModel.generateContentStream(
+                    "Plan a concise 4-beat storyboard for a $frameCount-frame animation ($fps FPS): \"${idea.take(120)}\"."
+                ).collect { chunk -> buf.append(chunk.text.orEmpty()) }
+                buf.toString()
+            }
         }
         if (jsonRaw.isBlank()) throw IllegalStateException("AI returned an empty storyboard response.")
         return parseStoryboardJson(jsonRaw, frameCount)
@@ -273,12 +287,26 @@ object AiAnimationAssistant {
     suspend fun generatePalette(moodPrompt: String): AiPaletteResult {
         val prompt = "Create a cohesive 5-color 2D animation palette inspired by: \"$moodPrompt\". " +
             "Include distinct background, midtone, shadow, main ink/subject, and pop accent colors as #RRGGBB hex strings."
-        val jsonRaw = runWithFallback(primaryPaletteModel, fallbackPaletteModel) { model ->
-            val buf = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                buf.append(chunk.text.orEmpty())
+        val jsonRaw = try {
+            runWithFallback(primaryPaletteModel, fallbackPaletteModel) { model ->
+                val buf = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buf.append(chunk.text.orEmpty())
+                }
+                buf.toString()
             }
-            buf.toString()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!e.isMaxTokenStop()) throw e
+            Log.w(TAG, "Palette hit max tokens; retrying compactly", e)
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                val buf = StringBuilder()
+                fallbackPaletteModel.generateContentStream(
+                    "Return exactly 5 #RRGGBB colors in compact JSON for: \"${moodPrompt.take(100)}\"."
+                ).collect { chunk -> buf.append(chunk.text.orEmpty()) }
+                buf.toString()
+            }
         }
         if (jsonRaw.isBlank()) throw IllegalStateException("AI returned an empty palette response.")
         return parsePaletteJson(jsonRaw)

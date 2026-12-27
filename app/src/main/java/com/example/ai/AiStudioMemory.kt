@@ -234,10 +234,14 @@ object AiStudioMemoryManager {
         return ((msgChars + memChars + 3) / 4).coerceAtLeast(0)
     }
 
+    fun isApproachingTokenLimit(messages: List<AiChatMessage>, memory: AiLongTermMemory): Boolean {
+        return estimateConversationTokens(messages, memory) >= (AUTO_COMPACT_TOKEN_THRESHOLD * 65) / 100
+    }
+
     fun needsCompaction(messages: List<AiChatMessage>, memory: AiLongTermMemory): Boolean {
-        val nonErrorCount = messages.count { !it.isError }
-        if (nonErrorCount <= KEEP_RECENT_MESSAGES) return false
-        return nonErrorCount > AUTO_COMPACT_MESSAGE_THRESHOLD ||
+        val nonSyntheticCount = messages.count { !it.isError && !it.wasCompacted }
+        if (nonSyntheticCount <= KEEP_RECENT_MESSAGES) return false
+        return nonSyntheticCount > AUTO_COMPACT_MESSAGE_THRESHOLD ||
             estimateConversationTokens(messages, memory) >= AUTO_COMPACT_TOKEN_THRESHOLD
     }
 
@@ -278,6 +282,7 @@ object AiStudioMemoryManager {
         }
 
         for (msg in older) {
+            if (msg.wasCompacted) continue
             val clean = msg.text.replace(Regex("\\s+"), " ").trim()
             if (msg.isError) {
                 if (clean.isNotBlank()) addUniqueCapped(issues, clean.take(110))
@@ -606,14 +611,16 @@ object AiStudioMemoryManager {
  * and produce clean, user-friendly recovery messages.
  */
 fun Throwable.isMaxTokenStop(): Boolean {
-    val name = this::class.simpleName.orEmpty().lowercase()
-    val msg = this.message.orEmpty().lowercase()
-    return "responsestopped" in name ||
-        "max_token" in msg ||
-        "max token" in msg ||
-        "maximum token" in msg ||
-        "token limit" in msg ||
-        "content generation stopped" in msg
+    return generateSequence(this) { it.cause }.take(6).any { cur ->
+        val name = cur::class.simpleName.orEmpty().lowercase()
+        val msg = cur.message.orEmpty().lowercase()
+        "responsestopped" in name ||
+            "max_token" in msg ||
+            "max token" in msg ||
+            "maximum token" in msg ||
+            "token limit" in msg ||
+            "content generation stopped" in msg
+    }
 }
 
 fun formatFriendlyAiError(e: Throwable): String {

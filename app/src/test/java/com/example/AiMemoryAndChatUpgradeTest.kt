@@ -26,9 +26,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 import kotlin.io.path.createTempDirectory
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class AiMemoryAndChatUpgradeTest {
 
     @Test
@@ -237,5 +242,53 @@ class AiMemoryAndChatUpgradeTest {
         val maxTokEx = IllegalStateException("Content generation stopped, reason: MAX_TOKENS")
         assertTrue(maxTokEx.isMaxTokenStop())
         assertTrue(formatFriendlyAiError(maxTokEx).contains("Compact & Retry"))
+
+        // Wrapped cause chain should also be detected.
+        val wrapped = RuntimeException("Request failed", maxTokEx)
+        assertTrue(wrapped.isMaxTokenStop())
+
+        // Duration preserved on tool blocks.
+        val timed = block.copy(durationMs = 1350L)
+        assertEquals(1350L, timed.durationMs)
+    }
+
+    @Test
+    fun compaction_skipsSyntheticCompactedDividersAndTracksTokenPressure() {
+        val divider = AiChatMessage(
+            role = AiChatRole.ASSISTANT,
+            text = "Compacted 8 turns into memory (saved ~500 tokens)",
+            wasCompacted = true,
+        )
+        val turns = buildList {
+            add(divider)
+            repeat(6) { i ->
+                add(
+                    AiChatMessage(
+                        role = if (i % 2 == 0) AiChatRole.USER else AiChatRole.ASSISTANT,
+                        text = "Turn $i content with animation staging details " + "x".repeat(40),
+                    )
+                )
+            }
+        }
+        val mem = AiLongTermMemory(projectId = "p_div")
+        val res = AiStudioMemoryManager.compactLocally(turns, mem, keepRecent = 3)
+        assertFalse(res.updatedMemory.compactedSummary.contains("Compacted 8 turns"))
+
+        val mediumHistory = List(8) {
+            AiChatMessage(
+                role = AiChatRole.USER,
+                text = "a".repeat(900),
+            )
+        }
+        assertTrue(AiStudioMemoryManager.isApproachingTokenLimit(mediumHistory, mem))
+        assertFalse(AiStudioMemoryManager.needsCompaction(mediumHistory, mem))
+
+        val heavyHistory = List(10) {
+            AiChatMessage(
+                role = AiChatRole.USER,
+                text = "a".repeat(950),
+            )
+        }
+        assertTrue(AiStudioMemoryManager.needsCompaction(heavyHistory, mem))
     }
 }

@@ -168,7 +168,13 @@ fun EditorViewModel.startAutonomousAiArtist(userRequest: String) {
     if (cleanRequest.isEmpty()) return
     val initialProject = _uiState.value.project ?: return
     val runMode = _uiState.value.aiArtistState.runMode
-    val provider = AiArtistRuntime.provider
+    val selectedModel = _uiState.value.selectedAiModel
+    val curProvider = AiArtistRuntime.provider
+    val provider = if (curProvider is FirebaseAiArtistProvider && curProvider.selectedModelOption != selectedModel) {
+        FirebaseAiArtistProvider(selectedModelOption = selectedModel).also { AiArtistRuntime.provider = it }
+    } else {
+        curProvider
+    }
 
     AiArtistRuntime.activeJob?.cancel()
     AiArtistRuntime.checkpoints.clear()
@@ -361,6 +367,10 @@ fun EditorViewModel.startAutonomousAiArtist(userRequest: String) {
             throw e
         } catch (e: Exception) {
             Log.e(ARTIST_TAG, "AI Artist planning failed", e)
+            val isMaxTok = e.isMaxTokenStop()
+            if (isMaxTok) {
+                compactAiMemoryNow(silentIfNothing = true)
+            }
             val cur = _uiState.value.aiArtistState.task ?: seedTask
             val errMsg = formatFriendlyAiError(e)
             val errTask = cur.copy(
@@ -376,7 +386,7 @@ fun EditorViewModel.startAutonomousAiArtist(userRequest: String) {
                         text = errMsg,
                         mode = AiChatMode.DRAW,
                         isError = true,
-                        isMaxTokenError = e.isMaxTokenStop(),
+                        isMaxTokenError = isMaxTok,
                         canRetry = true,
                         retryPrompt = cleanRequest,
                     ),

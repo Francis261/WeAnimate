@@ -297,10 +297,24 @@ private fun AiSingleToolRow(item: AiToolCallBlockItem) {
         AiToolCallStatus.ERROR -> StudioError
     }
     val hasDetails = item.detailLines.isNotEmpty()
+    val statusBadge = when (item.status) {
+        AiToolCallStatus.DONE -> "OK"
+        AiToolCallStatus.RUNNING -> "RUN"
+        AiToolCallStatus.SKIPPED -> "SKIP"
+        AiToolCallStatus.ERROR -> "ERR"
+    }
+    val durationLabel = remember(item.durationMs) {
+        when {
+            item.durationMs <= 0L -> null
+            item.durationMs < 1000L -> "${item.durationMs}ms"
+            else -> "${"%.1f".format(item.durationMs / 1000f)}s"
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(StudioSurfaceHigh)
             .border(1.dp, statusColor.copy(alpha = 0.25f), RoundedCornerShape(9.dp))
@@ -308,7 +322,7 @@ private fun AiSingleToolRow(item: AiToolCallBlockItem) {
                 if (hasDetails) Modifier.clickable { showDetails = !showDetails } else Modifier
             )
             .padding(horizontal = 9.dp, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.Center,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -321,10 +335,10 @@ private fun AiSingleToolRow(item: AiToolCallBlockItem) {
                 AiToolCallStatus.SKIPPED -> Icon(Icons.Rounded.SkipNext, contentDescription = "Skipped", tint = statusColor, modifier = Modifier.size(14.dp))
                 AiToolCallStatus.ERROR -> Icon(Icons.Rounded.ErrorOutline, contentDescription = "Error", tint = statusColor, modifier = Modifier.size(14.dp))
             }
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
                         text = item.displayTitle,
@@ -342,9 +356,30 @@ private fun AiSingleToolRow(item: AiToolCallBlockItem) {
                         Text(
                             text = item.category,
                             color = TextSecondary,
-                            fontSize = 9.sp,
+                            fontSize = 8.5.sp,
                             fontFamily = MonoFontFamily,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = statusColor.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            text = statusBadge,
+                            color = statusColor,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = MonoFontFamily,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                    if (durationLabel != null) {
+                        Text(
+                            text = durationLabel,
+                            color = TextSecondary.copy(alpha = 0.8f),
+                            fontSize = 9.sp,
+                            fontFamily = MonoFontFamily,
                         )
                     }
                 }

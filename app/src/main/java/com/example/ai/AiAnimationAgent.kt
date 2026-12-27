@@ -210,6 +210,31 @@ object AiAnimationAgent {
         optionalProperties = listOf("plan", "achievedSummary", "nextStepsSummary"),
     )
 
+    private val compactAgentResponseSchema = Schema.obj(
+        properties = mapOf(
+            "reply" to Schema.string(description = "Very short 1-2 sentence reply"),
+            "tools" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "tool" to Schema.enumeration(values = AiToolKind.entries.map { it.name }),
+                        "layerName" to Schema.string(),
+                        "preset" to Schema.string(),
+                        "colorHex" to Schema.string(),
+                        "prompt" to Schema.string(),
+                        "mediaMode" to Schema.enumeration(values = listOf("BACKGROUND", "CUTOUT_ASSET", "SPRITE_CLIP", "RESTYLE_FRAME")),
+                        "elements" to Schema.array(items = vectorElementSchema, description = "Max 8 simple elements"),
+                    ),
+                    optionalProperties = listOf("layerName", "preset", "colorHex", "prompt", "mediaMode", "elements"),
+                ),
+                description = "At most 1 concise tool call (empty for Plan mode)",
+            ),
+            "plan" to planCardSchema,
+            "achievedSummary" to Schema.array(items = Schema.string()),
+            "nextStepsSummary" to Schema.array(items = Schema.string()),
+        ),
+        optionalProperties = listOf("plan", "achievedSummary", "nextStepsSummary"),
+    )
+
     private val SYSTEM_INSTRUCTIONS = """
         You are the AI Animation Director inside WeAnimate, a pro 2D frame-by-frame animation studio.
         You have FULL control to draw real editable vector art, create complete multi-frame production animations,
@@ -286,6 +311,38 @@ object AiAnimationAgent {
                 )
             }
         }
+
+    private val compactFallbackModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = FALLBACK_MODEL,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = compactAgentResponseSchema
+                maxOutputTokens = AiStudioModelOption.GEMINI_3_5_FLASH_LITE.maxOutputTokens
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+            systemInstruction = content {
+                text("You are WeAnimate's AI Director in COMPACT RECOVERY MODE. Reply in 1-2 short sentences. Output clean minimal JSON. In PLAN mode return tools=[]. In DRAW mode emit at most 1 compact tool call.")
+            },
+        )
+    }
+
+    private val ultraSafeTextModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = FALLBACK_MODEL,
+            generationConfig = generationConfig {
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+            systemInstruction = content {
+                text("You are WeAnimate's AI Animation Director. Answer concisely in 2-4 bullet points covering what already exists and the next concrete drawing step.")
+            },
+        )
+    }
 
     private val primaryAgentModel by lazy { getOrCreateAgentModel(AiStudioModelOption.GEMINI_4_HYDROGEN) }
     private val fallbackAgentModel by lazy { getOrCreateAgentModel(AiStudioModelOption.GEMINI_3_5_FLASH_LITE) }
@@ -379,11 +436,12 @@ object AiAnimationAgent {
         canvasInventory: String = "",
     ): AiAgentTurnResult {
         val primary = getOrCreateAgentModel(selectedModel)
-        val fallback = if (selectedModel == AiStudioModelOption.GEMINI_3_5_FLASH_LITE) {
-            getOrCreateAgentModel(AiStudioModelOption.GEMINI_3_8_FLASH)
+        val fallbackOption = if (selectedModel == AiStudioModelOption.GEMINI_3_5_FLASH_LITE) {
+            AiStudioModelOption.GEMINI_3_8_FLASH
         } else {
-            fallbackAgentModel
+            AiStudioModelOption.GEMINI_3_5_FLASH_LITE
         }
+        val fallback = getOrCreateAgentModel(fallbackOption)
 
         val modeDirective = when (chatMode) {
             AiChatMode.PLAN ->
@@ -393,7 +451,7 @@ object AiAnimationAgent {
         }
 
         val historyContent = recentHistory
-            .filter { !it.isError && it.text.isNotBlank() }
+            .filter { !it.isError && !it.wasCompacted && it.text.isNotBlank() }
             .takeLast(6)
             .map { msg ->
                 val role = if (msg.role == AiChatRole.USER) "user" else "model"
@@ -442,30 +500,80 @@ object AiAnimationAgent {
             return buf.toString()
         }
 
-        val (jsonRaw, usedModelLabel) = try {
-            val raw = runWithFallback(primary, fallback) { model ->
-                streamOnce(model, historyContent, buildPrompt(compactRetry = false))
+        var usedFallback = false
+        suspend fun safeCompactTurn(): AiAgentTurnResult {
+            val compactRaw = runCatching {
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    streamOnce(compactFallbackModel, historyContent.takeLast(2), buildPrompt(compactRetry = true))
+                }
+            }.getOrNull()
+            if (!compactRaw.isNullOrBlank()) {
+                val parsedCompact = runCatching {
+                    parseAgentResponseJson(
+                        compactRaw,
+                        "${AiStudioModelOption.GEMINI_3_5_FLASH_LITE.shortName} (compact)",
+                        chatMode == AiChatMode.DRAW,
+                    )
+                }.getOrNull()
+                if (parsedCompact != null) {
+                    return if (chatMode == AiChatMode.PLAN) parsedCompact.copy(toolCalls = emptyList()) else parsedCompact
+                }
             }
-            raw to selectedModel.shortName
+            // Final ultra-safe plain-text fallback so the user never hits a dead-end MAX_TOKENS wall.
+            val textOnly = withTimeout(FALLBACK_TIMEOUT_MS) {
+                val buf = StringBuilder()
+                ultraSafeTextModel.generateContentStream(
+                    "$modeDirective\n${canvasInventory.take(700)}\n${memoryContext.take(400)}\nRequest: $userMessage"
+                ).collect { chunk -> buf.append(chunk.text.orEmpty()) }
+                buf.toString().trim()
+            }
+            val safeReply = textOnly.ifBlank {
+                "Auto-compacted this request to fit token limits. Try breaking it into a smaller single step (e.g. background first, then character)."
+            }
+            return AiAgentTurnResult(
+                reply = safeReply,
+                toolCalls = emptyList(),
+                modelLabel = "${AiStudioModelOption.GEMINI_3_5_FLASH_LITE.shortName} (auto-compact)",
+                nextStepsSummary = listOf("Continue with a smaller step: ${userMessage.take(60)}"),
+            )
+        }
+
+        val (jsonRaw, usedModelLabel) = try {
+            val raw = try {
+                withTimeout(PRIMARY_TIMEOUT_MS) {
+                    streamOnce(primary, historyContent, buildPrompt(compactRetry = false))
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                usedFallback = true
+                Log.w(TAG, "Primary agent model timed out; falling back", e)
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    streamOnce(fallback, historyContent, buildPrompt(compactRetry = false))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isTransientAiFailure(e)) throw e
+                usedFallback = true
+                Log.w(TAG, "Primary agent model hit transient error; falling back", e)
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    streamOnce(fallback, historyContent, buildPrompt(compactRetry = false))
+                }
+            }
+            raw to if (usedFallback) fallbackOption.shortName else selectedModel.shortName
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!e.isMaxTokenStop()) throw e
-            Log.w(TAG, "Director hit max tokens; retrying compactly with compacted history", e)
-            val compactRaw = withTimeout(FALLBACK_TIMEOUT_MS) {
-                streamOnce(fallback, historyContent.takeLast(2), buildPrompt(compactRetry = true))
-            }
-            compactRaw to "${AiStudioModelOption.GEMINI_3_5_FLASH_LITE.shortName} (compact)"
+            Log.w(TAG, "Director hit max tokens; switching to compact schema & history", e)
+            return safeCompactTurn()
         }
 
-        if (jsonRaw.isBlank()) throw IllegalStateException("AI Director returned an empty response.")
+        if (jsonRaw.isBlank()) return safeCompactTurn()
         val parsed = runCatching { parseAgentResponseJson(jsonRaw, usedModelLabel, chatMode == AiChatMode.DRAW) }
             .getOrElse { parseErr ->
-                Log.w(TAG, "Malformed JSON (possible truncation); retrying compactly", parseErr)
-                val retryRaw = withTimeout(FALLBACK_TIMEOUT_MS) {
-                    streamOnce(fallback, emptyList(), buildPrompt(compactRetry = true))
-                }
-                parseAgentResponseJson(retryRaw, "${AiStudioModelOption.GEMINI_3_5_FLASH_LITE.shortName} (compact)", chatMode == AiChatMode.DRAW)
+                Log.w(TAG, "Malformed JSON (possible truncation); running safe compact recovery", parseErr)
+                return safeCompactTurn()
             }
         return if (chatMode == AiChatMode.PLAN) {
             // Strictly enforce read-only behavior in Plan mode.
@@ -498,14 +606,35 @@ object AiAnimationAgent {
         sceneCount: Int = 3,
     ): AiAnimaticPlan {
         val targetScenes = sceneCount.coerceIn(2, 4)
-        val jsonRaw = withTimeout(FALLBACK_TIMEOUT_MS) {
-            val response = animaticModel.generateContent(
-                "Create a $targetScenes-scene animated storyboard animatic for: $premise"
-            )
-            response.text.orEmpty()
+        val jsonRaw = try {
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                val response = animaticModel.generateContent(
+                    "Create a $targetScenes-scene animated storyboard animatic for: $premise"
+                )
+                response.text.orEmpty()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!e.isMaxTokenStop()) throw e
+            Log.w(TAG, "Animatic hit max tokens; retrying compactly", e)
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                val response = animaticModel.generateContent(
+                    "Create a concise 2-scene animated storyboard animatic (short narration & prompts) for: ${premise.take(120)}"
+                )
+                response.text.orEmpty()
+            }
         }
         if (jsonRaw.isBlank()) throw IllegalStateException("AI Animatic planner returned an empty response.")
-        return parseAnimaticPlanJson(jsonRaw)
+        return runCatching { parseAnimaticPlanJson(jsonRaw) }.getOrElse {
+            val retryRaw = withTimeout(FALLBACK_TIMEOUT_MS) {
+                val response = animaticModel.generateContent(
+                    "Return valid compact JSON for a 2-scene animatic: ${premise.take(100)}"
+                )
+                response.text.orEmpty()
+            }
+            parseAnimaticPlanJson(retryRaw)
+        }
     }
 
     fun parseAnimaticPlanJson(jsonString: String): AiAnimaticPlan {

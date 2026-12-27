@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Route
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
@@ -112,7 +113,10 @@ fun AiStudioChatDialog(
     activeChatMode: AiChatMode = AiChatMode.DRAW,
     selectedModel: AiStudioModelOption = AiStudioModelOption.DEFAULT,
     selectedImageModel: AiImageModelOption = AiImageModelOption.DEFAULT,
+    activeProviderLabel: String = "Gemini",
+    activeModelShortLabel: String? = null,
     aiMemory: AiLongTermMemory = AiLongTermMemory(),
+    onOpenProviderSettings: () -> Unit = {},
     onSelectChatMode: (AiChatMode) -> Unit = {},
     onSelectModel: (AiStudioModelOption) -> Unit = {},
     onSelectImageModel: (AiImageModelOption) -> Unit = {},
@@ -168,7 +172,10 @@ fun AiStudioChatDialog(
                 activeChatMode = activeChatMode,
                 selectedModel = selectedModel,
                 selectedImageModel = selectedImageModel,
+                activeProviderLabel = activeProviderLabel,
+                activeModelShortLabel = activeModelShortLabel,
                 aiMemory = aiMemory,
+                onOpenProviderSettings = onOpenProviderSettings,
                 onSelectChatMode = onSelectChatMode,
                 onSelectModel = onSelectModel,
                 onSelectImageModel = onSelectImageModel,
@@ -215,7 +222,10 @@ fun AiDirectorChatPanel(
     activeChatMode: AiChatMode = AiChatMode.DRAW,
     selectedModel: AiStudioModelOption = AiStudioModelOption.DEFAULT,
     selectedImageModel: AiImageModelOption = AiImageModelOption.DEFAULT,
+    activeProviderLabel: String = "Gemini",
+    activeModelShortLabel: String? = null,
     aiMemory: AiLongTermMemory = AiLongTermMemory(),
+    onOpenProviderSettings: () -> Unit = {},
     onSelectChatMode: (AiChatMode) -> Unit = {},
     onSelectModel: (AiStudioModelOption) -> Unit = {},
     onSelectImageModel: (AiImageModelOption) -> Unit = {},
@@ -258,6 +268,9 @@ fun AiDirectorChatPanel(
     val listState = rememberLazyListState()
     val estimatedTokens = remember(messages, aiMemory) {
         AiStudioMemoryManager.estimateConversationTokens(messages, aiMemory)
+    }
+    val approachingLimit = remember(messages, aiMemory) {
+        AiStudioMemoryManager.isApproachingTokenLimit(messages, aiMemory)
     }
     val modeAccent = if (activeChatMode == AiChatMode.PLAN) OnionPrevBlue else BrandPink
     val isBusy = isThinking || artistState.isRunning
@@ -339,6 +352,12 @@ fun AiDirectorChatPanel(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onOpenProviderSettings,
+                        modifier = Modifier.testTag("ai_chat_settings_btn"),
+                    ) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "AI provider settings", tint = TextPrimary)
+                    }
                     if (messages.isNotEmpty()) {
                         IconButton(onClick = onClearChat, modifier = Modifier.testTag("ai_chat_clear")) {
                             Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear chat", tint = TextSecondary)
@@ -361,7 +380,10 @@ fun AiDirectorChatPanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
-                    onClick = { showModelPicker = true },
+                    onClick = {
+                        if (activeProviderLabel.equals("Gemini", ignoreCase = true)) showModelPicker = true
+                        else onOpenProviderSettings()
+                    },
                     shape = RoundedCornerShape(10.dp),
                     color = StudioSurfaceHighest,
                     border = BorderStroke(1.dp, StudioOutline),
@@ -376,17 +398,19 @@ fun AiDirectorChatPanel(
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = BrandPink, modifier = Modifier.size(14.dp))
                         Text(
-                            text = selectedModel.shortName,
+                            text = activeModelShortLabel ?: selectedModel.shortName,
                             color = TextPrimary,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = selectedModel.badge,
+                            text = activeProviderLabel,
                             color = BrandPink,
                             fontSize = 9.5.sp,
                             fontFamily = MonoFontFamily,
+                            maxLines = 1,
                         )
                         Icon(Icons.Rounded.ExpandMore, contentDescription = "Change model", tint = TextSecondary, modifier = Modifier.size(16.dp))
                     }
@@ -416,10 +440,37 @@ fun AiDirectorChatPanel(
                         )
                         Text(
                             text = "~${estimatedTokens}t",
-                            color = TextSecondary,
+                            color = if (approachingLimit) Color(0xFFFFD166) else TextSecondary,
                             fontSize = 9.5.sp,
                             fontFamily = MonoFontFamily,
                         )
+                    }
+                }
+
+                if (approachingLimit && messages.size > AiStudioMemoryManager.KEEP_RECENT_MESSAGES) {
+                    Surface(
+                        onClick = onCompactMemoryNow,
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFFFD166).copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, Color(0xFFFFD166).copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("ai_header_compact_chip"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Rounded.Compress, contentDescription = null, tint = Color(0xFFFFD166), modifier = Modifier.size(14.dp))
+                            Text(
+                                text = "Compact",
+                                color = Color(0xFFFFE599),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
 
@@ -602,6 +653,7 @@ fun AiDirectorChatPanel(
                     isBusy = isBusy,
                     onExecutePlan = onExecutePlan,
                     onRetry = { compactFirst -> onRetryMessage(msg, compactFirst) },
+                    onOpenMemory = { showMemorySheet = true },
                     onSetImageAsBgLayer = onSetImageAsBgLayer,
                     onAddRasterAssetLayer = onAddRasterAssetLayer,
                     onSaveRasterAsset = onSaveRasterAsset,
@@ -612,7 +664,10 @@ fun AiDirectorChatPanel(
                 )
             }
 
-            if (isThinking) {
+            val hasLiveRunningTool = messages.lastOrNull()?.effectiveToolBlocks?.any {
+                it.status == com.example.ai.AiToolCallStatus.RUNNING
+            } == true
+            if (isThinking && !hasLiveRunningTool) {
                 item(key = "thinking_bubble") {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -943,6 +998,7 @@ private fun AiMessageBubble(
     isBusy: Boolean,
     onExecutePlan: (AiPlanCardData) -> Unit,
     onRetry: (compactFirst: Boolean) -> Unit,
+    onOpenMemory: () -> Unit,
     onSetImageAsBgLayer: (filePath: String) -> Unit,
     onAddRasterAssetLayer: (filePath: String, name: String) -> Unit,
     onSaveRasterAsset: (filePath: String, name: String, transparentBg: Boolean) -> Unit,
@@ -958,16 +1014,18 @@ private fun AiMessageBubble(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
+                onClick = onOpenMemory,
                 shape = RoundedCornerShape(99.dp),
                 color = OnionPrevBlue.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, OnionPrevBlue.copy(alpha = 0.4f)),
+                modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Icon(Icons.Rounded.Compress, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(12.dp))
+                    Icon(Icons.Rounded.Compress, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(13.dp))
                     Text(message.text, color = OnionPrevBlue, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -1000,7 +1058,7 @@ private fun AiMessageBubble(
             ),
             color = bgColor,
             border = BorderStroke(1.dp, borderColor),
-            modifier = Modifier.widthIn(max = 330.dp),
+            modifier = Modifier.widthIn(max = if (isUser) 330.dp else 520.dp),
         ) {
             Column(
                 modifier = Modifier.padding(12.dp),
