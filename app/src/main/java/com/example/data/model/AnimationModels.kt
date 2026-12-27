@@ -415,6 +415,8 @@ data class StrokeElement(
     val isLocked: Boolean = false,
     val isHidden: Boolean = false,
     val label: String? = null,
+    /** Invisible tracker tag ID stamped by a tagged brush/fill for cross-frame tracking in FX Studio. */
+    val trackerTagId: String? = null,
 )
 
 data class BrushTuning(
@@ -544,25 +546,139 @@ data class LayerRigConfig(
     val swingEndDeg: Float = 22f,
 )
 
+enum class DispersionStyle(val label: String) {
+    SHARDS("Shards"),
+    DUST("Dust"),
+    PIXELS("Pixels"),
+    SPARKS("Sparks"),
+}
+
+enum class ReflectionMode(val label: String) {
+    OFF("Off"),
+    BOTTOM("Bottom"),
+    TOP("Top"),
+    LEFT("Left"),
+    RIGHT("Right"),
+}
+
+enum class EnhancePreset(val label: String) {
+    NONE("Original"),
+    AUTO("Auto"),
+    VIVID("Vivid"),
+    CRISP_INK("Crisp Ink"),
+    CINEMA_WARM("Warm"),
+    COOL_NIGHT("Cool"),
+    SOFT_GLOW("Dreamy"),
+    NOIR("Noir B&W"),
+    FADE_FILM("Fade"),
+}
+
 data class LayerEffectConfig(
+    // Adjust
     val brightness: Float = 0f,       // -100..100
     val contrast: Float = 1f,         // 0.2..2.2
+    val clarity: Float = 0f,          // -100..100 (midtone punch / sharpness)
     val saturation: Float = 1f,       // 0.0..2.2
+    val shadows: Float = 0f,          // -100..100
+    val highlights: Float = 0f,       // -100..100
+    val temperature: Float = 0f,      // -100..100 (cool blue <-> warm amber)
     val hueShiftDeg: Float = 0f,      // -180..180
+    // Enhance
+    val enhancePreset: EnhancePreset = EnhancePreset.NONE,
+    val enhanceStrength: Float = 1f,  // 0..1
+    // Glow & Drop Shadow
     val glowRadius: Float = 0f,       // 0..24 px normalized at 720p
     val glowColorArgb: Long = 0xFFFF1F71,
     val shadowOffsetX: Float = 0f,    // -0.08..0.08 normalized
     val shadowOffsetY: Float = 0f,    // -0.08..0.08 normalized
     val shadowBlur: Float = 0f,       // 0..24 px normalized at 720p
     val shadowColorArgb: Long = 0x99000000,
+    // Perspective & Skew
+    val perspectiveTiltX: Float = 0f, // -1..1 vertical keystone
+    val perspectiveTiltY: Float = 0f, // -1..1 horizontal keystone
+    val skewXDeg: Float = 0f,         // -45..45
+    val skewYDeg: Float = 0f,         // -45..45
+    // Dispersion
+    val dispersionAmount: Float = 0f, // 0..1
+    val dispersionSpread: Float = 0.55f, // 0..1
+    val dispersionAngleDeg: Float = 0f,  // 0..360
+    val dispersionSize: Float = 1f,      // 0.4..2.2
+    val dispersionStyle: DispersionStyle = DispersionStyle.SHARDS,
+    // Reflection
+    val reflectionMode: ReflectionMode = ReflectionMode.OFF,
+    val reflectionOpacity: Float = 0.45f, // 0..1
+    val reflectionFade: Float = 0.72f,    // 0.2..1
+    val reflectionGap: Float = 0.02f,     // -0.2..0.2
+    val reflectionBlur: Float = 3f,       // 0..18
+    val reflectionRipple: Float = 0f,     // 0..1
+    // Extras
+    val vignette: Float = 0f,             // 0..1
+    val chromaticShift: Float = 0f,       // 0..1
+    val pixelate: Float = 0f,             // 0..1
 ) {
     val hasShadow: Boolean
         get() = shadowBlur > 0.2f || shadowOffsetX != 0f || shadowOffsetY != 0f
 
+    val hasAdjust: Boolean
+        get() = brightness != 0f || contrast != 1f || clarity != 0f ||
+            saturation != 1f || shadows != 0f || highlights != 0f ||
+            temperature != 0f || hueShiftDeg != 0f
+
+    val hasEnhance: Boolean
+        get() = enhancePreset != EnhancePreset.NONE && enhanceStrength > 0.01f
+
+    val hasPerspective: Boolean
+        get() = perspectiveTiltX != 0f || perspectiveTiltY != 0f ||
+            skewXDeg != 0f || skewYDeg != 0f
+
+    val hasDispersion: Boolean
+        get() = dispersionAmount > 0.01f
+
+    val hasReflection: Boolean
+        get() = reflectionMode != ReflectionMode.OFF && reflectionOpacity > 0.01f
+
+    val hasExtras: Boolean
+        get() = vignette > 0.01f || chromaticShift > 0.01f || pixelate > 0.01f
+
     val isDefault: Boolean
-        get() = brightness == 0f && contrast == 1f && saturation == 1f && hueShiftDeg == 0f &&
+        get() = !hasAdjust && !hasEnhance && !hasPerspective &&
+            !hasDispersion && !hasReflection && !hasExtras &&
             glowRadius == 0f && !hasShadow
 }
+
+data class LayerEffectKeyframe(
+    val frameIndex: Int,
+    val effects: LayerEffectConfig,
+    val easing: KeyframeEasing = KeyframeEasing.SMOOTH,
+)
+
+/**
+ * Named invisible tracker tag that can be attached to brushes/fills so FX Studio can
+ * target and edit the exact same character part across frames regardless of pose/position.
+ */
+data class BrushTrackerTag(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val badgeColorArgb: Long = 0xFF00E5A3L,
+)
+
+/**
+ * Non-destructive live effect rule applied strictly to elements carrying [tagId] on [frameIndex].
+ */
+data class TagEffectRule(
+    val tagId: String,
+    val frameIndex: Int,
+    val effects: LayerEffectConfig,
+)
+
+data class SavedFxPreset(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val effects: LayerEffectConfig,
+    val createdAt: Long = System.currentTimeMillis(),
+    val defaultTagName: String? = null,
+    val savedToAssets: Boolean = false,
+)
 
 data class LayerData(
     val id: String = UUID.randomUUID().toString(),
@@ -579,6 +695,8 @@ data class LayerData(
     val backgroundGradientTopArgb: Long? = null,
     val backgroundGradientBottomArgb: Long? = null,
     val effects: LayerEffectConfig = LayerEffectConfig(),
+    val effectKeyframes: List<LayerEffectKeyframe> = emptyList(),
+    val tagEffectRules: List<TagEffectRule> = emptyList(),
     val parallaxDepth: Float = 1.0f,
     val rigConfig: LayerRigConfig = LayerRigConfig(),
     val parentLayerId: String? = null,
@@ -599,6 +717,9 @@ data class LayerData(
 
     val hasTrimRange: Boolean
         get() = trimStartFrame != null || trimEndFrame != null
+
+    val hasFxKeyframes: Boolean
+        get() = effectKeyframes.isNotEmpty()
 }
 
 data class OnionSkinConfig(
@@ -823,6 +944,7 @@ data class ProjectData(
     val audioFadeInMs: Long = 0L,
     val audioFadeOutMs: Long = 0L,
     val sfxMasterVolume: Float = 1f,
+    val trackerTags: List<BrushTrackerTag> = emptyList(),
     val updatedAt: Long = System.currentTimeMillis(),
     val createdAt: Long = System.currentTimeMillis(),
 ) {

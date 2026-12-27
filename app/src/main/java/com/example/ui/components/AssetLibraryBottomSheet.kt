@@ -127,6 +127,7 @@ import com.example.ui.theme.TextSecondary
 enum class AssetSheetTab(val label: String) {
     MY_ASSETS("My Assets"),
     LIBRARY("Library"),
+    FX_LOOKS("FX Looks"),
 }
 
 internal object AssetPreviewCache {
@@ -246,6 +247,9 @@ fun AssetLibraryBottomSheet(
     onImportAssetPackage: () -> Unit = {},
     onImportPhotoSticker: () -> Unit = {},
     onOpenAiGenerator: () -> Unit,
+    savedFxLooks: List<com.example.data.model.SavedFxPreset> = emptyList(),
+    onApplyFxLook: (com.example.data.model.SavedFxPreset) -> Unit = {},
+    onDeleteFxLook: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
@@ -294,7 +298,11 @@ fun AssetLibraryBottomSheet(
                 ) {
                     Icon(Icons.Rounded.Widgets, contentDescription = null, tint = BrandPink)
                     Text(
-                        text = if (activeTab == AssetSheetTab.MY_ASSETS) "My Assets" else "Asset Library",
+                        text = when (activeTab) {
+                            AssetSheetTab.MY_ASSETS -> "My Assets"
+                            AssetSheetTab.LIBRARY -> "Asset Library"
+                            AssetSheetTab.FX_LOOKS -> "Saved FX Looks"
+                        },
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary,
@@ -303,7 +311,11 @@ fun AssetLibraryBottomSheet(
                         color = BrandPink.copy(alpha = 0.16f),
                         shape = RoundedCornerShape(999.dp),
                     ) {
-                        val badge = if (activeTab == AssetSheetTab.MY_ASSETS) myAssets.size else AssetLibraryCatalog.allAssets.size
+                        val badge = when (activeTab) {
+                            AssetSheetTab.MY_ASSETS -> myAssets.size
+                            AssetSheetTab.LIBRARY -> AssetLibraryCatalog.allAssets.size
+                            AssetSheetTab.FX_LOOKS -> savedFxLooks.size
+                        }
                         Text(
                             text = "$badge",
                             style = MaterialTheme.typography.labelSmall,
@@ -337,7 +349,16 @@ fun AssetLibraryBottomSheet(
                 ) {
                     AssetSheetTab.entries.forEach { tab ->
                         val selected = activeTab == tab
-                        val count = if (tab == AssetSheetTab.MY_ASSETS) myAssets.size else AssetLibraryCatalog.allAssets.size
+                        val count = when (tab) {
+                            AssetSheetTab.MY_ASSETS -> myAssets.size
+                            AssetSheetTab.LIBRARY -> AssetLibraryCatalog.allAssets.size
+                            AssetSheetTab.FX_LOOKS -> savedFxLooks.size
+                        }
+                        val tabIcon = when (tab) {
+                            AssetSheetTab.MY_ASSETS -> Icons.Rounded.LibraryAdd
+                            AssetSheetTab.LIBRARY -> Icons.Rounded.Widgets
+                            AssetSheetTab.FX_LOOKS -> Icons.Rounded.AutoAwesome
+                        }
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
@@ -349,20 +370,20 @@ fun AssetLibraryBottomSheet(
                             shape = RoundedCornerShape(10.dp),
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 2.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Icon(
-                                    imageVector = if (tab == AssetSheetTab.MY_ASSETS) Icons.Rounded.LibraryAdd else Icons.Rounded.Widgets,
+                                    imageVector = tabIcon,
                                     contentDescription = null,
                                     tint = if (selected) Color.White else TextSecondary,
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(15.dp),
                                 )
-                                Spacer(Modifier.width(6.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = "${tab.label} ($count)",
-                                    style = MaterialTheme.typography.labelLarge,
+                                    style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     color = if (selected) Color.White else TextSecondary,
                                     maxLines = 1,
@@ -558,6 +579,13 @@ fun AssetLibraryBottomSheet(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+            } else if (activeTab == AssetSheetTab.FX_LOOKS) {
+                Text(
+                    text = "Reuse saved Adjust, Enhance, Perspective, Dispersion & Reflection looks on any layer or tagged drawing part.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
             } else {
                 // Search bar
                 OutlinedTextField(
@@ -694,6 +722,43 @@ fun AssetLibraryBottomSheet(
                                         Spacer(Modifier.weight(1f))
                                     }
                                 }
+                            }
+                        }
+                    }
+                } else if (activeTab == AssetSheetTab.FX_LOOKS) {
+                    if (savedFxLooks.isEmpty()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            color = StudioSurfaceHigh,
+                            border = BorderStroke(1.dp, StudioOutline),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color(0xFFFFB800), modifier = Modifier.size(32.dp))
+                                Text("No saved FX Looks yet", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Open Effects/FX Studio, dial in your look, and tap \"Save to Assets\" to reuse it across frames and projects.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().testTag("fx_looks_asset_list"),
+                            contentPadding = PaddingValues(bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(items = savedFxLooks, key = { it.id }) { look ->
+                                FxLookAssetCard(
+                                    look = look,
+                                    onApply = { onApplyFxLook(look) },
+                                    onDelete = { onDeleteFxLook(look.id) },
+                                )
                             }
                         }
                     }
@@ -1812,4 +1877,110 @@ internal fun AssetContentsDialog(
         }
     }
 }
+
+@Composable
+private fun FxLookAssetCard(
+    look: com.example.data.model.SavedFxPreset,
+    onApply: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val fx = look.effects
+    val badges = buildList {
+        if (fx.hasAdjust) add("Adjust" to BrandPink)
+        if (fx.hasEnhance) add(fx.enhancePreset.label to Color(0xFFFFB800))
+        if (fx.hasPerspective) add("Perspective" to OnionPrevBlue)
+        if (fx.hasDispersion) add("Disperse" to Color(0xFF00E5A3))
+        if (fx.hasReflection) add("Reflect" to OnionPrevBlue)
+        if (fx.glowRadius > 0.2f) add("Glow" to Color(0xFFFFB800))
+        if (fx.hasShadow) add("Shadow" to TextSecondary)
+    }.ifEmpty { listOf("Neutral" to TextSecondary) }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("fx_look_card_${look.id}"),
+        shape = RoundedCornerShape(14.dp),
+        color = StudioSurfaceHigh,
+        border = BorderStroke(1.dp, if (look.savedToAssets) Color(0xFF00E5A3).copy(alpha = 0.4f) else StudioOutline),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFFFFB800).copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, Color(0xFFFFB800).copy(alpha = 0.4f)),
+                modifier = Modifier.size(42.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color(0xFFFFB800), modifier = Modifier.size(20.dp))
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = look.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!look.defaultTagName.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFF00E5A3).copy(alpha = 0.16f),
+                        ) {
+                            Text(
+                                text = "Tag: ${look.defaultTagName}",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF00E5A3),
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    badges.forEach { (label, tint) ->
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = tint.copy(alpha = 0.16f),
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tint,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            Button(
+                onClick = onApply,
+                colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("fx_look_apply_${look.id}"),
+            ) {
+                Text("Apply", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+            }
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.testTag("fx_look_delete_${look.id}"),
+            ) {
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete FX look ${look.name}", tint = TextSecondary)
+            }
+        }
+    }
+}
+
 

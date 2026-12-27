@@ -20,7 +20,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -84,6 +88,11 @@ fun LayerEffectsInspectorContent(
     onToggleClipMask: (() -> Unit)? = null,
     parallaxDepth: Float = 1f,
     onUpdateParallax: ((Float) -> Unit)? = null,
+    onOpenFullFxStudio: (() -> Unit)? = null,
+    keyframeCount: Int = 0,
+    hasCopiedFx: Boolean = false,
+    onCopyFx: (() -> Unit)? = null,
+    onPasteFx: (() -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -132,6 +141,61 @@ fun LayerEffectsInspectorContent(
             }
         }
 
+        if (onOpenFullFxStudio != null) {
+            Button(
+                onClick = onOpenFullFxStudio,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFFFB800).copy(alpha = 0.2f),
+                    contentColor = Color(0xFFFFD166),
+                ),
+                border = BorderStroke(1.dp, Color(0xFFFFB800).copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("open_full_fx_studio_btn"),
+            ) {
+                Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (keyframeCount > 0) "Adjust & FX Studio · ◆ $keyframeCount key(s)" else "Adjust & FX Studio · Enhance · Perspective · Disperse · Reflect",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (onCopyFx != null || onPasteFx != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onCopyFx != null) {
+                    TextButton(onClick = onCopyFx, modifier = Modifier.testTag("layer_fx_copy_btn")) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color(0xFF3E95FF))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Copy FX", fontSize = 11.sp, color = Color(0xFF3E95FF))
+                    }
+                }
+                if (onPasteFx != null) {
+                    TextButton(
+                        onClick = onPasteFx,
+                        enabled = hasCopiedFx,
+                        modifier = Modifier.testTag("layer_fx_paste_btn"),
+                    ) {
+                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(14.dp), tint = if (hasCopiedFx) Color(0xFF00E5A3) else TextSecondary)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Paste FX", fontSize = 11.sp, color = if (hasCopiedFx) Color(0xFF00E5A3) else TextSecondary)
+                    }
+                }
+                if (keyframeCount > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Icon(Icons.Rounded.Diamond, contentDescription = null, tint = Color(0xFFFFB800), modifier = Modifier.size(12.dp))
+                        Text("$keyframeCount keys", fontSize = 10.sp, color = Color(0xFFFFB800), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -148,6 +212,44 @@ fun LayerEffectsInspectorContent(
                 value = effects.contrast,
                 range = 0.4f..2.0f,
                 onChange = { v -> onUpdateEffects { it.copy(contrast = v) } },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CompactFxSlider(
+                label = "Clarity ${effects.clarity.roundToInt()}",
+                value = effects.clarity,
+                range = -100f..100f,
+                onChange = { v -> onUpdateEffects { it.copy(clarity = v) } },
+                modifier = Modifier.weight(1f),
+            )
+            CompactFxSlider(
+                label = "Temp ${effects.temperature.roundToInt()}",
+                value = effects.temperature,
+                range = -100f..100f,
+                onChange = { v -> onUpdateEffects { it.copy(temperature = v) } },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CompactFxSlider(
+                label = "Shadows ${effects.shadows.roundToInt()}",
+                value = effects.shadows,
+                range = -100f..100f,
+                onChange = { v -> onUpdateEffects { it.copy(shadows = v) } },
+                modifier = Modifier.weight(1f),
+            )
+            CompactFxSlider(
+                label = "Highlights ${effects.highlights.roundToInt()}",
+                value = effects.highlights,
+                range = -100f..100f,
+                onChange = { v -> onUpdateEffects { it.copy(highlights = v) } },
                 modifier = Modifier.weight(1f),
             )
         }

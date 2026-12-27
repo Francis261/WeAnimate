@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Transform
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -90,8 +91,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.model.EnhancePreset
+import com.example.data.model.LayerEffectConfig
 import com.example.data.model.NormalizedPoint
 import com.example.engine.BgRemovalMode
+import com.example.engine.CreativeEffectsEngine
 import com.example.engine.MediaCropAspect
 import com.example.engine.MediaEditEngine
 import com.example.engine.MediaImportDestination
@@ -116,8 +120,15 @@ import kotlin.math.roundToInt
 private enum class MediaEditTab(val label: String, val icon: ImageVector) {
     CROP("Crop", Icons.Rounded.Crop),
     TRANSFORM("Transform", Icons.Rounded.Transform),
+    ADJUST("Adjust", Icons.Rounded.Tune),
     LASSO("Lasso", Icons.Rounded.Gesture),
     REMOVE_BG("Remove BG", Icons.Rounded.AutoFixHigh),
+}
+
+private enum class MediaAdjustSub(val label: String) {
+    TONE("Tone"),
+    ENHANCE("Enhance"),
+    OPTICS("Optics"),
 }
 
 private data class FitRect(val left: Float, val top: Float, val width: Float, val height: Float) {
@@ -187,6 +198,12 @@ fun MediaEditorDialog(
     var bgFeather by remember { mutableFloatStateOf(0.25f) }
     var bgSampleColor by remember { mutableStateOf<Int?>(null) }
     var bgSamplePoint by remember { mutableStateOf<NormalizedPoint?>(null) }
+
+    // Adjust / Enhance / Optics state (non-destructive until Apply or Confirm)
+    var adjustFx by remember { mutableStateOf(LayerEffectConfig()) }
+    var adjustSub by remember { mutableStateOf(MediaAdjustSub.TONE) }
+    var adjustPreviewBmp by remember { mutableStateOf<Bitmap?>(null) }
+    val hasPendingAdjust = !adjustFx.isDefault
 
     val hasPendingTransform = abs(rotDeg) > 0.4f || flipH || flipV ||
         abs(scaleFactor - 1f) > 0.01f || abs(offsetXNorm) > 0.004f || abs(offsetYNorm) > 0.004f
@@ -258,6 +275,12 @@ fun MediaEditorDialog(
                         offsetXNorm = offsetXNorm,
                         offsetYNorm = offsetYNorm,
                     )
+                }
+            }
+            if (hasPendingAdjust) {
+                val fxSnap = adjustFx
+                result = withContext(Dispatchers.Default) {
+                    CreativeEffectsEngine.processBitmap(result, fxSnap, includeColorMatrix = true, includePerspective = true)
                 }
             }
             if (activeTab == MediaEditTab.LASSO && lassoPoints.size >= 3) {
@@ -383,6 +406,7 @@ fun MediaEditorDialog(
                         onClick = {
                             originalBitmap?.let { orig ->
                                 resetTransformControls()
+                                adjustFx = LayerEffectConfig()
                                 bgSampleColor = null
                                 bgSamplePoint = null
                                 pushBitmap(orig, "Reset to original")
@@ -413,12 +437,35 @@ fun MediaEditorDialog(
                         )
                         currentBitmap != null -> {
                             val bmp = currentBitmap
-                            val imageBmp = remember(bmp) { bmp.asImageBitmap() }
+                            LaunchedEffect(bmp, adjustFx, hasPendingAdjust) {
+                                if (!hasPendingAdjust) {
+                                    val old = adjustPreviewBmp
+                                    adjustPreviewBmp = null
+                                    if (old != null && old !== bmp && !old.isRecycled) old.recycle()
+                                } else {
+                                    val rendered = withContext(Dispatchers.Default) {
+                                        val maxSide = 640
+                                        val scale = min(1f, maxSide.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
+                                        val pw = (bmp.width * scale).roundToInt().coerceAtLeast(2)
+                                        val ph = (bmp.height * scale).roundToInt().coerceAtLeast(2)
+                                        val proxy = if (scale < 0.99f) Bitmap.createScaledBitmap(bmp, pw, ph, true) else bmp
+                                        val out = CreativeEffectsEngine.processBitmap(proxy, adjustFx, includeColorMatrix = true, includePerspective = true)
+                                        if (proxy !== bmp && proxy !== out) proxy.recycle()
+                                        out
+                                    }
+                                    val old = adjustPreviewBmp
+                                    adjustPreviewBmp = rendered
+                                    if (old != null && old !== rendered && old !== bmp && !old.isRecycled) old.recycle()
+                                }
+                            }
+                            val displayBmp = adjustPreviewBmp?.takeIf { !it.isRecycled && hasPendingAdjust } ?: bmp
+                            val imageBmp = remember(displayBmp) { displayBmp.asImageBitmap() }
                             var stageW by remember { mutableFloatStateOf(1f) }
                             var stageH by remember { mutableFloatStateOf(1f) }
                             val padPx = 24f
 
                             val gestureModifier = when (activeTab) {
+                                MediaEditTab.ADJUST -> Modifier
                                 MediaEditTab.CROP -> Modifier.pointerInput(bmp, stageW, stageH) {
                                     detectDragGestures(
                                         onDragStart = { pos ->
@@ -661,6 +708,7 @@ fun MediaEditorDialog(
                                                 ),
                                             )
                                         }
+                                        MediaEditTab.ADJUST -> Unit
                                     }
                                 }
                             }
@@ -797,6 +845,112 @@ fun MediaEditorDialog(
                                     colors = SliderDefaults.colors(thumbColor = BrandPink, activeTrackColor = BrandPink),
                                     modifier = Modifier.weight(1f),
                                 )
+                            }
+                        }
+
+                        MediaEditTab.ADJUST -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MediaAdjustSub.entries.forEach { sub ->
+                                    MediaEditChip(sub.label, adjustSub == sub, OnionPrevBlue) { adjustSub = sub }
+                                }
+                                MediaEditChip("Reset", false, TextSecondary) {
+                                    adjustFx = LayerEffectConfig()
+                                }
+                                Button(
+                                    enabled = currentBitmap != null && hasPendingAdjust && !busy,
+                                    onClick = {
+                                        val bmp = currentBitmap ?: return@Button
+                                        val fxSnap = adjustFx
+                                        scope.launch {
+                                            busy = true
+                                            val processed = withContext(Dispatchers.Default) {
+                                                CreativeEffectsEngine.processBitmap(bmp, fxSnap, includeColorMatrix = true, includePerspective = true)
+                                            }
+                                            adjustFx = LayerEffectConfig()
+                                            pushBitmap(processed, "Adjust applied")
+                                            busy = false
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = emerald, contentColor = Color(0xFF0A1612)),
+                                    modifier = Modifier.testTag("media_apply_adjust"),
+                                ) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Apply", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            when (adjustSub) {
+                                MediaAdjustSub.TONE -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        MediaCompactSlider("Bright", "${adjustFx.brightness.roundToInt()}", adjustFx.brightness, -100f..100f, BrandPink) { v -> adjustFx = adjustFx.copy(brightness = v) }
+                                        MediaCompactSlider("Contrast", "${"%.1f".format(adjustFx.contrast)}x", adjustFx.contrast, 0.25f..2.2f, BrandPink) { v -> adjustFx = adjustFx.copy(contrast = v) }
+                                        MediaCompactSlider("Clarity", "${adjustFx.clarity.roundToInt()}", adjustFx.clarity, -100f..100f, emerald) { v -> adjustFx = adjustFx.copy(clarity = v) }
+                                        MediaCompactSlider("Sat", "${"%.1f".format(adjustFx.saturation)}x", adjustFx.saturation, 0f..2.2f, OnionPrevBlue) { v -> adjustFx = adjustFx.copy(saturation = v) }
+                                        MediaCompactSlider("Shadow", "${adjustFx.shadows.roundToInt()}", adjustFx.shadows, -100f..100f, OnionPrevBlue) { v -> adjustFx = adjustFx.copy(shadows = v) }
+                                        MediaCompactSlider("Highlt", "${adjustFx.highlights.roundToInt()}", adjustFx.highlights, -100f..100f, Color(0xFFFFB800)) { v -> adjustFx = adjustFx.copy(highlights = v) }
+                                        MediaCompactSlider("Temp", "${adjustFx.temperature.roundToInt()}", adjustFx.temperature, -100f..100f, Color(0xFFFFB800)) { v -> adjustFx = adjustFx.copy(temperature = v) }
+                                        MediaCompactSlider("Hue", "${adjustFx.hueShiftDeg.roundToInt()}°", adjustFx.hueShiftDeg, -180f..180f, Color(0xFF9C6BFF)) { v -> adjustFx = adjustFx.copy(hueShiftDeg = v) }
+                                    }
+                                }
+                                MediaAdjustSub.ENHANCE -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        EnhancePreset.entries.forEach { preset ->
+                                            MediaEditChip(preset.label, adjustFx.enhancePreset == preset, Color(0xFFFFB800)) {
+                                                adjustFx = adjustFx.copy(enhancePreset = preset)
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            "Str ${(adjustFx.enhanceStrength * 100).roundToInt()}%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = MonoFontFamily,
+                                            color = TextSecondary,
+                                            modifier = Modifier.width(62.dp),
+                                        )
+                                        Slider(
+                                            value = adjustFx.enhanceStrength,
+                                            onValueChange = { adjustFx = adjustFx.copy(enhanceStrength = it) },
+                                            valueRange = 0f..1f,
+                                            colors = SliderDefaults.colors(thumbColor = Color(0xFFFFB800), activeTrackColor = Color(0xFFFFB800)),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                                MediaAdjustSub.OPTICS -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        MediaCompactSlider("Tilt X", "${(adjustFx.perspectiveTiltX * 100).roundToInt()}%", adjustFx.perspectiveTiltX, -1f..1f, OnionPrevBlue) { v -> adjustFx = adjustFx.copy(perspectiveTiltX = v) }
+                                        MediaCompactSlider("Tilt Y", "${(adjustFx.perspectiveTiltY * 100).roundToInt()}%", adjustFx.perspectiveTiltY, -1f..1f, OnionPrevBlue) { v -> adjustFx = adjustFx.copy(perspectiveTiltY = v) }
+                                        MediaCompactSlider("Vignette", "${(adjustFx.vignette * 100).roundToInt()}%", adjustFx.vignette, 0f..1f, Color(0xFFFFB800)) { v -> adjustFx = adjustFx.copy(vignette = v) }
+                                        MediaCompactSlider("RGB Split", "${(adjustFx.chromaticShift * 100).roundToInt()}%", adjustFx.chromaticShift, 0f..1f, BrandPink) { v -> adjustFx = adjustFx.copy(chromaticShift = v) }
+                                        MediaCompactSlider("Pixelate", "${(adjustFx.pixelate * 100).roundToInt()}%", adjustFx.pixelate, 0f..1f, emerald) { v -> adjustFx = adjustFx.copy(pixelate = v) }
+                                    }
+                                }
                             }
                         }
 
@@ -1098,5 +1252,32 @@ private fun MediaEditChip(
                 maxLines = 1,
             )
         }
+    }
+}
+
+@Composable
+private fun MediaCompactSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    accent: Color,
+    onChange: (Float) -> Unit,
+) {
+    Column(modifier = Modifier.width(126.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(label, fontSize = 10.sp, color = TextPrimary, fontWeight = FontWeight.Medium)
+            Text(valueText, fontSize = 10.sp, fontFamily = MonoFontFamily, color = accent, fontWeight = FontWeight.Bold)
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }

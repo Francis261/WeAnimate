@@ -134,6 +134,18 @@ object AnimationJsonSerializer {
         val layersArr = layersToJson(project.layers)
         root.put("layers", layersArr)
 
+        if (project.trackerTags.isNotEmpty()) {
+            val tagsArr = JSONArray()
+            project.trackerTags.forEach { tag ->
+                tagsArr.put(JSONObject().apply {
+                    put("id", tag.id)
+                    put("n", tag.name)
+                    put("c", tag.badgeColorArgb)
+                })
+            }
+            root.put("trackerTags", tagsArr)
+        }
+
         val normalizedScenes = project.normalizedScenes()
         root.put("activeSceneIndex", project.activeSceneIndex.coerceIn(0, (normalizedScenes.size - 1).coerceAtLeast(0)))
         val scenesArr = JSONArray()
@@ -249,19 +261,35 @@ object AnimationJsonSerializer {
             if (layer.backgroundGradientTopArgb != null) lObj.put("bgGradTop", layer.backgroundGradientTopArgb)
             if (layer.backgroundGradientBottomArgb != null) lObj.put("bgGradBottom", layer.backgroundGradientBottomArgb)
             if (!layer.effects.isDefault) {
-                val fx = layer.effects
-                lObj.put("effects", JSONObject().apply {
-                    put("br", round4(fx.brightness))
-                    put("ct", round4(fx.contrast))
-                    put("sa", round4(fx.saturation))
-                    put("hu", round4(fx.hueShiftDeg))
-                    put("gr", round4(fx.glowRadius))
-                    put("gc", fx.glowColorArgb)
-                    put("sx", round4(fx.shadowOffsetX))
-                    put("sy", round4(fx.shadowOffsetY))
-                    put("sb", round4(fx.shadowBlur))
-                    put("sc", fx.shadowColorArgb)
-                })
+                lObj.put("effects", serializeLayerEffects(layer.effects))
+            }
+            if (layer.effectKeyframes.isNotEmpty()) {
+                val fxKeysArr = JSONArray()
+                layer.effectKeyframes.sortedBy { it.frameIndex }.forEach { kf ->
+                    fxKeysArr.put(
+                        JSONObject().apply {
+                            put("f", kf.frameIndex)
+                            put("e", kf.easing.name)
+                            put("fx", serializeLayerEffects(kf.effects))
+                        }
+                    )
+                }
+                lObj.put("fxKeys", fxKeysArr)
+            }
+            if (layer.tagEffectRules.isNotEmpty()) {
+                val tagFxArr = JSONArray()
+                layer.tagEffectRules.forEach { rule ->
+                    if (!rule.effects.isDefault) {
+                        tagFxArr.put(
+                            JSONObject().apply {
+                                put("tid", rule.tagId)
+                                put("f", rule.frameIndex)
+                                put("fx", serializeLayerEffects(rule.effects))
+                            }
+                        )
+                    }
+                }
+                if (tagFxArr.length() > 0) lObj.put("tagFx", tagFxArr)
             }
             if (layer.parallaxDepth != 1.0f) {
                 lObj.put("pd", round4(layer.parallaxDepth))
@@ -475,6 +503,18 @@ object AnimationJsonSerializer {
             audioFadeInMs = parsedScenes.getOrNull(activeSceneIdx)?.audioFadeInMs ?: 0L,
             audioFadeOutMs = parsedScenes.getOrNull(activeSceneIdx)?.audioFadeOutMs ?: 0L,
             sfxMasterVolume = parsedScenes.getOrNull(activeSceneIdx)?.sfxMasterVolume ?: 1f,
+            trackerTags = root.optJSONArray("trackerTags")?.let { arr ->
+                buildList {
+                    for (ti in 0 until arr.length()) {
+                        val tObj = arr.optJSONObject(ti) ?: continue
+                        val id = tObj.optString("id").trim()
+                        val name = tObj.optString("n").trim()
+                        if (id.isNotEmpty() && name.isNotEmpty()) {
+                            add(BrushTrackerTag(id = id, name = name, badgeColorArgb = tObj.optLong("c", 0xFF00E5A3L)))
+                        }
+                    }
+                }
+            } ?: emptyList(),
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis()),
             createdAt = root.optLong("createdAt", System.currentTimeMillis()),
         )
@@ -612,20 +652,45 @@ object AnimationJsonSerializer {
                 )
             }
             val fxObj = lObj.optJSONObject("effects")
-            val effects = if (fxObj != null) {
-                LayerEffectConfig(
-                    brightness = fxObj.optDouble("br", 0.0).toFloat(),
-                    contrast = fxObj.optDouble("ct", 1.0).toFloat(),
-                    saturation = fxObj.optDouble("sa", 1.0).toFloat(),
-                    hueShiftDeg = fxObj.optDouble("hu", 0.0).toFloat(),
-                    glowRadius = fxObj.optDouble("gr", 0.0).toFloat(),
-                    glowColorArgb = fxObj.optLong("gc", 0xFFFF1F71),
-                    shadowOffsetX = fxObj.optDouble("sx", 0.0).toFloat(),
-                    shadowOffsetY = fxObj.optDouble("sy", 0.0).toFloat(),
-                    shadowBlur = fxObj.optDouble("sb", 0.0).toFloat(),
-                    shadowColorArgb = fxObj.optLong("sc", 0x99000000),
-                )
-            } else LayerEffectConfig()
+            val effects = if (fxObj != null) parseLayerEffects(fxObj) else LayerEffectConfig()
+            val fxKeysArr = lObj.optJSONArray("fxKeys")
+            val effectKeyframes = buildList {
+                if (fxKeysArr != null) {
+                    for (ki in 0 until fxKeysArr.length()) {
+                        val kObj = fxKeysArr.optJSONObject(ki) ?: continue
+                        val kFxObj = kObj.optJSONObject("fx") ?: continue
+                        val easing = runCatching {
+                            KeyframeEasing.valueOf(kObj.optString("e", KeyframeEasing.SMOOTH.name))
+                        }.getOrDefault(KeyframeEasing.SMOOTH)
+                        add(
+                            LayerEffectKeyframe(
+                                frameIndex = kObj.optInt("f", 0).coerceAtLeast(0),
+                                effects = parseLayerEffects(kFxObj),
+                                easing = easing,
+                            )
+                        )
+                    }
+                }
+            }.sortedBy { it.frameIndex }
+            val tagFxArr = lObj.optJSONArray("tagFx")
+            val tagEffectRules = buildList {
+                if (tagFxArr != null) {
+                    for (ti in 0 until tagFxArr.length()) {
+                        val tObj = tagFxArr.optJSONObject(ti) ?: continue
+                        val tid = tObj.optString("tid").trim()
+                        val fxJson = tObj.optJSONObject("fx") ?: continue
+                        if (tid.isNotEmpty()) {
+                            add(
+                                TagEffectRule(
+                                    tagId = tid,
+                                    frameIndex = tObj.optInt("f", 0).coerceAtLeast(0),
+                                    effects = parseLayerEffects(fxJson),
+                                )
+                            )
+                        }
+                    }
+                }
+            }
             val rigObj = lObj.optJSONObject("rig")
             val rigConfig = if (rigObj != null) {
                 LayerRigConfig(
@@ -655,6 +720,8 @@ object AnimationJsonSerializer {
                     backgroundGradientTopArgb = if (lObj.has("bgGradTop")) lObj.optLong("bgGradTop") else null,
                     backgroundGradientBottomArgb = if (lObj.has("bgGradBottom")) lObj.optLong("bgGradBottom") else null,
                     effects = effects,
+                    effectKeyframes = effectKeyframes,
+                    tagEffectRules = tagEffectRules,
                     parallaxDepth = lObj.optDouble("pd", 1.0).toFloat().coerceIn(0.2f, 2.0f),
                     rigConfig = rigConfig,
                     parentLayerId = if (lObj.has("parentId")) lObj.optString("parentId").ifBlank { null } else null,
@@ -665,6 +732,94 @@ object AnimationJsonSerializer {
         }
         return layers
     }
+
+    fun serializeLayerEffects(fx: LayerEffectConfig): JSONObject = JSONObject().apply {
+        put("br", round4(fx.brightness))
+        put("ct", round4(fx.contrast))
+        if (fx.clarity != 0f) put("cl", round4(fx.clarity))
+        put("sa", round4(fx.saturation))
+        if (fx.shadows != 0f) put("sh", round4(fx.shadows))
+        if (fx.highlights != 0f) put("hi", round4(fx.highlights))
+        if (fx.temperature != 0f) put("tp", round4(fx.temperature))
+        put("hu", round4(fx.hueShiftDeg))
+        if (fx.enhancePreset != EnhancePreset.NONE) {
+            put("ep", fx.enhancePreset.name)
+            put("es", round4(fx.enhanceStrength))
+        }
+        put("gr", round4(fx.glowRadius))
+        put("gc", fx.glowColorArgb)
+        put("sx", round4(fx.shadowOffsetX))
+        put("sy", round4(fx.shadowOffsetY))
+        put("sb", round4(fx.shadowBlur))
+        put("sc", fx.shadowColorArgb)
+        if (fx.hasPerspective) {
+            put("ptx", round4(fx.perspectiveTiltX))
+            put("pty", round4(fx.perspectiveTiltY))
+            put("skx", round4(fx.skewXDeg))
+            put("sky", round4(fx.skewYDeg))
+        }
+        if (fx.hasDispersion) {
+            put("da", round4(fx.dispersionAmount))
+            put("ds", round4(fx.dispersionSpread))
+            put("dang", round4(fx.dispersionAngleDeg))
+            put("dsz", round4(fx.dispersionSize))
+            put("dst", fx.dispersionStyle.name)
+        }
+        if (fx.reflectionMode != ReflectionMode.OFF) {
+            put("rm", fx.reflectionMode.name)
+            put("ro", round4(fx.reflectionOpacity))
+            put("rf", round4(fx.reflectionFade))
+            put("rg", round4(fx.reflectionGap))
+            put("rb", round4(fx.reflectionBlur))
+            put("rr", round4(fx.reflectionRipple))
+        }
+        if (fx.vignette > 0.01f) put("vig", round4(fx.vignette))
+        if (fx.chromaticShift > 0.01f) put("chr", round4(fx.chromaticShift))
+        if (fx.pixelate > 0.01f) put("pix", round4(fx.pixelate))
+    }
+
+    fun parseLayerEffects(fxObj: JSONObject): LayerEffectConfig = LayerEffectConfig(
+        brightness = fxObj.optDouble("br", 0.0).toFloat(),
+        contrast = fxObj.optDouble("ct", 1.0).toFloat(),
+        clarity = fxObj.optDouble("cl", 0.0).toFloat(),
+        saturation = fxObj.optDouble("sa", 1.0).toFloat(),
+        shadows = fxObj.optDouble("sh", 0.0).toFloat(),
+        highlights = fxObj.optDouble("hi", 0.0).toFloat(),
+        temperature = fxObj.optDouble("tp", 0.0).toFloat(),
+        hueShiftDeg = fxObj.optDouble("hu", 0.0).toFloat(),
+        enhancePreset = runCatching {
+            EnhancePreset.valueOf(fxObj.optString("ep", EnhancePreset.NONE.name))
+        }.getOrDefault(EnhancePreset.NONE),
+        enhanceStrength = fxObj.optDouble("es", 1.0).toFloat(),
+        glowRadius = fxObj.optDouble("gr", 0.0).toFloat(),
+        glowColorArgb = fxObj.optLong("gc", 0xFFFF1F71),
+        shadowOffsetX = fxObj.optDouble("sx", 0.0).toFloat(),
+        shadowOffsetY = fxObj.optDouble("sy", 0.0).toFloat(),
+        shadowBlur = fxObj.optDouble("sb", 0.0).toFloat(),
+        shadowColorArgb = fxObj.optLong("sc", 0x99000000),
+        perspectiveTiltX = fxObj.optDouble("ptx", 0.0).toFloat(),
+        perspectiveTiltY = fxObj.optDouble("pty", 0.0).toFloat(),
+        skewXDeg = fxObj.optDouble("skx", 0.0).toFloat(),
+        skewYDeg = fxObj.optDouble("sky", 0.0).toFloat(),
+        dispersionAmount = fxObj.optDouble("da", 0.0).toFloat(),
+        dispersionSpread = fxObj.optDouble("ds", 0.55).toFloat(),
+        dispersionAngleDeg = fxObj.optDouble("dang", 0.0).toFloat(),
+        dispersionSize = fxObj.optDouble("dsz", 1.0).toFloat(),
+        dispersionStyle = runCatching {
+            DispersionStyle.valueOf(fxObj.optString("dst", DispersionStyle.SHARDS.name))
+        }.getOrDefault(DispersionStyle.SHARDS),
+        reflectionMode = runCatching {
+            ReflectionMode.valueOf(fxObj.optString("rm", ReflectionMode.OFF.name))
+        }.getOrDefault(ReflectionMode.OFF),
+        reflectionOpacity = fxObj.optDouble("ro", 0.45).toFloat(),
+        reflectionFade = fxObj.optDouble("rf", 0.72).toFloat(),
+        reflectionGap = fxObj.optDouble("rg", 0.02).toFloat(),
+        reflectionBlur = fxObj.optDouble("rb", 3.0).toFloat(),
+        reflectionRipple = fxObj.optDouble("rr", 0.0).toFloat(),
+        vignette = fxObj.optDouble("vig", 0.0).toFloat(),
+        chromaticShift = fxObj.optDouble("chr", 0.0).toFloat(),
+        pixelate = fxObj.optDouble("pix", 0.0).toFloat(),
+    )
 
     fun symbolsToJson(symbols: List<SymbolItem>): String {
         val arr = JSONArray()
@@ -864,6 +1019,7 @@ object AnimationJsonSerializer {
         if (el.isLocked) eObj.put("lk", true)
         if (el.isHidden) eObj.put("hdn", true)
         if (!el.label.isNullOrBlank()) eObj.put("lbl", el.label)
+        if (!el.trackerTagId.isNullOrBlank()) eObj.put("tid", el.trackerTagId)
         if (el.brushStyle == BrushStyle.BLUR_BRUSH || kotlin.math.abs(el.blurStrength - 0.65f) > 0.01f) {
             eObj.put("blr", round4(el.blurStrength.coerceIn(0.1f, 1f)))
         }
@@ -961,6 +1117,7 @@ object AnimationJsonSerializer {
             isLocked = eObj.optBoolean("lk", false),
             isHidden = eObj.optBoolean("hdn", false),
             label = if (eObj.has("lbl")) eObj.optString("lbl").takeIf { it.isNotBlank() } else null,
+            trackerTagId = if (eObj.has("tid")) eObj.optString("tid").takeIf { it.isNotBlank() } else null,
         )
     }
 

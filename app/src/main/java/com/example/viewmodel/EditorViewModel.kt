@@ -8,10 +8,12 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.BrushStyle
+import com.example.data.model.BrushTrackerTag
 import com.example.data.model.BrushTuning
 import com.example.data.model.CameraKeyframe
 import com.example.data.model.CustomBrushPreset
 import com.example.data.model.DrawingTool
+import com.example.data.model.EnhancePreset
 import com.example.data.model.ExportFormat
 import com.example.data.model.ExportResolution
 import com.example.data.model.ExportedMovie
@@ -36,6 +38,7 @@ import com.example.data.model.MotionPathPreset
 import com.example.data.model.NormalizedPoint
 import com.example.data.model.OnionSkinConfig
 import com.example.data.model.ProjectData
+import com.example.data.model.SavedFxPreset
 import com.example.data.model.SceneMarker
 import com.example.data.model.SceneTransition
 import com.example.data.model.SelectMode
@@ -57,6 +60,7 @@ import com.example.engine.AssetPackageEngine
 import com.example.engine.AudioEngine
 import com.example.engine.AudioMixerEngine
 import com.example.engine.CanvasRenderer
+import com.example.engine.CreativeEffectsEngine
 import com.example.engine.TextStudioEngine
 import com.example.ui.components.TextSubTab
 import com.example.engine.FloodFillEngine
@@ -297,6 +301,11 @@ data class EditorUiState(
     val isCloudSyncing: Boolean = false,
     val cloudSyncError: Boolean = false,
     val showCloudBackupSheet: Boolean = false,
+    // Adjust & FX Studio keyframes, clipboard & presets
+    val copiedLayerEffects: LayerEffectConfig? = null,
+    val savedFxPresets: List<SavedFxPreset> = emptyList(),
+    // Invisible brush/paint tracker tag stamped onto new strokes & fills
+    val activeBrushTagId: String? = null,
 )
 
 class EditorViewModel(application: Application) : AndroidViewModel(application) {
@@ -333,6 +342,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var autoSaveJob: Job? = null
     private var currentProjectId: String? = null
 
+    private val fxPrefs = EditorUiPrefs(application)
+    private var copiedLayerFx: LayerEffectConfig? = null
+
     fun openProject(projectId: String) {
         if (currentProjectId == projectId && _uiState.value.project != null) return
         stopPlayback()
@@ -345,6 +357,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             favoriteBrushes = repository.getFavoriteBrushes(),
             recentBrushes = repository.getRecentBrushes(),
             hasCopiedFrame = copiedFrame != null,
+            copiedLayerEffects = copiedLayerFx,
+            savedFxPresets = fxPrefs.loadFxPresets(),
         )
 
         viewModelScope.launch {
@@ -708,7 +722,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (state.isPlaying) stopPlayback()
 
         val clipAlpha = layer.alphaLock && !element.isEraser && element.fillColorArgb == null && element.fillBitmapPath == null
-        val prepared = if (clipAlpha) element.copy(alphaClipped = true) else element
+        val stampTag = if (!element.isEraser) (element.trackerTagId ?: state.activeBrushTagId) else null
+        val prepared = element.copy(
+            alphaClipped = if (clipAlpha) true else element.alphaClipped,
+            trackerTagId = stampTag,
+        )
         val expanded = CanvasRenderer.expandWithSymmetry(prepared, project.symmetryMode)
         commitMutation(recordUndo = true) { p ->
             val updatedLayers = p.layers.toMutableList()
@@ -765,6 +783,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     colorArgb = state.brushColorArgb,
                     opacity = 1f,
                     fillBitmapPath = fillPath,
+                    trackerTagId = state.activeBrushTagId,
                 )
                 commitMutation(recordUndo = true) { p ->
                     val updatedLayers = p.layers.toMutableList()
@@ -799,6 +818,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             opacity = state.brushOpacity,
             gradientStyle = state.gradientStyle,
             gradientEndColorArgb = if (state.gradientStyle != GradientStyle.NONE) state.gradientEndColorArgb else null,
+            trackerTagId = state.activeBrushTagId,
         )
         commitMutation(recordUndo = true) { p ->
             val updatedLayers = p.layers.toMutableList()
@@ -884,6 +904,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             textEffectColorArgb = if (state.textEffect != TextEffectKind.NONE || state.textStyle == TextStylePreset.BOXED) state.textEffectColorArgb else null,
             textLetterSpacing = state.textLetterSpacing,
             textRotationDeg = state.textRotationDeg,
+            trackerTagId = state.activeBrushTagId,
         )
         _uiState.update {
             it.copy(
@@ -1450,7 +1471,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val project = state.project ?: return
         val frameIdx = state.currentFrameIndex
-        val allSelectedIds = mutableSetOf<String>()
+        val op = state.lassoSelectionOp
+        val existingIds = currentSelectionIds(state)
+        val hitIds = mutableSetOf<String>()
         val updatedLayerElements = mutableMapOf<Int, List<StrokeElement>>()
         var anySplit = false
         var touchedLayerCount = 0
@@ -1459,9 +1482,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             if (!isLayerSelectable(state, idx, layer, project.frameCount)) return@forEachIndexed
             val frame = layer.frames.getOrNull(frameIdx) ?: return@forEachIndexed
             val resolvedT = SceneSequenceEngine.resolveHierarchyTransform(project.layers, idx, frameIdx)
-            val result = com.example.engine.LassoEngine.splitFrameByLasso(
+            val result = com.example.engine.FxIsolationEngine.splitAndCombineFrameSelection(
                 frame = frame,
                 polygon = polygon,
+                existingSelectedIds = existingIds,
+                op = op,
                 overrideTransform = resolvedT,
                 rasterCutoutDir = repository.fillsDir,
             )
@@ -1471,9 +1496,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             }
             if (result.selectedIds.isNotEmpty()) {
                 touchedLayerCount++
-                allSelectedIds.addAll(result.selectedIds)
+                hitIds.addAll(result.selectedIds)
             }
         }
+
+        // Preserve IDs from layers that were not touched by the split operation
+        val combinedIds = hitIds
 
         if (anySplit) {
             commitMutation(recordUndo = true, historyLabel = "Lasso Cutout") { p ->
@@ -1488,21 +1516,29 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 p.copy(layers = updatedLayers)
             }
         }
+        val nextPolygon = when (op) {
+            LassoSelectionOp.REPLACE -> if (combinedIds.isNotEmpty()) polygon else emptyList()
+            LassoSelectionOp.ADD -> if (hitIds.isNotEmpty()) polygon else state.selectedLassoPolygon
+            LassoSelectionOp.SUBTRACT -> if (combinedIds.isNotEmpty()) state.selectedLassoPolygon else emptyList()
+        }
         _uiState.update {
             it.copy(
                 selectedElementId = null,
-                selectedElementIds = allSelectedIds,
-                selectedLassoPolygon = if (allSelectedIds.isNotEmpty()) polygon else emptyList(),
-                lassoSelectionOp = LassoSelectionOp.REPLACE,
+                selectedElementIds = combinedIds,
+                selectedLassoPolygon = nextPolygon,
             )
         }
-        if (allSelectedIds.isNotEmpty()) {
-            val count = allSelectedIds.size
-            val prefix = if (anySplit) "Cut out" else "Selected"
+        if (combinedIds.isNotEmpty()) {
+            val count = combinedIds.size
+            val prefix = when (op) {
+                LassoSelectionOp.ADD -> "Added —"
+                LassoSelectionOp.SUBTRACT -> "Subtracted —"
+                LassoSelectionOp.REPLACE -> if (anySplit) "Cut out" else "Selected"
+            }
             val layerSuffix = if (touchedLayerCount > 1) " across $touchedLayerCount layers" else ""
             showStatus("$prefix $count part${if (count == 1) "" else "s"}$layerSuffix")
         } else {
-            showStatus("Nothing inside lasso")
+            showStatus(if (op == LassoSelectionOp.SUBTRACT) "Selection cleared" else "Nothing inside lasso")
         }
     }
 
@@ -4301,19 +4337,806 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun setReferenceOpacity(opacity: Float) = _uiState.update { it.copy(referenceOpacity = opacity.coerceIn(0.25f, 1f)) }
     fun setReferenceScale(scale: Float) = _uiState.update { it.copy(referenceScale = scale.coerceIn(0.65f, 1.85f)) }
 
-    // Wave 5: Layer Effects & Color Grading
+    // Wave 5: Layer Effects & Color Grading (syncs with FX keyframe when active on current frame)
     fun updateLayerEffects(index: Int, transform: (LayerEffectConfig) -> LayerEffectConfig) {
+        val frameIdx = _uiState.value.currentFrameIndex
         commitMutation(recordUndo = false) { p ->
             val updated = p.layers.toMutableList()
             val layer = updated.getOrNull(index) ?: return@commitMutation p
-            updated[index] = layer.copy(effects = transform(layer.effects))
+            val baseFx = if (layer.effectKeyframes.isNotEmpty()) {
+                CreativeEffectsEngine.resolveLayerEffectsAtFrame(layer, frameIdx)
+            } else {
+                layer.effects
+            }
+            val nextFx = transform(baseFx)
+            val nextKeys = if (layer.effectKeyframes.any { it.frameIndex == frameIdx }) {
+                val existingEasing = layer.effectKeyframes.first { it.frameIndex == frameIdx }.easing
+                CreativeEffectsEngine.upsertFxKeyframe(layer.effectKeyframes, frameIdx, nextFx, existingEasing)
+            } else if (layer.effectKeyframes.isNotEmpty()) {
+                CreativeEffectsEngine.upsertFxKeyframe(layer.effectKeyframes, frameIdx, nextFx)
+            } else {
+                layer.effectKeyframes
+            }
+            updated[index] = layer.copy(effects = nextFx, effectKeyframes = nextKeys)
             p.copy(layers = updated)
         }
     }
 
     fun resetLayerEffects(index: Int) {
-        updateLayerEffects(index) { LayerEffectConfig() }
+        val frameIdx = _uiState.value.currentFrameIndex
+        commitMutation(recordUndo = true, historyLabel = "Reset FX") { p ->
+            val updated = p.layers.toMutableList()
+            val layer = updated.getOrNull(index) ?: return@commitMutation p
+            val nextKeys = if (layer.effectKeyframes.any { it.frameIndex == frameIdx }) {
+                CreativeEffectsEngine.upsertFxKeyframe(layer.effectKeyframes, frameIdx, LayerEffectConfig())
+            } else {
+                layer.effectKeyframes
+            }
+            updated[index] = layer.copy(effects = LayerEffectConfig(), effectKeyframes = nextKeys)
+            p.copy(layers = updated)
+        }
         showStatus("Reset layer FX")
+    }
+
+    fun copyLayerEffects(index: Int) {
+        val state = _uiState.value
+        val layer = state.project?.layers?.getOrNull(index) ?: return
+        val activeFx = CreativeEffectsEngine.resolveLayerEffectsAtFrame(layer, state.currentFrameIndex)
+        copiedLayerFx = activeFx
+        _uiState.update { it.copy(copiedLayerEffects = activeFx) }
+        showStatus("Copied FX from \"${layer.name}\"")
+    }
+
+    fun pasteLayerEffects(index: Int) {
+        val copied = copiedLayerFx ?: _uiState.value.copiedLayerEffects ?: run {
+            showStatus("Copy FX from a layer first")
+            return
+        }
+        updateLayerEffects(index) { copied }
+        showStatus("Pasted FX style")
+    }
+
+    fun applyLayerEffectsToAll(sourceIndex: Int) {
+        val state = _uiState.value
+        val srcLayer = state.project?.layers?.getOrNull(sourceIndex) ?: return
+        val fx = CreativeEffectsEngine.resolveLayerEffectsAtFrame(srcLayer, state.currentFrameIndex)
+        commitMutation(recordUndo = true, historyLabel = "Apply FX to All") { p ->
+            p.copy(layers = p.layers.map { it.copy(effects = fx) })
+        }
+        showStatus("Applied FX to all ${state.project.layers.size} layers")
+    }
+
+    fun saveFxPreset(name: String, fx: LayerEffectConfig) {
+        val clean = name.trim().take(28)
+        if (clean.isEmpty()) return
+        val current = _uiState.value.savedFxPresets
+        val preset = SavedFxPreset(name = clean, effects = fx)
+        val updated = (listOf(preset) + current.filterNot { it.name.equals(clean, ignoreCase = true) }).take(50)
+        fxPrefs.saveFxPresets(updated)
+        _uiState.update { it.copy(savedFxPresets = updated) }
+        showStatus("Saved FX preset \"$clean\"")
+    }
+
+    fun saveFxLookToAssets(name: String, fx: LayerEffectConfig, defaultTagName: String? = null) {
+        val clean = name.trim().take(28)
+        if (clean.isEmpty()) return
+        val current = _uiState.value.savedFxPresets
+        val preset = SavedFxPreset(
+            name = clean,
+            effects = fx,
+            defaultTagName = defaultTagName?.trim()?.take(24)?.ifBlank { null },
+            savedToAssets = true,
+        )
+        val updated = (listOf(preset) + current.filterNot { it.name.equals(clean, ignoreCase = true) }).take(50)
+        fxPrefs.saveFxPresets(updated)
+        _uiState.update { it.copy(savedFxPresets = updated) }
+        showStatus("Saved FX Look \"$clean\" to Assets")
+    }
+
+    fun applyFxLookFromAssets(preset: SavedFxPreset) {
+        val state = _uiState.value
+        val project = state.project ?: return
+        val layerIdx = state.activeLayerIndex
+        val frameIdx = state.currentFrameIndex
+        val layer = project.layers.getOrNull(layerIdx) ?: return
+
+        // If user has a tagged selection or active brush tag matching the look's tag, apply non-destructively to that tag!
+        val frame = layer.frames.getOrNull(frameIdx) ?: FrameData()
+        val targetTagId = com.example.engine.FxIsolationEngine.detectCommonTrackerTagId(frame, state.selectedElementIds)
+            ?: state.activeBrushTagId?.takeIf { tid -> frame.elements.any { it.trackerTagId == tid } }
+        if (targetTagId != null) {
+            val tagName = project.trackerTags.firstOrNull { it.id == targetTagId }?.name ?: "Tag"
+            commitMutation(recordUndo = true, historyLabel = "Apply FX Look") { p ->
+                val updatedLayers = p.layers.toMutableList()
+                val cur = updatedLayers.getOrNull(layerIdx) ?: return@commitMutation p
+                val nextRules = com.example.engine.FxIsolationEngine.upsertTagEffectRules(
+                    cur.tagEffectRules,
+                    targetTagId,
+                    listOf(frameIdx),
+                    preset.effects,
+                )
+                updatedLayers[layerIdx] = cur.copy(tagEffectRules = nextRules)
+                p.copy(layers = updatedLayers)
+            }
+            showStatus("Applied \"${preset.name}\" to tag $tagName")
+        } else {
+            applyFxPresetToLayer(layerIdx, preset)
+        }
+    }
+
+    // ---- Invisible Brush / Paint Tracker Tags ----
+    private val trackerBadgePalette = listOf(
+        0xFF00E5A3L,
+        0xFFFF1F71L,
+        0xFF3E95FFL,
+        0xFFFFB800L,
+        0xFF9C6BFFL,
+        0xFFFF6E40L,
+    )
+
+    fun setActiveBrushTag(tagId: String?) {
+        _uiState.update { it.copy(activeBrushTagId = tagId) }
+        val tagName = _uiState.value.project?.trackerTags?.firstOrNull { it.id == tagId }?.name
+        showStatus(if (tagName != null) "Brush tag: $tagName" else "Brush tag: Off")
+    }
+
+    fun createTrackerTag(name: String, badgeColorArgb: Long? = null): String? {
+        val clean = name.trim().take(24)
+        if (clean.isEmpty()) return null
+        val project = _uiState.value.project ?: return null
+        val existing = project.trackerTags.firstOrNull { it.name.equals(clean, ignoreCase = true) }
+        if (existing != null) {
+            _uiState.update { it.copy(activeBrushTagId = existing.id) }
+            showStatus("Using tag \"${existing.name}\"")
+            return existing.id
+        }
+        val color = badgeColorArgb ?: trackerBadgePalette[project.trackerTags.size % trackerBadgePalette.size]
+        val tag = BrushTrackerTag(name = clean, badgeColorArgb = color)
+        commitMutation(recordUndo = true, historyLabel = "Add Tracker Tag") { p ->
+            p.copy(trackerTags = p.trackerTags + tag)
+        }
+        _uiState.update { it.copy(activeBrushTagId = tag.id) }
+        showStatus("Created tag \"${tag.name}\" (active)")
+        return tag.id
+    }
+
+    fun deleteTrackerTag(tagId: String) {
+        commitMutation(recordUndo = true, historyLabel = "Remove Tracker Tag") { p ->
+            val nextTags = p.trackerTags.filterNot { it.id == tagId }
+            val nextLayers = p.layers.map { l ->
+                l.copy(
+                    tagEffectRules = l.tagEffectRules.filterNot { it.tagId == tagId },
+                    frames = l.frames.map { fr ->
+                        if (fr.elements.any { it.trackerTagId == tagId }) {
+                            fr.copy(elements = fr.elements.map { el -> if (el.trackerTagId == tagId) el.copy(trackerTagId = null) else el })
+                        } else fr
+                    },
+                )
+            }
+            p.copy(trackerTags = nextTags, layers = nextLayers)
+        }
+        _uiState.update { if (it.activeBrushTagId == tagId) it.copy(activeBrushTagId = null) else it }
+        showStatus("Deleted tracker tag")
+    }
+
+    fun selectElementsByTrackerTag(tagId: String) {
+        val state = _uiState.value
+        val project = state.project ?: return
+        val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
+        val frame = layer.frames.getOrNull(state.currentFrameIndex) ?: return
+        val matches = com.example.engine.FxIsolationEngine.findElementsByTag(frame, tagId)
+        val tagName = project.trackerTags.firstOrNull { it.id == tagId }?.name ?: "Tag"
+        if (matches.isEmpty()) {
+            showStatus("No \"$tagName\" strokes on F${state.currentFrameIndex + 1}")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                activeTool = DrawingTool.SELECT,
+                selectMode = SelectMode.LASSO,
+                selectedElementId = null,
+                selectedElementIds = matches,
+                selectedLassoPolygon = emptyList(),
+            )
+        }
+        showStatus("Selected ${matches.size} \"$tagName\" item${if (matches.size == 1) "" else "s"}")
+    }
+
+    fun deleteFxPreset(presetId: String) {
+        val updated = _uiState.value.savedFxPresets.filterNot { it.id == presetId }
+        fxPrefs.saveFxPresets(updated)
+        _uiState.update { it.copy(savedFxPresets = updated) }
+        showStatus("Removed FX preset")
+    }
+
+    fun applyFxPresetToLayer(index: Int, preset: SavedFxPreset) {
+        updateLayerEffects(index) { preset.effects }
+        showStatus("Applied \"${preset.name}\"")
+    }
+
+    fun setLayerFxKeyframe(
+        index: Int,
+        frameIndex: Int,
+        fx: LayerEffectConfig,
+        easing: KeyframeEasing = KeyframeEasing.SMOOTH,
+    ) {
+        commitMutation(recordUndo = true, historyLabel = "FX Keyframe") { p ->
+            val updated = p.layers.toMutableList()
+            val layer = updated.getOrNull(index) ?: return@commitMutation p
+            val nextKeys = CreativeEffectsEngine.upsertFxKeyframe(layer.effectKeyframes, frameIndex, fx, easing)
+            updated[index] = layer.copy(effects = fx, effectKeyframes = nextKeys)
+            p.copy(layers = updated)
+        }
+        showStatus("Keyed FX at F${frameIndex + 1}")
+    }
+
+    fun removeLayerFxKeyframe(index: Int, frameIndex: Int) {
+        commitMutation(recordUndo = true, historyLabel = "Remove FX Key") { p ->
+            val updated = p.layers.toMutableList()
+            val layer = updated.getOrNull(index) ?: return@commitMutation p
+            val nextKeys = CreativeEffectsEngine.removeFxKeyframe(layer.effectKeyframes, frameIndex)
+            updated[index] = layer.copy(effectKeyframes = nextKeys)
+            p.copy(layers = updated)
+        }
+        showStatus("Removed FX key at F${frameIndex + 1}")
+    }
+
+    fun clearLayerFxKeyframes(index: Int) {
+        commitMutation(recordUndo = true, historyLabel = "Clear FX Keys") { p ->
+            val updated = p.layers.toMutableList()
+            val layer = updated.getOrNull(index) ?: return@commitMutation p
+            updated[index] = layer.copy(effectKeyframes = emptyList())
+            p.copy(layers = updated)
+        }
+        showStatus("Cleared all FX keyframes")
+    }
+
+    /**
+     * Splits a *working* FX Studio frame copy by a lasso/marquee polygon without mutating
+     * the live project until the user explicitly taps Apply/Commit.
+     */
+    fun splitFrameForFxSession(
+        frame: FrameData,
+        polygon: List<NormalizedPoint>,
+        existingSelectedIds: Set<String>,
+        op: LassoSelectionOp,
+        resolvedTransform: LayerTransform,
+    ): com.example.engine.LassoSplitResult =
+        com.example.engine.FxIsolationEngine.splitAndCombineFrameSelection(
+            frame = frame,
+            polygon = polygon,
+            existingSelectedIds = existingSelectedIds,
+            op = op,
+            overrideTransform = resolvedTransform,
+            rasterCutoutDir = repository.fillsDir,
+        )
+
+    /**
+     * Atomically commits an FX Studio editing session in a single undoable operation.
+     * - When [isolatedMode] is true with an active selection, bakes ONLY the selected region
+     *   (plus any in-session painted/erased edits and FX) into an aligned high-resolution PNG
+     *   element while protecting every unselected element verbatim.
+     * - When [isolatedMode] is false (or no selection exists), applies [workingFx] non-destructively
+     *   to the layer (syncing any keyframe at [frameIndex]) and appends any painted/erased strokes.
+     */
+    fun commitFxStudioSession(
+        layerIndex: Int,
+        frameIndex: Int,
+        workingFrame: FrameData,
+        workingFx: LayerEffectConfig,
+        selectedIds: Set<String>,
+        selectionMaskPolygons: List<List<NormalizedPoint>>,
+        isolatedPaintStrokes: List<StrokeElement>,
+        isolatedMode: Boolean,
+        resolvedTransform: LayerTransform,
+        didModifySelectionOrElements: Boolean,
+        maskSettings: com.example.engine.FxMaskSettings = com.example.engine.FxMaskSettings(),
+        keepBackupLayer: Boolean = false,
+        crossLayerEnabled: Boolean = false,
+        batchFrameRange: IntRange? = null,
+        trackByTagId: String? = null,
+        onComplete: () -> Unit = {},
+    ) {
+        val state = _uiState.value
+        val project = state.project ?: return
+        val layer = project.layers.getOrNull(layerIndex) ?: return
+        val hasSelection = selectedIds.isNotEmpty() || selectionMaskPolygons.any { it.size >= 3 }
+        val safeMaxFrame = (project.frameCount - 1).coerceAtLeast(0)
+        val clampedRange = batchFrameRange?.let {
+            it.first.coerceIn(0, safeMaxFrame)..it.last.coerceIn(0, safeMaxFrame)
+        }?.takeIf { it.first <= it.last }
+        val targetFrames = clampedRange?.toList() ?: listOf(frameIndex)
+
+        // Live Non-Destructive Track-by-Tag commit: updates TagEffectRule on every matching frame (zero quality loss!)
+        if (!trackByTagId.isNullOrBlank() && isolatedPaintStrokes.isEmpty() && !didModifySelectionOrElements && maskSettings.isDefault) {
+            val tagName = project.trackerTags.firstOrNull { it.id == trackByTagId }?.name ?: "Tag"
+            val participatingLayers = if (crossLayerEnabled) {
+                project.layers.mapIndexedNotNull { idx, l ->
+                    if (!l.isVisible || l.isLocked) return@mapIndexedNotNull null
+                    val hasTag = targetFrames.any { f -> l.frames.getOrNull(f)?.elements?.any { it.trackerTagId == trackByTagId } == true }
+                    if (hasTag || idx == layerIndex) idx else null
+                }.ifEmpty { listOf(layerIndex) }
+            } else {
+                listOf(layerIndex)
+            }
+            var touchedFrameCount = 0
+            commitMutation(recordUndo = true, historyLabel = "Tag FX ($tagName)") { p ->
+                val updatedLayers = p.layers.toMutableList()
+                val frameHits = mutableSetOf<Int>()
+                for (lIdx in participatingLayers) {
+                    val cur = updatedLayers.getOrNull(lIdx) ?: continue
+                    val matchingFrames = targetFrames.filter { f ->
+                        cur.frames.getOrNull(f)?.elements?.any { it.trackerTagId == trackByTagId } == true
+                    }.ifEmpty { if (lIdx == layerIndex) listOf(frameIndex) else emptyList() }
+                    if (matchingFrames.isEmpty()) continue
+                    frameHits.addAll(matchingFrames)
+                    val nextRules = com.example.engine.FxIsolationEngine.upsertTagEffectRules(
+                        existing = cur.tagEffectRules,
+                        tagId = trackByTagId,
+                        frameIndices = matchingFrames,
+                        effects = workingFx,
+                    )
+                    updatedLayers[lIdx] = cur.copy(tagEffectRules = nextRules)
+                }
+                touchedFrameCount = frameHits.size
+                p.copy(layers = updatedLayers)
+            }
+            _uiState.update {
+                it.copy(
+                    activeTool = DrawingTool.SELECT,
+                    selectMode = SelectMode.LASSO,
+                    selectedElementId = null,
+                    selectedElementIds = selectedIds,
+                )
+            }
+            showStatus(
+                if (workingFx.isDefault) "Cleared FX on \"$tagName\" ($touchedFrameCount frame${if (touchedFrameCount == 1) "" else "s"})"
+                else "Synced live FX on \"$tagName\" across $touchedFrameCount frame${if (touchedFrameCount == 1) "" else "s"}"
+            )
+            onComplete()
+            return
+        }
+
+        if (isolatedMode && hasSelection) {
+            val hasChanges = !workingFx.isDefault || isolatedPaintStrokes.isNotEmpty() || didModifySelectionOrElements || !maskSettings.isDefault
+            if (!hasChanges) {
+                // Just preserve the selection back on the main canvas
+                _uiState.update {
+                    it.copy(
+                        activeTool = DrawingTool.SELECT,
+                        selectMode = SelectMode.LASSO,
+                        selectedElementId = null,
+                        selectedElementIds = selectedIds,
+                        selectedLassoPolygon = selectionMaskPolygons.lastOrNull().orEmpty(),
+                    )
+                }
+                onComplete()
+                return
+            }
+
+            // If user only changed selection (no FX and no paint/erase), update frame cutouts + selection cleanly
+            if (workingFx.isDefault && isolatedPaintStrokes.isEmpty() && clampedRange == null) {
+                commitMutation(recordUndo = true, historyLabel = "FX Selection") { p ->
+                    val updatedLayers = p.layers.toMutableList()
+                    val curLayer = updatedLayers.getOrNull(layerIndex) ?: return@commitMutation p
+                    val frames = ensureFrameListSize(curLayer.frames, p.frameCount)
+                    frames[frameIndex] = workingFrame
+                    updatedLayers[layerIndex] = curLayer.copy(frames = frames)
+                    p.copy(layers = updatedLayers)
+                }
+                _uiState.update {
+                    it.copy(
+                        activeTool = DrawingTool.SELECT,
+                        selectMode = SelectMode.LASSO,
+                        selectedElementId = null,
+                        selectedElementIds = selectedIds,
+                        selectedLassoPolygon = selectionMaskPolygons.lastOrNull().orEmpty(),
+                    )
+                }
+                showStatus("Updated selection (${selectedIds.size} item${if (selectedIds.size == 1) "" else "s"})")
+                onComplete()
+                return
+            }
+
+            // Identify participating layers (cross-layer mode includes all visible unlocked layers with selected IDs)
+            val participatingLayerIndices = if (crossLayerEnabled && selectedIds.isNotEmpty()) {
+                val found = project.layers.mapIndexedNotNull { idx, l ->
+                    if (!l.isVisible || l.isLocked) return@mapIndexedNotNull null
+                    val hasMatch = targetFrames.any { f ->
+                        val fr = if (idx == layerIndex && f == frameIndex) workingFrame else l.frames.getOrNull(f)
+                        fr?.elements?.any { it.id in selectedIds } == true
+                    }
+                    if (hasMatch || idx == layerIndex) idx else null
+                }
+                found.ifEmpty { listOf(layerIndex) }
+            } else {
+                listOf(layerIndex)
+            }
+
+            // Full isolated FX / Paint / Erase bake on background thread -> atomic undoable commit
+            viewModelScope.launch {
+                val bakedUpdates = mutableMapOf<Pair<Int, Int>, FrameData>()
+                val resultingSelectionIds = linkedSetOf<String>()
+
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    for (lIdx in participatingLayerIndices) {
+                        val targetLayer = project.layers.getOrNull(lIdx) ?: continue
+                        for (fIdx in targetFrames) {
+                            val sourceFrame = if (lIdx == layerIndex && fIdx == frameIndex) {
+                                workingFrame
+                            } else {
+                                targetLayer.frames.getOrNull(fIdx) ?: continue
+                            }
+                            val frameSelIds = if (!trackByTagId.isNullOrBlank()) {
+                                sourceFrame.elements.filter { !it.isHidden && !it.isLocked && it.trackerTagId == trackByTagId }.mapTo(linkedSetOf()) { it.id }
+                            } else if (selectedIds.isNotEmpty()) {
+                                sourceFrame.elements.filter { it.id in selectedIds }.mapTo(linkedSetOf()) { it.id }
+                            } else {
+                                emptySet()
+                            }
+                            val paintForThis = if (lIdx == layerIndex && fIdx == frameIndex) isolatedPaintStrokes else emptyList()
+                            if (frameSelIds.isEmpty() && paintForThis.isEmpty() && (!trackByTagId.isNullOrBlank() || selectionMaskPolygons.isEmpty())) continue
+                            // For batch frames without explicit matching IDs on secondary frames, skip empty frames
+                            if (fIdx != frameIndex && frameSelIds.isEmpty() && selectionMaskPolygons.isNotEmpty()) {
+                                if (sourceFrame.elements.isEmpty()) continue
+                            }
+                            val effectiveSelIds = if (frameSelIds.isNotEmpty()) {
+                                frameSelIds
+                            } else if (fIdx != frameIndex && trackByTagId.isNullOrBlank() && selectionMaskPolygons.any { it.size >= 3 }) {
+                                sourceFrame.elements.filter { !it.isHidden && !it.isLocked }.mapTo(linkedSetOf()) { it.id }
+                            } else {
+                                selectedIds
+                            }
+                            if (effectiveSelIds.isEmpty() && paintForThis.isEmpty()) continue
+
+                            val t = if (lIdx == layerIndex && fIdx == frameIndex) {
+                                resolvedTransform
+                            } else {
+                                com.example.engine.SceneSequenceEngine.resolveHierarchyTransform(project.layers, lIdx, fIdx)
+                            }
+                            val res = com.example.engine.FxIsolationEngine.bakeIsolatedSelectionToElement(
+                                layer = targetLayer,
+                                workingFrame = sourceFrame,
+                                frameIndex = fIdx,
+                                resolvedTransform = t,
+                                selectedIds = effectiveSelIds,
+                                selectionMaskPolygons = if (!trackByTagId.isNullOrBlank() && fIdx != frameIndex) emptyList() else selectionMaskPolygons,
+                                isolatedPaintStrokes = paintForThis,
+                                activeFx = workingFx,
+                                outputDir = repository.fillsDir,
+                                bakeWidth = 960,
+                                canvasAspectRatio = project.aspectRatio,
+                                maskSettings = maskSettings,
+                                preserveTrackerTagId = trackByTagId,
+                            )
+                            if (res != null) {
+                                bakedUpdates[lIdx to fIdx] = sourceFrame.copy(elements = res.updatedElements)
+                                if (fIdx == frameIndex) {
+                                    resultingSelectionIds.addAll(res.resultingSelectedIds)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (bakedUpdates.isNotEmpty()) {
+                    var nextActiveIdx = layerIndex
+                    commitMutation(recordUndo = true, historyLabel = if (clampedRange != null) "Batch Isolated FX" else "Isolated FX") { p ->
+                        val updatedLayers = p.layers.toMutableList()
+                        val backupInsertions = mutableListOf<Pair<Int, LayerData>>()
+
+                        val touchedLayers = bakedUpdates.keys.map { it.first }.distinct().sorted()
+                        for (lIdx in touchedLayers) {
+                            val origLayer = updatedLayers.getOrNull(lIdx) ?: continue
+                            if (keepBackupLayer) {
+                                val backup = origLayer.copy(
+                                    id = java.util.UUID.randomUUID().toString(),
+                                    name = "${origLayer.name} (Backup)",
+                                    isVisible = false,
+                                    isLocked = true,
+                                    frames = origLayer.frames.map { it.copy(elements = it.elements.toList()) },
+                                )
+                                backupInsertions.add(lIdx to backup)
+                            }
+                            val frames = ensureFrameListSize(origLayer.frames, p.frameCount)
+                            bakedUpdates.forEach { (key, newFrame) ->
+                                if (key.first == lIdx && key.second in frames.indices) {
+                                    frames[key.second] = newFrame
+                                }
+                            }
+                            updatedLayers[lIdx] = origLayer.copy(frames = frames)
+                        }
+
+                        // Insert hidden backups immediately below their respective layers (descending keeps indices valid)
+                        backupInsertions.sortedByDescending { it.first }.forEach { (insertAt, backupLayer) ->
+                            val safeIdx = insertAt.coerceIn(0, updatedLayers.size)
+                            updatedLayers.add(safeIdx, backupLayer)
+                            if (safeIdx <= nextActiveIdx) nextActiveIdx++
+                        }
+                        p.copy(layers = updatedLayers)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            activeLayerIndex = nextActiveIdx.coerceIn(0, (it.project?.layers?.lastIndex ?: 0)),
+                            activeTool = DrawingTool.SELECT,
+                            selectMode = SelectMode.LASSO,
+                            selectedElementId = null,
+                            selectedElementIds = resultingSelectionIds.ifEmpty { selectedIds },
+                            selectedLassoPolygon = selectionMaskPolygons.lastOrNull().orEmpty(),
+                        )
+                    }
+                    val scopeLabel = buildString {
+                        append("Applied FX")
+                        if (participatingLayerIndices.size > 1) append(" across ${participatingLayerIndices.size} layers")
+                        if (clampedRange != null) append(" (F${clampedRange.first + 1}–F${clampedRange.last + 1})")
+                        if (keepBackupLayer) append(" · Backup saved")
+                    }
+                    showStatus(scopeLabel)
+                } else {
+                    showStatus("No matching artwork in selection to apply FX")
+                }
+                onComplete()
+            }
+            return
+        }
+
+        // Non-isolated full-layer commit (non-destructive LayerEffectConfig + optional batch keyframes + backup layer)
+        var nextActiveIdx = layerIndex
+        commitMutation(recordUndo = true, historyLabel = if (clampedRange != null) "Batch Layer FX" else "Apply FX") { p ->
+            val updatedLayers = p.layers.toMutableList()
+            val curLayer = updatedLayers.getOrNull(layerIndex) ?: return@commitMutation p
+            val backupLayer = if (keepBackupLayer) {
+                curLayer.copy(
+                    id = java.util.UUID.randomUUID().toString(),
+                    name = "${curLayer.name} (Backup)",
+                    isVisible = false,
+                    isLocked = true,
+                    frames = curLayer.frames.map { it.copy(elements = it.elements.toList()) },
+                )
+            } else null
+
+            val frames = ensureFrameListSize(curLayer.frames, p.frameCount)
+            val baseEls = if (didModifySelectionOrElements) workingFrame.elements else frames[frameIndex].elements
+            val nextEls = if (isolatedPaintStrokes.isNotEmpty()) baseEls + isolatedPaintStrokes else baseEls
+            frames[frameIndex] = frames[frameIndex].copy(elements = nextEls)
+
+            val nextKeys = if (clampedRange != null) {
+                val kept = curLayer.effectKeyframes.filterNot { it.frameIndex in clampedRange }.toMutableList()
+                for (f in clampedRange) {
+                    kept.add(com.example.data.model.LayerEffectKeyframe(frameIndex = f, effects = workingFx, easing = KeyframeEasing.SMOOTH))
+                }
+                kept.sortedBy { it.frameIndex }
+            } else if (curLayer.effectKeyframes.any { it.frameIndex == frameIndex }) {
+                curLayer.effectKeyframes.map { kf ->
+                    if (kf.frameIndex == frameIndex) kf.copy(effects = workingFx) else kf
+                }
+            } else {
+                curLayer.effectKeyframes
+            }
+            updatedLayers[layerIndex] = curLayer.copy(
+                frames = frames,
+                effects = workingFx,
+                effectKeyframes = nextKeys,
+            )
+            if (backupLayer != null) {
+                updatedLayers.add(layerIndex.coerceIn(0, updatedLayers.size), backupLayer)
+                nextActiveIdx = layerIndex + 1
+            }
+            p.copy(layers = updatedLayers)
+        }
+        _uiState.update {
+            it.copy(
+                activeLayerIndex = nextActiveIdx.coerceIn(0, (it.project?.layers?.lastIndex ?: 0)),
+                selectedElementId = null,
+                selectedElementIds = selectedIds,
+                selectedLassoPolygon = if (selectedIds.isNotEmpty()) selectionMaskPolygons.lastOrNull().orEmpty() else emptyList(),
+            )
+        }
+        val statusMsg = buildString {
+            append("Applied FX to ${layer.name}")
+            if (clampedRange != null) append(" (F${clampedRange.first + 1}–F${clampedRange.last + 1})")
+            if (keepBackupLayer) append(" · Backup saved")
+        }
+        showStatus(statusMsg)
+        onComplete()
+    }
+
+    fun applyCornerPerspectiveToSelection(cornersNorm: List<NormalizedPoint>) {
+        if (cornersNorm.size < 4) return
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) {
+            showStatus("Select strokes first to distort corners")
+            return
+        }
+        if (isSelectionLocked(state)) {
+            showStatus("Locked — unlock selection first")
+            return
+        }
+        var warpedCount = 0
+        commitMutation(recordUndo = true, historyLabel = "4-Corner Distort") { p ->
+            val bounds = CanvasRenderer.computeProjectSelectionBounds(
+                p, state.currentFrameIndex, selIds, state.viewDrawingsLayerIndex
+            ) ?: return@commitMutation p
+            val frameIdx = state.currentFrameIndex
+            val updatedLayers = p.layers.mapIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@mapIndexed layer
+                val frames = ensureFrameListSize(layer.frames, p.frameCount)
+                val frame = frames[frameIdx]
+                val expanded = expandIdsForState(state, frame, selIds)
+                if (frame.elements.none { it.id in expanded && !it.isLocked }) return@mapIndexed layer
+                val newEls = frame.elements.map { el ->
+                    if (el.id in expanded && !el.isLocked && el.points.isNotEmpty()) {
+                        warpedCount++
+                        el.copy(
+                            points = CreativeEffectsEngine.warpPointsFromCorners(
+                                points = el.points,
+                                boundsLeft = bounds.left,
+                                boundsTop = bounds.top,
+                                boundsRight = bounds.right,
+                                boundsBottom = bounds.bottom,
+                                cornersNorm = cornersNorm,
+                            )
+                        )
+                    } else el
+                }
+                frames[frameIdx] = frame.copy(elements = newEls)
+                layer.copy(frames = frames)
+            }
+            p.copy(layers = updatedLayers)
+        }
+        if (warpedCount > 0) {
+            updateLayerEffects(state.activeLayerIndex) {
+                it.copy(perspectiveTiltX = 0f, perspectiveTiltY = 0f, skewXDeg = 0f, skewYDeg = 0f)
+            }
+            showStatus("4-corner distorted $warpedCount item(s)")
+        }
+    }
+
+    fun applyEnhancePresetToLayer(index: Int, preset: EnhancePreset, strength: Float = 1f) {
+        updateLayerEffects(index) { it.copy(enhancePreset = preset, enhanceStrength = strength.coerceIn(0f, 1f)) }
+        showStatus("Enhance: ${preset.label}")
+    }
+
+    fun applyPerspectiveToSelection(tiltX: Float, tiltY: Float, skewXDeg: Float, skewYDeg: Float) {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) {
+            showStatus("Select strokes first to bake Perspective")
+            return
+        }
+        if (isSelectionLocked(state)) {
+            showStatus("Locked — unlock selection first")
+            return
+        }
+        var warpedCount = 0
+        commitMutation(recordUndo = true, historyLabel = "Perspective Warp") { p ->
+            val bounds = CanvasRenderer.computeProjectSelectionBounds(
+                p, state.currentFrameIndex, selIds, state.viewDrawingsLayerIndex
+            ) ?: return@commitMutation p
+            val frameIdx = state.currentFrameIndex
+            val updatedLayers = p.layers.mapIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@mapIndexed layer
+                val frames = ensureFrameListSize(layer.frames, p.frameCount)
+                val frame = frames[frameIdx]
+                val expanded = expandIdsForState(state, frame, selIds)
+                if (frame.elements.none { it.id in expanded && !it.isLocked }) return@mapIndexed layer
+                val newEls = frame.elements.map { el ->
+                    if (el.id in expanded && !el.isLocked && el.points.isNotEmpty()) {
+                        warpedCount++
+                        el.copy(
+                            points = CreativeEffectsEngine.warpPointsPerspective(
+                                points = el.points,
+                                boundsLeft = bounds.left,
+                                boundsTop = bounds.top,
+                                boundsRight = bounds.right,
+                                boundsBottom = bounds.bottom,
+                                tiltX = tiltX,
+                                tiltY = tiltY,
+                                skewXDeg = skewXDeg,
+                                skewYDeg = skewYDeg,
+                            )
+                        )
+                    } else el
+                }
+                frames[frameIdx] = frame.copy(elements = newEls)
+                layer.copy(frames = frames)
+            }
+            p.copy(layers = updatedLayers)
+        }
+        if (warpedCount > 0) {
+            // Clear non-destructive perspective on the active layer so warp isn't doubled
+            updateLayerEffects(state.activeLayerIndex) {
+                it.copy(perspectiveTiltX = 0f, perspectiveTiltY = 0f, skewXDeg = 0f, skewYDeg = 0f)
+            }
+            showStatus("Perspective warped $warpedCount item(s)")
+        }
+    }
+
+    fun bakeDispersionOnSelection(fx: LayerEffectConfig) {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) {
+            showStatus("Select strokes first to bake Dispersion")
+            return
+        }
+        val activeIdx = state.activeLayerIndex
+        var bakedCount = 0
+        commitMutation(recordUndo = true, historyLabel = "Bake Dispersion") { p ->
+            val frameIdx = state.currentFrameIndex
+            val selectedEls = mutableListOf<StrokeElement>()
+            p.layers.forEachIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@forEachIndexed
+                val frame = layer.frames.getOrNull(frameIdx) ?: return@forEachIndexed
+                val expanded = expandIdsForState(state, frame, selIds)
+                selectedEls.addAll(frame.elements.filter { it.id in expanded && !it.isHidden && !it.isEraser })
+            }
+            if (selectedEls.isEmpty()) return@commitMutation p
+            val shards = CreativeEffectsEngine.bakeDispersionElements(
+                elements = selectedEls,
+                fx = fx.copy(dispersionAmount = fx.dispersionAmount.coerceAtLeast(0.35f)),
+            )
+            if (shards.isEmpty()) return@commitMutation p
+            bakedCount = shards.size
+            val updatedLayers = p.layers.toMutableList()
+            val targetLayer = updatedLayers.getOrNull(activeIdx) ?: return@commitMutation p
+            val frames = ensureFrameListSize(targetLayer.frames, p.frameCount)
+            val targetFrame = frames[frameIdx]
+            frames[frameIdx] = targetFrame.copy(elements = targetFrame.elements + shards)
+            updatedLayers[activeIdx] = targetLayer.copy(frames = frames)
+            p.copy(layers = updatedLayers)
+        }
+        if (bakedCount > 0) {
+            updateLayerEffects(activeIdx) { it.copy(dispersionAmount = 0f) }
+            showStatus("Baked $bakedCount dispersion particles")
+        }
+    }
+
+    fun bakeReflectionOnSelection(fx: LayerEffectConfig) {
+        val state = _uiState.value
+        val selIds = currentSelectionIds(state)
+        if (selIds.isEmpty()) {
+            showStatus("Select strokes first to bake Reflection")
+            return
+        }
+        val activeIdx = state.activeLayerIndex
+        var bakedCount = 0
+        commitMutation(recordUndo = true, historyLabel = "Bake Reflection") { p ->
+            val bounds = CanvasRenderer.computeProjectSelectionBounds(
+                p, state.currentFrameIndex, selIds, state.viewDrawingsLayerIndex
+            ) ?: return@commitMutation p
+            val frameIdx = state.currentFrameIndex
+            val selectedEls = mutableListOf<StrokeElement>()
+            p.layers.forEachIndexed { idx, layer ->
+                if (!isLayerSelectable(state, idx, layer, p.frameCount)) return@forEachIndexed
+                val frame = layer.frames.getOrNull(frameIdx) ?: return@forEachIndexed
+                val expanded = expandIdsForState(state, frame, selIds)
+                selectedEls.addAll(frame.elements.filter { it.id in expanded && !it.isHidden && !it.isEraser })
+            }
+            if (selectedEls.isEmpty()) return@commitMutation p
+            val mirrored = CreativeEffectsEngine.bakeReflectionElements(
+                elements = selectedEls,
+                boundsLeft = bounds.left,
+                boundsTop = bounds.top,
+                boundsRight = bounds.right,
+                boundsBottom = bounds.bottom,
+                fx = fx.copy(reflectionOpacity = if (fx.reflectionOpacity < 0.1f) 0.5f else fx.reflectionOpacity),
+            )
+            if (mirrored.isEmpty()) return@commitMutation p
+            bakedCount = mirrored.size
+            val updatedLayers = p.layers.toMutableList()
+            val targetLayer = updatedLayers.getOrNull(activeIdx) ?: return@commitMutation p
+            val frames = ensureFrameListSize(targetLayer.frames, p.frameCount)
+            val targetFrame = frames[frameIdx]
+            // Insert reflection behind the existing elements so the original stays crisp on top
+            frames[frameIdx] = targetFrame.copy(elements = mirrored + targetFrame.elements)
+            updatedLayers[activeIdx] = targetLayer.copy(frames = frames)
+            p.copy(layers = updatedLayers)
+        }
+        if (bakedCount > 0) {
+            updateLayerEffects(activeIdx) { it.copy(reflectionMode = com.example.data.model.ReflectionMode.OFF) }
+            showStatus("Baked mirror copy ($bakedCount items)")
+        }
     }
 
     // Wave 5: Frame-Anchored SFX Clips & Audio Scrub

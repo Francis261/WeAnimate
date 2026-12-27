@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -82,6 +83,7 @@ fun SelectionActionStrip(
     onClearSelection: () -> Unit,
     moveOnlyActive: Boolean = false,
     onToggleMoveOnly: () -> Unit = {},
+    onOpenCreativeFx: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -170,6 +172,13 @@ fun SelectionActionStrip(
                     tint = TrimAccentAmber,
                     tag = "sel_opacity_btn",
                     onClick = onCycleOpacity,
+                )
+                StripChip(
+                    label = "FX",
+                    icon = Icons.Rounded.AutoFixHigh,
+                    tint = TrimAccentAmber,
+                    tag = "sel_creative_fx_btn",
+                    onClick = onOpenCreativeFx,
                 )
                 QUICK_RECOLOR_SWATCHES.forEach { argb ->
                     Box(

@@ -48,9 +48,11 @@ import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Flare
+import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.FormatColorFill
 import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.Gradient
+import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.HorizontalRule
 import androidx.compose.material.icons.rounded.Image
@@ -69,6 +71,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Transform
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Analytics
@@ -122,6 +125,7 @@ import com.example.R
 import com.example.data.model.BrushStyle
 import com.example.data.model.DrawingTool
 import com.example.data.model.GradientStyle
+import com.example.data.model.LayerEffectConfig
 import com.example.data.model.SelectMode
 import com.example.data.model.ShapeKind
 import com.example.ui.theme.BrandPink
@@ -138,6 +142,7 @@ enum class BottomBarCategory(val label: String) {
     COLOR("Color"),
     ASSET("Asset"),
     STAGE("Stage"),
+    FX("Effects/FX"),
     TIMELINE("Timeline"),
     MEDIA("Media"),
 }
@@ -183,6 +188,14 @@ fun StudioBottomBar(
     onOpenAiAssetGenerator: () -> Unit = {},
     onOpenText: () -> Unit,
     onOpenLayerFx: () -> Unit,
+    onOpenFxAdjust: () -> Unit = {},
+    onOpenFxEnhance: () -> Unit = {},
+    onOpenFxPerspective: () -> Unit = {},
+    onOpenFxDispersion: () -> Unit = {},
+    onOpenFxReflection: () -> Unit = {},
+    onOpenFxOptics: () -> Unit = {},
+    activeEffects: LayerEffectConfig = LayerEffectConfig(),
+    hasFxKeyframes: Boolean = false,
     onOpenLayers: () -> Unit,
     onOpenXSheet: () -> Unit,
     onOpenStoryboard: () -> Unit,
@@ -324,13 +337,23 @@ fun StudioBottomBar(
                         RootCategoryButton(
                             label = "Stage",
                             icon = Icons.Rounded.Layers,
-                            selected = activeTool == DrawingTool.LAYERS ||
+                            selected = (activeTool == DrawingTool.LAYERS && !showLayerFxMode) ||
                                 activeTool == DrawingTool.ONION ||
                                 activeTool == DrawingTool.GUIDES ||
                                 activeTool == DrawingTool.CAMERA,
                             highlighted = highlightedToolId == "cat_stage",
                             testTag = "cat_stage",
                             onClick = { activeCategory = BottomBarCategory.STAGE },
+                        )
+                        val hasActiveFx = !activeEffects.isDefault || hasFxKeyframes
+                        RootCategoryButton(
+                            label = "Effects/FX",
+                            icon = Icons.Rounded.AutoFixHigh,
+                            selected = (activeTool == DrawingTool.LAYERS && showLayerFxMode) || hasActiveFx,
+                            swatchColor = if (hasActiveFx) Color(0xFFFFB800) else null,
+                            highlighted = highlightedToolId == "cat_fx",
+                            testTag = "cat_fx",
+                            onClick = { activeCategory = BottomBarCategory.FX },
                         )
                         RootCategoryButton(
                             label = "Timeline",
@@ -435,6 +458,13 @@ fun StudioBottomBar(
                     onOpenAiTextFx = onOpenAiTextFx,
                     onRotateSelectedText = onRotateSelectedText,
                     onDuplicateSelectedText = onDuplicateSelectedText,
+                    activeEffects = activeEffects,
+                    onOpenFxAdjust = onOpenFxAdjust,
+                    onOpenFxEnhance = onOpenFxEnhance,
+                    onOpenFxPerspective = onOpenFxPerspective,
+                    onOpenFxDispersion = onOpenFxDispersion,
+                    onOpenFxReflection = onOpenFxReflection,
+                    onOpenFxOptics = onOpenFxOptics,
                 )
 
                 ScrollableBarStrip(
@@ -535,6 +565,13 @@ private fun buildSubActions(
     onOpenAiTextFx: () -> Unit,
     onRotateSelectedText: () -> Unit,
     onDuplicateSelectedText: () -> Unit,
+    activeEffects: LayerEffectConfig,
+    onOpenFxAdjust: () -> Unit,
+    onOpenFxEnhance: () -> Unit,
+    onOpenFxPerspective: () -> Unit,
+    onOpenFxDispersion: () -> Unit,
+    onOpenFxReflection: () -> Unit,
+    onOpenFxOptics: () -> Unit,
 ): List<SubBarAction> = when (category) {
     BottomBarCategory.DRAW -> buildList {
         add(
@@ -720,14 +757,8 @@ private fun buildSubActions(
         SubBarAction("stg_layers", "Layers", Icons.Rounded.Layers, activeTool == DrawingTool.LAYERS && !showLayerFxMode) {
             onOpenLayers()
         },
-        SubBarAction("stg_fx", "Layer FX", Icons.Rounded.Tune, activeTool == DrawingTool.LAYERS && showLayerFxMode) {
-            onOpenLayerFx()
-        },
         SubBarAction("stg_rig", "Rig", Icons.Rounded.Timeline, false) {
             onOpenRig()
-        },
-        SubBarAction("stg_particles", "Particles", Icons.Rounded.AutoAwesome, false) {
-            onOpenParticles()
         },
         SubBarAction("stg_onion", "Onion", ImageVector.vectorResource(R.drawable.ic_onion_skin), activeTool == DrawingTool.ONION) {
             onSelectTool(DrawingTool.ONION)
@@ -747,7 +778,76 @@ private fun buildSubActions(
         SubBarAction("stg_radial", "Wheel", Icons.Rounded.TouchApp, false) {
             onToggleRadialMenu()
         },
-        SubBarAction("stg_look", "Look", Icons.Rounded.AutoFixHigh, false) {
+        SubBarAction("stg_cycle", "Cycle", Icons.Rounded.DirectionsRun, false) {
+            onOpenCycleGuide()
+        },
+        SubBarAction("stg_cleanup", "Cleanup", Icons.Rounded.CleaningServices, false) {
+            onOpenLayerCleanup()
+        },
+    )
+    BottomBarCategory.FX -> listOf(
+        SubBarAction(
+            id = "fx_adjust",
+            label = "Adjust",
+            icon = Icons.Rounded.Tune,
+            selected = activeEffects.hasAdjust,
+            accentTint = Color(0xFFFFB800),
+        ) {
+            onOpenFxAdjust()
+        },
+        SubBarAction(
+            id = "fx_enhance",
+            label = "Enhance",
+            icon = Icons.Rounded.AutoAwesome,
+            selected = activeEffects.hasEnhance,
+            accentTint = Color(0xFFFFB800),
+        ) {
+            onOpenFxEnhance()
+        },
+        SubBarAction(
+            id = "fx_perspective",
+            label = "Perspective",
+            icon = Icons.Rounded.Transform,
+            selected = activeEffects.hasPerspective,
+            accentTint = OnionPrevBlue,
+        ) {
+            onOpenFxPerspective()
+        },
+        SubBarAction(
+            id = "fx_dispersion",
+            label = "Disperse",
+            icon = Icons.Rounded.Grain,
+            selected = activeEffects.hasDispersion,
+            accentTint = BrandPink,
+        ) {
+            onOpenFxDispersion()
+        },
+        SubBarAction(
+            id = "fx_reflection",
+            label = "Reflect",
+            icon = Icons.Rounded.Flip,
+            selected = activeEffects.hasReflection,
+            accentTint = OnionPrevBlue,
+        ) {
+            onOpenFxReflection()
+        },
+        SubBarAction(
+            id = "fx_optics",
+            label = "Optics",
+            icon = Icons.Rounded.BlurOn,
+            selected = activeEffects.hasExtras || activeEffects.glowRadius > 0f || activeEffects.hasShadow,
+        ) {
+            onOpenFxOptics()
+        },
+        SubBarAction(
+            id = "stg_fx",
+            label = "Layer FX",
+            icon = Icons.Rounded.Layers,
+            selected = activeTool == DrawingTool.LAYERS && showLayerFxMode,
+        ) {
+            onOpenLayerFx()
+        },
+        SubBarAction("stg_look", "Look", Icons.Rounded.MovieFilter, false) {
             onOpenFinishing()
         },
         SubBarAction("stg_burst", "Burst", Icons.Rounded.Bolt, false) {
@@ -756,11 +856,8 @@ private fun buildSubActions(
         SubBarAction("stg_cel", "Cel Shade", Icons.Rounded.WbSunny, false) {
             onOpenCelShade()
         },
-        SubBarAction("stg_cycle", "Cycle", Icons.Rounded.DirectionsRun, false) {
-            onOpenCycleGuide()
-        },
-        SubBarAction("stg_cleanup", "Cleanup", Icons.Rounded.CleaningServices, false) {
-            onOpenLayerCleanup()
+        SubBarAction("stg_particles", "Particles", Icons.Rounded.AutoFixHigh, false) {
+            onOpenParticles()
         },
     )
     BottomBarCategory.TIMELINE -> listOf(

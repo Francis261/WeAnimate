@@ -1681,15 +1681,21 @@ object CanvasRenderer {
         if (!hasGradient && !hasStaticImg && !hasFrameImg && frame.elements.isEmpty() && activeStrokes.isEmpty()) return
 
         val alphaInt = (alphaMultiplier.coerceIn(0f, 1f) * 255f).toInt()
-        val hasEffects = tintColorArgb == null && !layer.effects.isDefault
+        val activeFx = CreativeEffectsEngine.resolveLayerEffectsAtFrame(layer, frameIndex)
+        val effAdj = CreativeEffectsEngine.resolveEffectiveAdjust(activeFx)
+        val hasEffects = tintColorArgb == null && !activeFx.isDefault
+        val needsCreativeBmpPipeline = tintColorArgb == null &&
+            (CreativeEffectsEngine.needsBitmapPipeline(activeFx) ||
+                activeFx.hasReflection ||
+                activeFx.hasDispersion)
         val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             alpha = alphaInt
             if (tintColorArgb != null) {
                 colorFilter = PorterDuffColorFilter(tintColorArgb.toInt(), PorterDuff.Mode.SRC_IN)
             } else {
                 applyBlendMode(this, layer.blendMode)
-                if (hasEffects && hasColorGrade(layer.effects)) {
-                    colorFilter = buildColorEffectFilter(layer.effects)
+                if (hasEffects && !needsCreativeBmpPipeline && effAdj.hasColorMatrix) {
+                    colorFilter = buildColorEffectFilter(activeFx)
                 }
             }
         }
@@ -1711,8 +1717,35 @@ object CanvasRenderer {
             if (imgPath != null) {
                 loadBitmapCached(imgPath)?.let { bmp ->
                     val dest = calculateCenterCropRect(bmp.width, bmp.height, width, height)
-                    val ip = Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = alphaInt }
-                    canvas.drawBitmap(bmp, null, dest, ip)
+                    val ip = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                        alpha = alphaInt
+                        if (hasEffects && !needsCreativeBmpPipeline && effAdj.hasColorMatrix) {
+                            colorFilter = buildColorEffectFilter(activeFx)
+                        }
+                    }
+                    if (needsCreativeBmpPipeline) {
+                        val processedImg = CreativeEffectsEngine.processBitmap(
+                            bmp,
+                            activeFx,
+                            includeColorMatrix = true,
+                            includePerspective = true,
+                        )
+                        if (activeFx.hasReflection) {
+                            CreativeEffectsEngine.drawReflectionOfBitmap(
+                                canvas = canvas,
+                                sourceBmp = processedImg,
+                                boundsNorm = RectF(0f, 0f, 1f, 1f),
+                                fx = activeFx,
+                                width = width,
+                                height = height,
+                                alphaMultiplier = alphaMultiplier,
+                            )
+                        }
+                        canvas.drawBitmap(processedImg, null, dest, ip)
+                        if (processedImg !== bmp) processedImg.recycle()
+                    } else {
+                        canvas.drawBitmap(bmp, null, dest, ip)
+                    }
                 }
             }
         }
@@ -1724,12 +1757,12 @@ object CanvasRenderer {
         } else null
 
         // Non-destructive offset drop shadow pass behind the layer
-        if (tintColorArgb == null && layer.effects.hasShadow) {
+        if (tintColorArgb == null && activeFx.hasShadow) {
             val baseScale = min(width, height)
-            val blurPx = (layer.effects.shadowBlur / 720f * baseScale).coerceIn(0f, 40f)
-            val offX = layer.effects.shadowOffsetX * width
-            val offY = layer.effects.shadowOffsetY * height
-            val shadowColor = layer.effects.shadowColorArgb.toInt()
+            val blurPx = (activeFx.shadowBlur / 720f * baseScale).coerceIn(0f, 40f)
+            val offX = activeFx.shadowOffsetX * width
+            val offY = activeFx.shadowOffsetY * height
+            val shadowColor = activeFx.shadowColorArgb.toInt()
             val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 alpha = ((Color.alpha(shadowColor) / 255f) * alphaMultiplier.coerceIn(0f, 1f) * 255f).toInt()
                 colorFilter = PorterDuffColorFilter(shadowColor, PorterDuff.Mode.SRC_IN)
@@ -1757,13 +1790,13 @@ object CanvasRenderer {
             }
         }
 
-        // Non-destructive soft glow halo pass behind the layer
-        if (tintColorArgb == null && layer.effects.glowRadius > 0.2f) {
+        // Non-destructive soft glow halo pass behind the layer (also driven by Enhance SOFT_GLOW preset)
+        if (tintColorArgb == null && effAdj.glowRadius > 0.2f) {
             val baseScale = min(width, height)
-            val blurPx = (layer.effects.glowRadius / 720f * baseScale).coerceIn(1f, 36f)
+            val blurPx = (effAdj.glowRadius / 720f * baseScale).coerceIn(1f, 36f)
             val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 alpha = (alphaMultiplier.coerceIn(0f, 1f) * 180f).toInt()
-                colorFilter = PorterDuffColorFilter(layer.effects.glowColorArgb.toInt(), PorterDuff.Mode.SRC_IN)
+                colorFilter = PorterDuffColorFilter(activeFx.glowColorArgb.toInt(), PorterDuff.Mode.SRC_IN)
                 maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
             }
             val glowSave = canvas.saveLayer(0f, 0f, width, height, glowPaint)
@@ -1806,7 +1839,113 @@ object CanvasRenderer {
                 frame.elements.any { (it.brushStyle == BrushStyle.BLUR_BRUSH || it.brushStyle == BrushStyle.SMUDGE) && !it.isEraser && it.points.isNotEmpty() } ||
                     activeStrokes.any { (it.brushStyle == BrushStyle.BLUR_BRUSH || it.brushStyle == BrushStyle.SMUDGE) && !it.isEraser && it.points.isNotEmpty() }
                 )
-            if (hasFxStroke && width >= 4f && height >= 4f) {
+            if (needsCreativeBmpPipeline && width >= 4f && height >= 4f) {
+                val bmpW = width.toInt().coerceIn(4, 1440)
+                val bmpH = height.toInt().coerceIn(4, 1440)
+                val scaleX = bmpW.toFloat() / width
+                val scaleY = bmpH.toFloat() / height
+                val workBmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                val workCanvas = Canvas(workBmp)
+                var elementsBoundsNorm: RectF? = null
+                workCanvas.save()
+                workCanvas.scale(scaleX, scaleY)
+                val activeTagFxMap = if (tintColorArgb == null && layer.tagEffectRules.isNotEmpty()) {
+                    layer.tagEffectRules
+                        .filter { it.frameIndex == frameIndex && !it.effects.isDefault }
+                        .associate { it.tagId to it.effects }
+                } else emptyMap()
+                try {
+                    if (activeTagFxMap.isNotEmpty() && frame.elements.any { it.trackerTagId in activeTagFxMap }) {
+                        drawElementsWithTagFx(
+                            targetCanvas = workCanvas,
+                            elements = frame.elements,
+                            activeTagFx = activeTagFxMap,
+                            width = width,
+                            height = height,
+                            baseScale = baseScale,
+                        )
+                        for (el in frame.elements) {
+                            if (!el.isHidden && !el.isEraser) {
+                                computeElementBounds(el)?.let { b ->
+                                    elementsBoundsNorm = if (elementsBoundsNorm == null) RectF(b) else elementsBoundsNorm!!.also { it.union(b) }
+                                }
+                            }
+                            if (el.id in selectedElementIds) {
+                                selectedCount++
+                                if (el.isLocked) anySelectedLocked = true
+                                if (el.groupId != null) anySelectedGrouped = true
+                                singleSelectedText = if (selectedCount == 1 && el.textContent != null) el else null
+                                computeElementBounds(el)?.let { b ->
+                                    unionBounds = if (unionBounds == null) RectF(b) else unionBounds!!.also { it.union(b) }
+                                }
+                            }
+                        }
+                    } else {
+                        for (el in frame.elements) {
+                            if (!el.isHidden) {
+                                when {
+                                    el.brushStyle == BrushStyle.BLUR_BRUSH && !el.isEraser && el.points.isNotEmpty() ->
+                                        applySoftBlurStroke(workCanvas, workBmp, el, width, height, baseScale, scaleX, scaleY)
+                                    el.brushStyle == BrushStyle.SMUDGE && !el.isEraser && el.points.size >= 2 ->
+                                        applyPixelSmudgeStroke(workCanvas, workBmp, el, width, height, baseScale, scaleX, scaleY)
+                                    else ->
+                                        drawElement(workCanvas, el, width, height, baseScale, false)
+                                }
+                                if (!el.isEraser) {
+                                    computeElementBounds(el)?.let { b ->
+                                        elementsBoundsNorm = if (elementsBoundsNorm == null) RectF(b) else elementsBoundsNorm!!.also { it.union(b) }
+                                    }
+                                }
+                            }
+                            if (el.id in selectedElementIds) {
+                                selectedCount++
+                                if (el.isLocked) anySelectedLocked = true
+                                if (el.groupId != null) anySelectedGrouped = true
+                                singleSelectedText = if (selectedCount == 1 && el.textContent != null) el else null
+                                computeElementBounds(el)?.let { b ->
+                                    unionBounds = if (unionBounds == null) RectF(b) else unionBounds!!.also { it.union(b) }
+                                }
+                            }
+                        }
+                    }
+                    for (live in activeStrokes) {
+                        when {
+                            live.brushStyle == BrushStyle.BLUR_BRUSH && !live.isEraser && live.points.isNotEmpty() ->
+                                applySoftBlurStroke(workCanvas, workBmp, live, width, height, baseScale, scaleX, scaleY)
+                            live.brushStyle == BrushStyle.SMUDGE && !live.isEraser && live.points.size >= 2 ->
+                                applyPixelSmudgeStroke(workCanvas, workBmp, live, width, height, baseScale, scaleX, scaleY)
+                            else ->
+                                drawElement(workCanvas, live, width, height, baseScale, false)
+                        }
+                    }
+                } finally {
+                    workCanvas.restore()
+                }
+                val processedBmp = CreativeEffectsEngine.processBitmap(
+                    src = workBmp,
+                    fx = activeFx,
+                    includeColorMatrix = true,
+                    includePerspective = true,
+                )
+                if (activeFx.hasReflection) {
+                    CreativeEffectsEngine.drawReflectionOfBitmap(
+                        canvas = canvas,
+                        sourceBmp = processedBmp,
+                        boundsNorm = elementsBoundsNorm,
+                        fx = activeFx,
+                        width = width,
+                        height = height,
+                        alphaMultiplier = 1f,
+                    )
+                }
+                canvas.drawBitmap(processedBmp, null, RectF(0f, 0f, width, height), null)
+                if (activeFx.hasDispersion) {
+                    val particles = CreativeEffectsEngine.generateDispersionParticles(frame.elements, activeFx)
+                    CreativeEffectsEngine.drawDispersionParticles(canvas, particles, width, height, 1f)
+                }
+                if (processedBmp !== workBmp) processedBmp.recycle()
+                workBmp.recycle()
+            } else if (hasFxStroke && width >= 4f && height >= 4f) {
                 val bmpW = width.toInt().coerceIn(4, 1440)
                 val bmpH = height.toInt().coerceIn(4, 1440)
                 val scaleX = bmpW.toFloat() / width
@@ -1876,20 +2015,47 @@ object CanvasRenderer {
                     liveBmp.recycle()
                 }
             } else {
-                for (el in frame.elements) {
-                    drawElement(canvas, el, width, height, baseScale, tintColorArgb != null)
-                    if (el.id in selectedElementIds) {
-                        selectedCount++
-                        if (el.isLocked) anySelectedLocked = true
-                        if (el.groupId != null) anySelectedGrouped = true
-                        if (selectedCount == 1 && el.textContent != null) {
-                            singleSelectedText = el
-                        } else {
-                            singleSelectedText = null
+                val activeTagFxMap = if (tintColorArgb == null && layer.tagEffectRules.isNotEmpty()) {
+                    layer.tagEffectRules
+                        .filter { it.frameIndex == frameIndex && !it.effects.isDefault }
+                        .associate { it.tagId to it.effects }
+                } else emptyMap()
+                if (activeTagFxMap.isNotEmpty() && frame.elements.any { it.trackerTagId in activeTagFxMap }) {
+                    drawElementsWithTagFx(
+                        targetCanvas = canvas,
+                        elements = frame.elements,
+                        activeTagFx = activeTagFxMap,
+                        width = width,
+                        height = height,
+                        baseScale = baseScale,
+                    )
+                    for (el in frame.elements) {
+                        if (el.id in selectedElementIds) {
+                            selectedCount++
+                            if (el.isLocked) anySelectedLocked = true
+                            if (el.groupId != null) anySelectedGrouped = true
+                            singleSelectedText = if (selectedCount == 1 && el.textContent != null) el else null
+                            computeElementBounds(el)?.let { b ->
+                                unionBounds = if (unionBounds == null) RectF(b) else unionBounds!!.also { it.union(b) }
+                            }
                         }
-                        val b = computeElementBounds(el)
-                        if (b != null) {
-                            unionBounds = if (unionBounds == null) RectF(b) else unionBounds.also { it.union(b) }
+                    }
+                } else {
+                    for (el in frame.elements) {
+                        drawElement(canvas, el, width, height, baseScale, tintColorArgb != null)
+                        if (el.id in selectedElementIds) {
+                            selectedCount++
+                            if (el.isLocked) anySelectedLocked = true
+                            if (el.groupId != null) anySelectedGrouped = true
+                            if (selectedCount == 1 && el.textContent != null) {
+                                singleSelectedText = el
+                            } else {
+                                singleSelectedText = null
+                            }
+                            val b = computeElementBounds(el)
+                            if (b != null) {
+                                unionBounds = if (unionBounds == null) RectF(b) else unionBounds.also { it.union(b) }
+                            }
                         }
                     }
                 }
@@ -2282,51 +2448,10 @@ object CanvasRenderer {
     }
 
     private fun hasColorGrade(fx: LayerEffectConfig): Boolean =
-        fx.brightness != 0f || fx.contrast != 1f || fx.saturation != 1f || fx.hueShiftDeg != 0f
+        CreativeEffectsEngine.resolveEffectiveAdjust(fx).hasColorMatrix
 
-    private fun buildColorEffectFilter(fx: LayerEffectConfig): ColorMatrixColorFilter {
-        val result = ColorMatrix()
-
-        // Saturation
-        if (fx.saturation != 1f) {
-            val sat = ColorMatrix()
-            sat.setSaturation(fx.saturation.coerceIn(0f, 2.5f))
-            result.postConcat(sat)
-        }
-
-        // Hue shift via RGB luminance rotation approximation
-        if (fx.hueShiftDeg != 0f) {
-            val rad = Math.toRadians(fx.hueShiftDeg.toDouble())
-            val cosV = cos(rad).toFloat()
-            val sinV = sin(rad).toFloat()
-            val lumR = 0.213f
-            val lumG = 0.715f
-            val lumB = 0.072f
-            val hue = ColorMatrix(
-                floatArrayOf(
-                    lumR + cosV * (1f - lumR) + sinV * (-lumR), lumG + cosV * (-lumG) + sinV * (-lumG), lumB + cosV * (-lumB) + sinV * (1f - lumB), 0f, 0f,
-                    lumR + cosV * (-lumR) + sinV * 0.143f, lumG + cosV * (1f - lumG) + sinV * 0.140f, lumB + cosV * (-lumB) + sinV * (-0.283f), 0f, 0f,
-                    lumR + cosV * (-lumR) + sinV * (-(1f - lumR)), lumG + cosV * (-lumG) + sinV * lumG, lumB + cosV * (1f - lumB) + sinV * lumB, 0f, 0f,
-                    0f, 0f, 0f, 1f, 0f,
-                )
-            )
-            result.postConcat(hue)
-        }
-
-        // Contrast & Brightness
-        val c = fx.contrast.coerceIn(0.2f, 2.5f)
-        val t = (-0.5f * c + 0.5f) * 255f + fx.brightness.coerceIn(-120f, 120f)
-        val bc = ColorMatrix(
-            floatArrayOf(
-                c, 0f, 0f, 0f, t,
-                0f, c, 0f, 0f, t,
-                0f, 0f, c, 0f, t,
-                0f, 0f, 0f, 1f, 0f,
-            )
-        )
-        result.postConcat(bc)
-        return ColorMatrixColorFilter(result)
-    }
+    private fun buildColorEffectFilter(fx: LayerEffectConfig): ColorMatrixColorFilter =
+        CreativeEffectsEngine.buildColorFilter(fx)
 
     fun drawWatermark(bitmap: Bitmap, text: String) {
         val clean = text.trim()
@@ -2761,5 +2886,106 @@ object CanvasRenderer {
         }
         targetCanvas.drawBitmap(work, Rect(0, 0, dw, dh), dstRect, replacePaint)
         work.recycle()
+    }
+
+    /**
+     * Renders [elements] in exact original z-order, routing contiguous runs of elements that
+     * carry an active [com.example.data.model.TagEffectRule] through [CreativeEffectsEngine]
+     * so live tag FX stay completely non-destructive and lossless across frames.
+     */
+    private fun drawElementsWithTagFx(
+        targetCanvas: Canvas,
+        elements: List<StrokeElement>,
+        activeTagFx: Map<String, com.example.data.model.LayerEffectConfig>,
+        width: Float,
+        height: Float,
+        baseScale: Float,
+    ) {
+        if (width < 4f || height < 4f) {
+            elements.forEach { drawElement(targetCanvas, it, width, height, baseScale, false) }
+            return
+        }
+        val bmpW = width.toInt().coerceIn(4, 1280)
+        val bmpH = height.toInt().coerceIn(4, 1280)
+        val sx = bmpW.toFloat() / width
+        val sy = bmpH.toFloat() / height
+        val dst = RectF(0f, 0f, width, height)
+
+        var idx = 0
+        while (idx < elements.size) {
+            val el = elements[idx]
+            val tagId = el.trackerTagId
+            val fx = if (tagId != null) activeTagFx[tagId] else null
+            if (fx == null || fx.isDefault) {
+                drawElement(targetCanvas, el, width, height, baseScale, false)
+                idx++
+                continue
+            }
+            val run = ArrayList<StrokeElement>()
+            while (idx < elements.size && elements[idx].trackerTagId == tagId) {
+                run.add(elements[idx])
+                idx++
+            }
+            val visibleRun = run.filter { !it.isHidden }
+            if (visibleRun.isEmpty()) continue
+
+            val runBmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            val runCanvas = Canvas(runBmp)
+            runCanvas.save()
+            runCanvas.scale(sx, sy)
+            var runBounds: RectF? = null
+            for (rEl in visibleRun) {
+                drawElement(runCanvas, rEl, width, height, baseScale, false)
+                if (!rEl.isEraser) {
+                    computeElementBounds(rEl)?.let { b ->
+                        runBounds = if (runBounds == null) RectF(b) else runBounds!!.also { it.union(b) }
+                    }
+                }
+            }
+            runCanvas.restore()
+
+            val processed = CreativeEffectsEngine.processBitmap(
+                src = runBmp,
+                fx = fx,
+                includeColorMatrix = true,
+                includePerspective = true,
+            )
+            if (fx.hasReflection) {
+                CreativeEffectsEngine.drawReflectionOfBitmap(
+                    canvas = targetCanvas,
+                    sourceBmp = processed,
+                    boundsNorm = runBounds,
+                    fx = fx,
+                    width = width,
+                    height = height,
+                    alphaMultiplier = 1f,
+                )
+            }
+            if (fx.hasShadow) {
+                val blurRad = (fx.shadowBlur * (width / 720f)).coerceAtLeast(1f)
+                val shPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    colorFilter = PorterDuffColorFilter(fx.shadowColorArgb.toInt(), PorterDuff.Mode.SRC_IN)
+                    maskFilter = BlurMaskFilter(blurRad, BlurMaskFilter.Blur.NORMAL)
+                }
+                val ox = fx.shadowOffsetX * width
+                val oy = fx.shadowOffsetY * height
+                targetCanvas.drawBitmap(processed, null, RectF(ox, oy, width + ox, height + oy), shPaint)
+            }
+            if (fx.glowRadius > 0.2f) {
+                val glowRad = (fx.glowRadius * (width / 720f)).coerceAtLeast(1f)
+                val glPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    colorFilter = PorterDuffColorFilter(fx.glowColorArgb.toInt(), PorterDuff.Mode.SRC_IN)
+                    maskFilter = BlurMaskFilter(glowRad, BlurMaskFilter.Blur.NORMAL)
+                }
+                targetCanvas.drawBitmap(processed, null, dst, glPaint)
+            }
+            targetCanvas.drawBitmap(processed, null, dst, null)
+            if (fx.hasDispersion) {
+                val particles = CreativeEffectsEngine.generateDispersionParticles(visibleRun, fx)
+                CreativeEffectsEngine.drawDispersionParticles(targetCanvas, particles, width, height, 1f)
+            }
+            if (processed !== runBmp && !processed.isRecycled) processed.recycle()
+            runBmp.recycle()
+        }
     }
 }

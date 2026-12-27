@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.FormatColorFill
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.Gradient
+import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.History
@@ -75,6 +76,7 @@ import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Transform
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Videocam
@@ -298,18 +300,27 @@ fun buildStudioToolCatalog(): List<ToolSearchEntry> = listOf(
     // Stage & Guides
     ToolSearchEntry("stg_onion", "Onion Skin", "Stage", "Show ghosted previous & next frames", listOf("ghost", "trace", "previous", "next", "onion"), BottomBarCategory.STAGE, iconRes = R.drawable.ic_onion_skin, accent = OnionPrevBlue),
     ToolSearchEntry("stg_layers", "Layers", "Stage", "Add, reorder, blend & lock layers", listOf("stack", "blend", "mask", "alpha"), BottomBarCategory.STAGE, Icons.Rounded.Layers),
-    ToolSearchEntry("stg_fx", "Layer FX", "Stage", "Drop shadow, glow & color grading", listOf("shadow", "grade", "filter"), BottomBarCategory.STAGE, Icons.Rounded.Tune),
     ToolSearchEntry("stg_guides", "Guides", "Stage", "Ruler, Ellipse & 1-pt / 2-pt Perspective guides", listOf("perspective", "ellipse", "horizon", "vp", "snap"), BottomBarCategory.STAGE, Icons.Rounded.Straighten, accent = OnionPrevBlue),
     ToolSearchEntry("stg_cam", "Camera", "Stage", "Animate camera zoom, pan & rotation keyframes", listOf("zoom", "pan", "viewfinder", "shot"), BottomBarCategory.STAGE, Icons.Rounded.Videocam),
     ToolSearchEntry("stg_rig", "Puppet Rig", "Stage", "Connect parent-child bones for limb animation", listOf("bone", "skeleton", "pivot", "joint"), BottomBarCategory.STAGE, Icons.Rounded.Timeline),
-    ToolSearchEntry("stg_particles", "Particles & Weather", "Stage", "Add rain, snow, sparks & dust bursts", listOf("rain", "snow", "spark", "fx"), BottomBarCategory.STAGE, Icons.Rounded.AutoAwesome),
     ToolSearchEntry("stg_heatmap", "Motion Heatmap", "Stage", "Visualize movement intensity across frames", listOf("speed", "arc", "motion"), BottomBarCategory.STAGE, Icons.Rounded.Whatshot),
     ToolSearchEntry("stg_mini", "Mini Preview", "Stage", "Floating live loop playback window", listOf("pip", "loop preview"), BottomBarCategory.STAGE, Icons.Rounded.PictureInPictureAlt),
-    ToolSearchEntry("stg_look", "Finishing Look", "Stage", "Cinematic tint, vignette & film grain", listOf("vignette", "grain", "grade"), BottomBarCategory.STAGE, Icons.Rounded.AutoFixHigh),
-    ToolSearchEntry("stg_burst", "Action Burst", "Stage", "Generate speed lines & impact flashes", listOf("impact", "anime", "speed lines"), BottomBarCategory.STAGE, Icons.Rounded.Bolt),
-    ToolSearchEntry("stg_cel", "Cel Shade", "Stage", "Add crisp toon lighting & rim shadows", listOf("shading", "toon", "light"), BottomBarCategory.STAGE, Icons.Rounded.WbSunny),
     ToolSearchEntry("stg_cycle", "Cycle Guide", "Stage", "Walk, run & bounce pose templates", listOf("walk", "run", "reference"), BottomBarCategory.STAGE, Icons.Rounded.DirectionsRun),
     ToolSearchEntry("stg_cleanup", "Layer Cleanup", "Stage", "Merge, flatten & trim empty frames", listOf("merge", "flatten", "trim"), BottomBarCategory.STAGE, Icons.Rounded.CleaningServices),
+
+    // Effects/FX
+    ToolSearchEntry("cat_fx", "Effects/FX", "Effects/FX", "Open all Adjust, Enhance, Perspective, Disperse, Reflect & FX tools", listOf("fx", "effects", "studio", "filter", "grade"), BottomBarCategory.FX, Icons.Rounded.AutoFixHigh, accent = Color(0xFFFFB800)),
+    ToolSearchEntry("fx_adjust", "Adjust Colors & Tone", "Effects/FX", "Brightness, contrast, clarity, saturation, shadows, highlights, temp & hue", listOf("adjust", "brightness", "contrast", "clarity", "saturation", "shadow", "highlights", "temp", "temperature", "warmth", "hue", "color"), BottomBarCategory.FX, Icons.Rounded.Tune, accent = Color(0xFFFFB800)),
+    ToolSearchEntry("fx_enhance", "Enhance & Presets", "Effects/FX", "One-tap Auto, Vivid, Crisp Ink, Warm, Cool, Dreamy & Noir looks", listOf("enhance", "auto", "preset", "filter", "vivid", "noir", "cinematic", "polish"), BottomBarCategory.FX, Icons.Rounded.AutoAwesome, accent = Color(0xFFFFB800)),
+    ToolSearchEntry("fx_perspective", "Perspective Warp", "Effects/FX", "3D keystone tilt, skew & permanent vector selection warp", listOf("perspective", "tilt", "skew", "warp", "distort", "keystone", "3d"), BottomBarCategory.FX, Icons.Rounded.Transform, accent = OnionPrevBlue),
+    ToolSearchEntry("fx_dispersion", "Dispersion / Shatter", "Effects/FX", "Break drawings into drifting shards, dust, pixels or sparks", listOf("dispersion", "dispension", "shatter", "scatter", "disintegrate", "particles", "dust", "shards"), BottomBarCategory.FX, Icons.Rounded.Grain, accent = BrandPink),
+    ToolSearchEntry("fx_reflection", "Mirror Reflection", "Effects/FX", "Glossy mirror reflection with fade, blur & water ripples", listOf("reflection", "mirror", "water", "ripple", "gloss", "shadow reflection"), BottomBarCategory.FX, Icons.Rounded.Flip, accent = OnionPrevBlue),
+    ToolSearchEntry("fx_optics", "Optics, Glow & Shadow", "Effects/FX", "Neon glow, drop shadow, vignette, chromatic shift & pixelate", listOf("optics", "glow", "shadow", "vignette", "chromatic", "pixelate", "blur"), BottomBarCategory.FX, Icons.Rounded.BlurOn),
+    ToolSearchEntry("stg_fx", "Layer FX Inspector", "Effects/FX", "Quick side-dock controls for layer shadow, glow & grade", listOf("shadow", "grade", "filter", "layer fx"), BottomBarCategory.FX, Icons.Rounded.Layers),
+    ToolSearchEntry("stg_look", "Finishing Look", "Effects/FX", "Cinematic tint, vignette & film grain", listOf("vignette", "grain", "grade"), BottomBarCategory.FX, Icons.Rounded.MovieFilter),
+    ToolSearchEntry("stg_burst", "Action Burst", "Effects/FX", "Generate speed lines & impact flashes", listOf("impact", "anime", "speed lines"), BottomBarCategory.FX, Icons.Rounded.Bolt),
+    ToolSearchEntry("stg_cel", "Cel Shade", "Effects/FX", "Add crisp toon lighting & rim shadows", listOf("shading", "toon", "light"), BottomBarCategory.FX, Icons.Rounded.WbSunny),
+    ToolSearchEntry("stg_particles", "Particles & Weather", "Effects/FX", "Add rain, snow, sparks & dust bursts", listOf("rain", "snow", "spark", "fx"), BottomBarCategory.FX, Icons.Rounded.AutoFixHigh),
 
     // Timeline & Frames
     ToolSearchEntry("tl_clone_frame", "Clone / Duplicate Frame", "Timeline", "Create an editable duplicate of this frame", listOf("clone", "duplicate", "copy frame", "repeat frame"), null, Icons.Rounded.ControlPointDuplicate, accent = OnionPrevBlue),

@@ -246,6 +246,8 @@ import com.example.engine.ProjectBackupManager
 import kotlinx.coroutines.launch
 import com.example.ui.components.AddTextElementDialog
 import com.example.ui.components.ColorPickerDialog
+import com.example.ui.components.CreativeFxStudioDialog
+import com.example.ui.components.CreativeFxTab
 import com.example.ui.components.ExportAnimationDialog
 import com.example.ui.components.ExposureSheetDialog
 import com.example.ui.components.FrameThumbnailCanvas
@@ -436,6 +438,8 @@ fun EditorScreen(
     var framesToAssetSelectedOnly by remember { mutableStateOf(false) }
     var showCopyMoveDialog by remember { mutableStateOf(false) }
     var copyMoveInitialMove by remember { mutableStateOf(false) }
+    var showCreativeFxDialog by remember { mutableStateOf(false) }
+    var creativeFxInitialTab by remember { mutableStateOf(CreativeFxTab.ADJUST) }
 
     val vdcManager = remember(context) { DrawingControllerManager(context) }
     val vdcStore by vdcManager.store.collectAsStateWithLifecycle()
@@ -846,6 +850,10 @@ fun EditorScreen(
                     onClearSelection = viewModel::clearSelection,
                     moveOnlyActive = state.selectionMoveOnly,
                     onToggleMoveOnly = viewModel::toggleSelectionMoveOnly,
+                    onOpenCreativeFx = {
+                        creativeFxInitialTab = CreativeFxTab.ADJUST
+                        showCreativeFxDialog = true
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -1149,6 +1157,10 @@ fun EditorScreen(
                                     onPickAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
                                     onPickSfx = { sfxPickerLauncher.launch(arrayOf("audio/*")) },
                                     onToggleRecordVoice = onToggleRecordVoiceAction,
+                                    onOpenFullFxStudio = {
+                                        creativeFxInitialTab = CreativeFxTab.ADJUST
+                                        showCreativeFxDialog = true
+                                    },
                                 )
                             },
                             layersContent = {
@@ -1156,7 +1168,7 @@ fun EditorScreen(
                                 if (state.showLayerFxMode && activeLayer != null) {
                                     LayerEffectsInspectorContent(
                                         layerName = activeLayer.name,
-                                        effects = activeLayer.effects,
+                                        effects = com.example.engine.CreativeEffectsEngine.resolveLayerEffectsAtFrame(activeLayer, state.currentFrameIndex),
                                         onUpdateEffects = { transform ->
                                             viewModel.updateLayerEffects(state.activeLayerIndex, transform)
                                         },
@@ -1166,6 +1178,14 @@ fun EditorScreen(
                                         onToggleClipMask = { viewModel.toggleLayerClipMask(state.activeLayerIndex) },
                                         parallaxDepth = activeLayer.parallaxDepth,
                                         onUpdateParallax = { d -> viewModel.updateLayerParallaxDepth(state.activeLayerIndex, d) },
+                                        onOpenFullFxStudio = {
+                                            creativeFxInitialTab = CreativeFxTab.ADJUST
+                                            showCreativeFxDialog = true
+                                        },
+                                        keyframeCount = activeLayer.effectKeyframes.size,
+                                        hasCopiedFx = state.copiedLayerEffects != null,
+                                        onCopyFx = { viewModel.copyLayerEffects(state.activeLayerIndex) },
+                                        onPasteFx = { viewModel.pasteLayerEffects(state.activeLayerIndex) },
                                     )
                                 } else {
                                     LayersInspectorContent(
@@ -1417,6 +1437,10 @@ fun EditorScreen(
                         sfxPickerLauncher.launch(arrayOf("audio/*"))
                     },
                     onToggleRecordVoice = onToggleRecordVoiceAction,
+                    onOpenFullFxStudio = {
+                        creativeFxInitialTab = CreativeFxTab.ADJUST
+                        showCreativeFxDialog = true
+                    },
                 )
 
                 // 4. Playback Transport Bar + Quick-Scrub Slider
@@ -1524,6 +1548,34 @@ fun EditorScreen(
                         viewModel.setShowLayerFxMode(true)
                         viewModel.selectTool(DrawingTool.LAYERS)
                     },
+                    onOpenFxAdjust = {
+                        creativeFxInitialTab = CreativeFxTab.ADJUST
+                        showCreativeFxDialog = true
+                    },
+                    onOpenFxEnhance = {
+                        creativeFxInitialTab = CreativeFxTab.ENHANCE
+                        showCreativeFxDialog = true
+                    },
+                    onOpenFxPerspective = {
+                        creativeFxInitialTab = CreativeFxTab.PERSPECTIVE
+                        showCreativeFxDialog = true
+                    },
+                    onOpenFxDispersion = {
+                        creativeFxInitialTab = CreativeFxTab.DISPERSION
+                        showCreativeFxDialog = true
+                    },
+                    onOpenFxReflection = {
+                        creativeFxInitialTab = CreativeFxTab.REFLECTION
+                        showCreativeFxDialog = true
+                    },
+                    onOpenFxOptics = {
+                        creativeFxInitialTab = CreativeFxTab.MORE
+                        showCreativeFxDialog = true
+                    },
+                    activeEffects = project.layers.getOrNull(state.activeLayerIndex)?.let { activeLayer ->
+                        com.example.engine.CreativeEffectsEngine.resolveLayerEffectsAtFrame(activeLayer, state.currentFrameIndex)
+                    } ?: com.example.data.model.LayerEffectConfig(),
+                    hasFxKeyframes = project.layers.getOrNull(state.activeLayerIndex)?.effectKeyframes?.isNotEmpty() == true,
                     onOpenLayers = {
                         viewModel.setShowLayerFxMode(false)
                         viewModel.selectTool(DrawingTool.LAYERS)
@@ -1765,6 +1817,10 @@ fun EditorScreen(
                         onPickAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
                         onPickSfx = { sfxPickerLauncher.launch(arrayOf("audio/*")) },
                         onToggleRecordVoice = onToggleRecordVoiceAction,
+                        onOpenFullFxStudio = {
+                            creativeFxInitialTab = CreativeFxTab.ADJUST
+                            showCreativeFxDialog = true
+                        },
                     )
                 },
                 modifier = Modifier.fillMaxSize(),
@@ -2003,6 +2059,12 @@ fun EditorScreen(
                 )
             },
             onOpenAiGenerator = viewModel::openAiAssetDialog,
+            savedFxLooks = state.savedFxPresets,
+            onApplyFxLook = { look ->
+                viewModel.applyFxLookFromAssets(look)
+                viewModel.closeAssetSheet()
+            },
+            onDeleteFxLook = viewModel::deleteFxPreset,
             onDismiss = viewModel::closeAssetSheet,
         )
     }
@@ -2667,6 +2729,106 @@ fun EditorScreen(
         null -> Unit
     }
 
+    if (showCreativeFxDialog && project != null) {
+        val activeLayer = project.layers.getOrNull(state.activeLayerIndex)
+        if (activeLayer != null) {
+            val allSelectedIds = remember(state.selectedElementIds, state.selectedElementId) {
+                buildSet {
+                    addAll(state.selectedElementIds)
+                    state.selectedElementId?.let { add(it) }
+                }
+            }
+            val resolvedTransform = remember(project.layers, state.activeLayerIndex, state.currentFrameIndex) {
+                com.example.engine.SceneSequenceEngine.resolveHierarchyTransform(
+                    project.layers,
+                    state.activeLayerIndex,
+                    state.currentFrameIndex,
+                )
+            }
+            CreativeFxStudioDialog(
+                layer = activeLayer,
+                frameIndex = state.currentFrameIndex,
+                frameCount = project.frameCount,
+                canvasBackgroundArgb = project.backgroundColorArgb,
+                canvasAspectRatio = project.aspectRatio,
+                selectedCount = allSelectedIds.size,
+                hasCopiedFx = state.copiedLayerEffects != null,
+                copiedFx = state.copiedLayerEffects,
+                savedPresets = state.savedFxPresets,
+                initialTab = creativeFxInitialTab,
+                allLayers = project.layers,
+                activeLayerIndex = state.activeLayerIndex,
+                initialSelectedIds = allSelectedIds,
+                initialLassoPolygon = state.selectedLassoPolygon,
+                initialLassoOp = state.lassoSelectionOp,
+                resolvedTransform = resolvedTransform,
+                resolvedLayerTransformProvider = { lIdx, fIdx ->
+                    com.example.engine.SceneSequenceEngine.resolveHierarchyTransform(project.layers, lIdx, fIdx)
+                },
+                initialBrushColorArgb = state.brushColorArgb,
+                initialBrushSizeNorm = state.brushSizeNorm,
+                initialBrushStyle = state.brushStyle,
+                initialBrushOpacity = state.brushOpacity,
+                initialBrushStabilizer = state.brushStabilizer,
+                quickBrushes = (state.recentBrushes + state.favoriteBrushes).distinct().take(8),
+                trackerTags = project.trackerTags,
+                onSplitLassoInSession = { frame, poly, existingIds, op, t ->
+                    viewModel.splitFrameForFxSession(frame, poly, existingIds, op, t)
+                },
+                onCommitSession = { workingFrame, workingFx, selIds, polys, paintStrokes, isolated, didModify, maskSettings, keepBackup, crossLayer, batchRange, trackByTagId, onDone ->
+                    viewModel.commitFxStudioSession(
+                        layerIndex = state.activeLayerIndex,
+                        frameIndex = state.currentFrameIndex,
+                        workingFrame = workingFrame,
+                        workingFx = workingFx,
+                        selectedIds = selIds,
+                        selectionMaskPolygons = polys,
+                        isolatedPaintStrokes = paintStrokes,
+                        isolatedMode = isolated,
+                        resolvedTransform = resolvedTransform,
+                        didModifySelectionOrElements = didModify,
+                        maskSettings = maskSettings,
+                        keepBackupLayer = keepBackup,
+                        crossLayerEnabled = crossLayer,
+                        batchFrameRange = batchRange,
+                        trackByTagId = trackByTagId,
+                        onComplete = onDone,
+                    )
+                },
+                onSaveLookToAssets = { name, fx, tagName ->
+                    viewModel.saveFxLookToAssets(name, fx, tagName)
+                },
+                onUpdateEffects = { transform ->
+                    viewModel.updateLayerEffects(state.activeLayerIndex, transform)
+                },
+                onResetEffects = { viewModel.resetLayerEffects(state.activeLayerIndex) },
+                onCopyFx = { viewModel.copyLayerEffects(state.activeLayerIndex) },
+                onPasteFx = { viewModel.pasteLayerEffects(state.activeLayerIndex) },
+                onApplyFxToAllLayers = { viewModel.applyLayerEffectsToAll(state.activeLayerIndex) },
+                onSavePreset = { name, fx -> viewModel.saveFxPreset(name, fx) },
+                onDeletePreset = { id -> viewModel.deleteFxPreset(id) },
+                onApplyPreset = { preset -> viewModel.applyFxPresetToLayer(state.activeLayerIndex, preset) },
+                onJumpToFrame = { idx -> viewModel.selectFrame(idx) },
+                onSetKeyframe = { idx, fx, easing -> viewModel.setLayerFxKeyframe(state.activeLayerIndex, idx, fx, easing) },
+                onRemoveKeyframe = { idx -> viewModel.removeLayerFxKeyframe(state.activeLayerIndex, idx) },
+                onClearKeyframes = { viewModel.clearLayerFxKeyframes(state.activeLayerIndex) },
+                onBakePerspectiveSelection = { tx, ty, sx, sy ->
+                    viewModel.applyPerspectiveToSelection(tx, ty, sx, sy)
+                },
+                onBakeCornerPerspectiveSelection = { corners ->
+                    viewModel.applyCornerPerspectiveToSelection(corners)
+                },
+                onBakeDispersionSelection = { fx ->
+                    viewModel.bakeDispersionOnSelection(fx)
+                },
+                onBakeReflectionSelection = { fx ->
+                    viewModel.bakeReflectionOnSelection(fx)
+                },
+                onDismiss = { showCreativeFxDialog = false },
+            )
+        }
+    }
+
     if (showToolSearchDialog) {
         val currentProject = project
         ToolSearchDialog(
@@ -2735,6 +2897,31 @@ fun EditorScreen(
                     "stg_fx" -> {
                         viewModel.setShowLayerFxMode(true)
                         viewModel.selectTool(DrawingTool.LAYERS)
+                    }
+                    "cat_fx" -> Unit
+                    "fx_adjust" -> {
+                        creativeFxInitialTab = CreativeFxTab.ADJUST
+                        showCreativeFxDialog = true
+                    }
+                    "fx_enhance" -> {
+                        creativeFxInitialTab = CreativeFxTab.ENHANCE
+                        showCreativeFxDialog = true
+                    }
+                    "fx_perspective" -> {
+                        creativeFxInitialTab = CreativeFxTab.PERSPECTIVE
+                        showCreativeFxDialog = true
+                    }
+                    "fx_dispersion" -> {
+                        creativeFxInitialTab = CreativeFxTab.DISPERSION
+                        showCreativeFxDialog = true
+                    }
+                    "fx_reflection" -> {
+                        creativeFxInitialTab = CreativeFxTab.REFLECTION
+                        showCreativeFxDialog = true
+                    }
+                    "fx_optics" -> {
+                        creativeFxInitialTab = CreativeFxTab.MORE
+                        showCreativeFxDialog = true
                     }
                     "stg_guides" -> viewModel.selectTool(DrawingTool.GUIDES)
                     "stg_cam" -> viewModel.selectTool(DrawingTool.CAMERA)
@@ -3083,6 +3270,7 @@ private fun InspectorPanel(
     onPickAudio: () -> Unit,
     onPickSfx: () -> Unit,
     onToggleRecordVoice: () -> Unit,
+    onOpenFullFxStudio: () -> Unit = {},
 ) {
     Surface(
         modifier = Modifier
@@ -3159,6 +3347,7 @@ private fun InspectorPanel(
                         onPickAudio = onPickAudio,
                         onPickSfx = onPickSfx,
                         onToggleRecordVoice = onToggleRecordVoice,
+                        onOpenFullFxStudio = onOpenFullFxStudio,
                     )
                 }
             }
@@ -3177,6 +3366,7 @@ private fun InspectorBodyContent(
     onPickAudio: () -> Unit,
     onPickSfx: () -> Unit,
     onToggleRecordVoice: () -> Unit,
+    onOpenFullFxStudio: () -> Unit = {},
 ) {
     when (state.activeTool) {
         DrawingTool.DRAW, DrawingTool.ERASER -> BrushInspectorContent(state, project, viewModel)
@@ -3223,7 +3413,7 @@ private fun InspectorBodyContent(
             if (activeLayer != null) {
                 LayerEffectsInspectorContent(
                     layerName = activeLayer.name,
-                    effects = activeLayer.effects,
+                    effects = com.example.engine.CreativeEffectsEngine.resolveLayerEffectsAtFrame(activeLayer, state.currentFrameIndex),
                     onUpdateEffects = { transform ->
                         viewModel.updateLayerEffects(state.activeLayerIndex, transform)
                     },
@@ -3233,6 +3423,11 @@ private fun InspectorBodyContent(
                     onToggleClipMask = { viewModel.toggleLayerClipMask(state.activeLayerIndex) },
                     parallaxDepth = activeLayer.parallaxDepth,
                     onUpdateParallax = { d -> viewModel.updateLayerParallaxDepth(state.activeLayerIndex, d) },
+                    onOpenFullFxStudio = onOpenFullFxStudio,
+                    keyframeCount = activeLayer.effectKeyframes.size,
+                    hasCopiedFx = state.copiedLayerEffects != null,
+                    onCopyFx = { viewModel.copyLayerEffects(state.activeLayerIndex) },
+                    onPasteFx = { viewModel.pasteLayerEffects(state.activeLayerIndex) },
                 )
             }
         } else {
@@ -3393,6 +3588,15 @@ private fun BrushInspectorContent(state: EditorUiState, project: ProjectData, vi
             selectedColorArgb = state.brushColorArgb,
             onSelectColor = viewModel::setBrushColor,
             onOpenColorPicker = { viewModel.setShowColorPicker(true) },
+        )
+        com.example.ui.components.BrushTrackerTagChip(
+            tags = project.trackerTags,
+            activeTagId = state.activeBrushTagId,
+            onSelectTag = viewModel::setActiveBrushTag,
+            onCreateTag = { name -> viewModel.createTrackerTag(name) },
+            onDeleteTag = viewModel::deleteTrackerTag,
+            onSelectElementsByTag = viewModel::selectElementsByTrackerTag,
+            modifier = Modifier.padding(top = 4.dp),
         )
     }
 
