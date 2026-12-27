@@ -337,14 +337,23 @@ internal fun EditorViewModel.saveAnimationOrCellsAsAssetImpl(
 
     if (exportFile) {
         val outDir = File(getApplication<Application>().cacheDir, "exported_assets")
-        val exported = runCatching {
-            AssetPackageEngine.exportAssetToFile(asset, outDir, removeBackground)
-        }.getOrNull()
-        if (exported != null) {
-            showStatus("Saved & exported \"${asset.name}\" (${asset.frames.size}f)")
-            onExportedFile(exported)
-            return
+        _uiState.update { it.copy(isBusy = true) }
+        viewModelScope.launch {
+            val exported = withContext(Dispatchers.IO) {
+                runCatching {
+                    AssetPackageEngine.exportAssetToFile(asset, outDir, removeBackground)
+                }.getOrNull()
+            }
+            _uiState.update { it.copy(isBusy = false) }
+            if (exported != null) {
+                showStatus("Saved & exported \"${asset.name}\" (${asset.frames.size}f)")
+                onExportedFile(exported)
+            } else {
+                val bgHint = if (removeBackground) "no BG" else "with BG"
+                showStatus("Saved \"${asset.name}\" (${asset.frames.size}f · $bgHint), export failed")
+            }
         }
+        return
     }
     val bgHint = if (removeBackground) "no BG" else "with BG"
     showStatus("Saved \"${asset.name}\" (${asset.frames.size}f · $bgHint) to My Assets")
@@ -355,14 +364,20 @@ internal fun EditorViewModel.exportSymbolAsPackageImpl(
     onExportedFile: (File) -> Unit,
 ) {
     val outDir = File(getApplication<Application>().cacheDir, "exported_assets")
-    val exported = runCatching {
-        AssetPackageEngine.exportAssetToFile(symbol, outDir, symbol.isTransparentBg)
-    }.getOrNull()
-    if (exported != null) {
-        showStatus("Exported \"${symbol.name}\" (.weasset.json)")
-        onExportedFile(exported)
-    } else {
-        showStatus("Could not export asset file")
+    _uiState.update { it.copy(isBusy = true) }
+    viewModelScope.launch {
+        val exported = withContext(Dispatchers.IO) {
+            runCatching {
+                AssetPackageEngine.exportAssetToFile(symbol, outDir, symbol.isTransparentBg)
+            }.getOrNull()
+        }
+        _uiState.update { it.copy(isBusy = false) }
+        if (exported != null) {
+            showStatus("Exported \"${symbol.name}\" (.weasset.json)")
+            onExportedFile(exported)
+        } else {
+            showStatus("Could not export asset file")
+        }
     }
 }
 

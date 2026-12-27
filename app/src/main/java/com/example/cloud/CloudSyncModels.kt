@@ -1,9 +1,12 @@
 package com.example.cloud
 
 import androidx.annotation.Keep
+import com.example.data.model.AnimationJsonSerializer
 import com.example.data.model.BrushStyle
 import com.example.data.model.BrushTuning
 import com.example.data.model.CustomBrushPreset
+import com.example.data.model.FrameData
+import com.example.data.model.SymbolItem
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
@@ -36,6 +39,12 @@ data class CloudAssetRecord(
     val tags: String = "",
     val elementCount: Long = 0L,
     val elements: List<Map<String, Any?>> = emptyList(),
+    val frames: List<Map<String, Any?>> = emptyList(),
+    val fps: Long = 12L,
+    val transparentBg: Boolean = true,
+    val pinned: Boolean = false,
+    val bgArgb: Long? = null,
+    val defaultTrackerTagId: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
@@ -148,4 +157,83 @@ object FirestoreCodec {
 
     fun sanitizeDocId(raw: String): String =
         raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120).ifBlank { "item_${System.currentTimeMillis()}" }
+
+    fun symbolToCloudAssetFields(sym: SymbolItem): Map<String, Any> {
+        val elementsList = sym.elements.take(500).map {
+            jsonObjectToMap(AnimationJsonSerializer.strokeToJsonPublic(it))
+        }
+        val framesList = sym.frames.take(60).map { frame ->
+            val fEls = frame.elements.take(300).map {
+                jsonObjectToMap(AnimationJsonSerializer.strokeToJsonPublic(it))
+            }
+            buildMap<String, Any> {
+                put("id", frame.id.ifBlank { java.util.UUID.randomUUID().toString() })
+                put("holdCount", frame.holdCount.coerceIn(1, 8).toLong())
+                if (frame.label.isNotBlank()) put("label", frame.label.take(40))
+                put("elements", fEls)
+            }
+        }
+        return buildMap {
+            put("name", sym.name.trim().ifBlank { "Asset" }.take(64))
+            put("folder", sym.folder.trim().take(40))
+            put("tags", sym.tags.trim().take(120))
+            put("elementCount", elementsList.size.toLong())
+            put("elements", elementsList)
+            if (framesList.isNotEmpty()) put("frames", framesList)
+            put("fps", sym.fps.coerceIn(1, 60).toLong())
+            put("transparentBg", sym.isTransparentBg)
+            put("pinned", sym.isPinned)
+            sym.backgroundColorArgb?.let { put("bgArgb", it) }
+            sym.defaultTrackerTagId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                put("defaultTrackerTagId", it.take(64))
+            }
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun decodeCloudFrames(frameMaps: List<Map<String, Any?>>): List<FrameData> =
+        frameMaps.mapNotNull { fm ->
+            runCatching {
+                val rawEls = (fm["elements"] as? List<*>) ?: emptyList<Any?>()
+                val els = rawEls.mapNotNull { item ->
+                    val elMap = item as? Map<String, Any?> ?: return@mapNotNull null
+                    runCatching {
+                        AnimationJsonSerializer.strokeFromJsonPublic(mapToJsonObject(elMap))
+                    }.getOrNull()
+                }
+                val id = (fm["id"] as? String).orEmpty().ifBlank { java.util.UUID.randomUUID().toString() }
+                val hold = ((fm["holdCount"] as? Number)?.toInt() ?: 1).coerceIn(1, 8)
+                val label = (fm["label"] as? String).orEmpty().take(40)
+                FrameData(
+                    id = id,
+                    elements = els,
+                    holdCount = hold,
+                    label = label,
+                )
+            }.getOrNull()
+        }
+
+    fun cloudAssetRecordToSymbol(rec: CloudAssetRecord): SymbolItem {
+        val els = rec.elements.mapNotNull { elMap ->
+            runCatching {
+                AnimationJsonSerializer.strokeFromJsonPublic(mapToJsonObject(elMap))
+            }.getOrNull()
+        }
+        val frames = decodeCloudFrames(rec.frames)
+        val primaryEls = if (els.isNotEmpty()) els else frames.firstOrNull()?.elements.orEmpty()
+        return SymbolItem(
+            id = rec.id.ifBlank { java.util.UUID.randomUUID().toString() },
+            name = rec.name.ifBlank { "Asset" },
+            elements = primaryEls,
+            createdAt = rec.updatedAt?.toDate()?.time ?: System.currentTimeMillis(),
+            folder = rec.folder,
+            tags = rec.tags,
+            isPinned = rec.pinned,
+            frames = frames,
+            fps = rec.fps.toInt().coerceIn(1, 60),
+            isTransparentBg = rec.transparentBg,
+            backgroundColorArgb = rec.bgArgb,
+            defaultTrackerTagId = rec.defaultTrackerTagId?.takeIf { it.isNotBlank() },
+        )
+    }
 }

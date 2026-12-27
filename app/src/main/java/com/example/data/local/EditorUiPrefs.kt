@@ -99,6 +99,27 @@ class EditorUiPrefs(context: Context) {
         prefs.edit().putString(KEY_RECENT_COLORS, updated.joinToString(",")).apply()
     }
 
+    fun loadAiModelId(defaultId: String = "gemini-4-hydrogen"): String =
+        prefs.getString(KEY_AI_MODEL_ID, defaultId).orEmpty().ifBlank { defaultId }
+
+    fun saveAiModelId(modelId: String) {
+        prefs.edit().putString(KEY_AI_MODEL_ID, modelId.trim()).apply()
+    }
+
+    fun loadAiImageModelId(defaultId: String = "gemini-nano-banana-2.1"): String =
+        prefs.getString(KEY_AI_IMAGE_MODEL_ID, defaultId).orEmpty().ifBlank { defaultId }
+
+    fun saveAiImageModelId(modelId: String) {
+        prefs.edit().putString(KEY_AI_IMAGE_MODEL_ID, modelId.trim()).apply()
+    }
+
+    fun loadAiChatMode(defaultMode: String = "DRAW"): String =
+        prefs.getString(KEY_AI_CHAT_MODE, defaultMode).orEmpty().ifBlank { defaultMode }
+
+    fun saveAiChatMode(modeName: String) {
+        prefs.edit().putString(KEY_AI_CHAT_MODE, modeName.trim().uppercase()).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "weanimate_editor_ui_prefs"
         private const val KEY_TIMELINE_ZOOM = "timeline_zoom"
@@ -106,6 +127,9 @@ class EditorUiPrefs(context: Context) {
         private const val KEY_LAST_SYNC_PREFIX = "cloud_sync_ms_"
         private const val KEY_FX_PRESETS = "saved_fx_presets_json"
         private const val KEY_RECENT_COLORS = "recent_custom_colors_csv"
+        private const val KEY_AI_MODEL_ID = "ai_selected_model_id"
+        private const val KEY_AI_IMAGE_MODEL_ID = "ai_selected_image_model_id"
+        private const val KEY_AI_CHAT_MODE = "ai_selected_chat_mode"
         private const val MAX_RECENT_COLORS = 12
     }
 }

@@ -209,7 +209,7 @@ object AssetPackageEngine {
         if (b64.isNotBlank() && imagesDir != null) {
             if (!imagesDir.exists()) imagesDir.mkdirs()
             val bytes = Base64.decode(b64, Base64.DEFAULT)
-            val target = File(imagesDir, "imp_asset_${System.currentTimeMillis()}.png")
+            val target = File(imagesDir, "imp_asset_${UUID.randomUUID()}.png")
             target.writeBytes(bytes)
             resolvedImgPath = target.absolutePath
         }

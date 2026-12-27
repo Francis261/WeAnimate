@@ -36,19 +36,61 @@ data class AiToolExecutionBadge(
     val title: String,
     val detail: String,
     val succeeded: Boolean = true,
-)
+) {
+    fun toToolCallBlock(): AiToolCallBlockItem = AiToolCallBlockItem(
+        id = id,
+        toolName = kind.name,
+        displayTitle = title.ifBlank { kind.label },
+        category = when (kind) {
+            AiToolKind.DRAW_ARTWORK, AiToolKind.CREATE_PRODUCTION -> "Draw"
+            AiToolKind.CREATE_SYMBOL_ASSET -> "Asset"
+            AiToolKind.GENERATE_IMAGE_ASSET -> "Media"
+            AiToolKind.SET_PALETTE, AiToolKind.ADD_CEL_SHADE, AiToolKind.SET_DIRECTOR_STYLE -> "Style"
+            AiToolKind.ADD_PARTICLES, AiToolKind.ADD_ACTION_BURST, AiToolKind.ADD_TRANSITION -> "FX"
+            AiToolKind.ADD_CYCLE_GUIDE, AiToolKind.APPLY_SQUASH_STRETCH, AiToolKind.ADD_KEYFRAME, AiToolKind.BRIDGE_LOOP -> "Motion"
+            AiToolKind.ADD_SCENE, AiToolKind.SWITCH_SCENE, AiToolKind.SET_STORYBOARD_MARKERS -> "Scene"
+            AiToolKind.CLEANUP_LAYER -> "Edit"
+            AiToolKind.EXPORT_VIDEO -> "Export"
+            AiToolKind.CRITIQUE_FRAME -> "Vision"
+        },
+        status = if (succeeded) AiToolCallStatus.DONE else AiToolCallStatus.ERROR,
+        summary = detail.ifBlank { if (succeeded) "Completed" else "Failed" },
+        detailLines = listOfNotNull(
+            "Tool: ${kind.label}",
+            detail.takeIf { it.isNotBlank() }?.let { "Outcome: $it" },
+        ),
+    )
+}
 
 data class AiChatMessage(
     val id: String = UUID.randomUUID().toString(),
     val role: AiChatRole,
     val text: String,
     val timestampMs: Long = System.currentTimeMillis(),
+    val mode: AiChatMode = AiChatMode.DRAW,
     val toolBadges: List<AiToolExecutionBadge> = emptyList(),
+    val toolBlocks: List<AiToolCallBlockItem> = emptyList(),
+    val planCard: AiPlanCardData? = null,
     val attachedFrameLabel: String? = null,
+    val visionPreviewPath: String? = null,
     val generatedImagePath: String? = null,
+    val generatedFramePaths: List<String> = emptyList(),
+    val generatedIsCutout: Boolean = false,
+    val generatedTitle: String = "",
+    val generatedFps: Int = 12,
+    val modelLabel: String = "",
+    val wasCompacted: Boolean = false,
     val hasExportAction: Boolean = false,
     val isError: Boolean = false,
-)
+    val isMaxTokenError: Boolean = false,
+    val canRetry: Boolean = false,
+    val retryPrompt: String? = null,
+    val retryAttachFrame: Boolean = false,
+) {
+    /** Unified list of tool call blocks (falls back to converting legacy badges). */
+    val effectiveToolBlocks: List<AiToolCallBlockItem>
+        get() = toolBlocks.ifEmpty { toolBadges.map { it.toToolCallBlock() } }
+}
 
 data class AiVectorPoint(
     val x: Float,
@@ -58,6 +100,8 @@ data class AiVectorPoint(
 data class AiVectorElementSpec(
     val shape: String, // "LINE", "OVAL", "RECT", "TRIANGLE", "STAR", "ARROW", "PATH", "TEXT"
     val colorHex: String,
+    val gradientEndHex: String = "",
+    val brushStyle: String = "PEN",
     val filled: Boolean = false,
     val strokeWidth: Float = 0.014f,
     val opacity: Float = 1f,
@@ -110,11 +154,21 @@ data class AiToolCall(
     val rotationDeg: Float = 0f,
     val easing: String = "",
     val copyBg: Boolean = false,
+    val mediaMode: String = "", // BACKGROUND | CUTOUT_ASSET | SPRITE_CLIP | RESTYLE_FRAME
+    val quality: String = "", // FAST | STUDIO_PRO
+    val artStyle: String = "", // ANIME_CEL | CARTOON_2D | WATERCOLOR | COMIC_INK | CHIBI | PIXEL_SPRITE | ISOMETRIC
+    val motion: String = "", // WALK | RUN | IDLE | JUMP | ATTACK | CAST | FX_BURST | CUSTOM
+    val spriteFrames: Int = 4, // 4 | 6 | 8
+    val removeBg: Boolean = true,
 )
 
 data class AiAgentTurnResult(
     val reply: String,
     val toolCalls: List<AiToolCall>,
+    val planCard: AiPlanCardData? = null,
+    val achievedSummary: List<String> = emptyList(),
+    val nextStepsSummary: List<String> = emptyList(),
+    val modelLabel: String = "",
 )
 
 data class AiAnimaticSceneSpec(
@@ -142,15 +196,15 @@ data class AiQuickToolPrompt(
 )
 
 val AI_QUICK_TOOL_PROMPTS = listOf(
-    AiQuickToolPrompt("draw", "Draw", "Draw a cute stylized character hero in the center on a new layer"),
+    AiQuickToolPrompt("clip", "AI Clip", "Generate a Studio Pro 6-frame anime cel-shaded sprite-sheet animation clip of a brave fox knight running with a glowing scarf, transparent background"),
+    AiQuickToolPrompt("cutout", "Cutout Asset", "Generate a Studio Pro transparent cutout character asset of a cute cyberpunk cat drone in crisp anime cel style"),
+    AiQuickToolPrompt("image", "Painted BG", "Generate a Studio Pro painted 2D animated film background of a glowing lantern-lit rooftop at sunset"),
+    AiQuickToolPrompt("restyle", "Restyle", "Restyle my current frame into polished anime cel-shaded production art while preserving the exact pose", attachFrame = true),
     AiQuickToolPrompt("animatic", "Animatic", "Plan a 3-scene animated storyboard script about a tiny robot finding a glowing flower in a rainy alley, with transitions, backgrounds, and keyframes"),
-    AiQuickToolPrompt("multiscene", "Multi-Scene", "Create a 2-scene animated story: Scene 1 outside under a warm sky with a crossfade transition into Scene 2 inside a cozy glowing room with keyframes"),
-    AiQuickToolPrompt("video", "Full Video", "Create a full 12-frame production animation of a rocket launching into a starry night sky with fire particles, camera shake, and scene markers"),
-    AiQuickToolPrompt("asset", "Save Asset", "Create a reusable vector asset of a glowing magic potion bottle and save it to my symbol library"),
-    AiQuickToolPrompt("image", "AI Image", "Generate an AI background image of a cozy lantern-lit rooftop at sunset"),
+    AiQuickToolPrompt("video", "Vector Scene", "Create a smooth 12-frame production animation of a rocket launching into a starry night sky with gradient flames, fire particles, camera shake, and scene markers"),
+    AiQuickToolPrompt("draw", "Draw", "Draw a cute stylized character hero in the center using layered gradients, highlights, and soft shadows"),
     AiQuickToolPrompt("critique", "Critique", "Critique my current frame for silhouette clarity, contrast, staging, and next-frame motion tip", attachFrame = true),
     AiQuickToolPrompt("fx", "Add FX", "Add dynamic rain particles, moody film grain, and 2.35:1 cinema letterbox bars"),
-    AiQuickToolPrompt("walk", "Walk Cycle", "Add a walk cycle mannequin guide layer with smooth anticipation and bounce"),
     AiQuickToolPrompt("palette", "Palette", "Generate and apply a vibrant retro anime night palette"),
     AiQuickToolPrompt("export", "Export MP4", "Export my animation as an MP4 video"),
 )

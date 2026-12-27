@@ -1255,9 +1255,10 @@ private fun MyAssetCard(
     val itemCount = symbol.elements.size
     val isPhoto = !symbol.imagePath.isNullOrBlank()
     val isStack = !isPhoto && itemCount > 1
-    val bmp = remember(symbol.id, itemCount, symbol.imagePath) {
-        if (isPhoto) {
-            AssetPreviewCache.renderImageThumbnail("my_img_${symbol.id}_${symbol.imagePath}", symbol.imagePath!!)
+    val imgPath = symbol.imagePath
+    val bmp = remember(symbol.id, itemCount, imgPath) {
+        if (!imgPath.isNullOrBlank()) {
+            AssetPreviewCache.renderImageThumbnail("my_img_${symbol.id}_$imgPath", imgPath)
                 ?: AssetPreviewCache.renderThumbnail("my_${symbol.id}_$itemCount", symbol.elements, darkBg = false)
         } else {
             AssetPreviewCache.renderThumbnail("my_${symbol.id}_$itemCount", symbol.elements, darkBg = false)

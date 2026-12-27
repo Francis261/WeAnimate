@@ -198,3 +198,73 @@ test("Owner can sync assets and studio preferences", async () => {
     })
   );
 });
+
+test("Owner can create and update multi-frame animated assets with transparency and pin flags", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = new Date(Date.now() - 4000);
+  const updated = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/assets/anim_1`).set({
+      userId: ALICE_UID,
+      name: "Walk Cycle",
+      folder: "Animations",
+      tags: "hero loop",
+      elementCount: 1,
+      elements: [{ c: 123, w: 0.02 }],
+      frames: [
+        { id: "f1", holdCount: 1, label: "Contact", elements: [{ c: 123, w: 0.02 }] },
+        { id: "f2", holdCount: 2, label: "Pass", elements: [{ c: 456, w: 0.02 }] },
+      ],
+      fps: 12,
+      transparentBg: true,
+      pinned: true,
+      bgArgb: 4294967295,
+      defaultTrackerTagId: "tag_hero",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Partial update on animated asset fields succeeds
+  await assertSucceeds(
+    alice.doc(`users/${ALICE_UID}/assets/anim_1`).update({
+      name: "Walk Cycle v2",
+      fps: 24,
+      transparentBg: false,
+      pinned: false,
+      updatedAt: updated,
+    })
+  );
+
+  // Out-of-range FPS rejected
+  await assertFails(
+    alice.doc(`users/${ALICE_UID}/assets/anim_1`).update({
+      fps: 120,
+      updatedAt: updated,
+    })
+  );
+
+  // Invalid type for transparentBg rejected
+  await assertFails(
+    alice.doc(`users/${ALICE_UID}/assets/anim_1`).update({
+      transparentBg: "yes",
+      updatedAt: updated,
+    })
+  );
+
+  // Unknown ghost field rejected
+  await assertFails(
+    alice.doc(`users/${ALICE_UID}/assets/anim_bad`).set({
+      userId: ALICE_UID,
+      name: "Ghost",
+      folder: "",
+      tags: "",
+      elementCount: 0,
+      elements: [],
+      isPinned: true, // forbidden key (canonical key is `pinned`)
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+});

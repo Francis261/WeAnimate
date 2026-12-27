@@ -394,8 +394,22 @@ import com.example.ui.components.vdc.PrecisionSettingsSheet
 import com.example.ui.components.vdc.TouchpadSettingsSheet
 import com.example.ui.components.vdc.VirtualControllerOverlayHost
 import com.example.ui.components.vdc.VirtualControllerSelectorSheet
+import com.example.ui.components.AiArtistFloatingHud
 import com.example.viewmodel.EditorUiState
 import com.example.viewmodel.EditorViewModel
+import com.example.viewmodel.addAiAnimatedClipToTimeline
+import com.example.viewmodel.addAiRasterAssetToCanvas
+import com.example.viewmodel.dismissAiArtistPanel
+import com.example.viewmodel.generateAiStudioAsset
+import com.example.viewmodel.pauseResumeAiArtist
+import com.example.viewmodel.resolveAiArtistConfirmation
+import com.example.viewmodel.saveAiAnimatedClipToMyAssets
+import com.example.viewmodel.saveAiRasterAssetToMyAssets
+import com.example.viewmodel.sendAiArtistSteering
+import com.example.viewmodel.setAiArtistRunMode
+import com.example.viewmodel.startAutonomousAiArtist
+import com.example.viewmodel.stopAiArtist
+import com.example.viewmodel.undoLastAiArtistStep
 import kotlin.math.roundToInt
 
 internal sealed interface QuickTagTarget {
@@ -545,7 +559,14 @@ fun EditorScreen(
                 putExtra(android.content.Intent.EXTRA_STREAM, uri)
                 addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(android.content.Intent.createChooser(sendIntent, "Export Animation Asset"))
+            val chooser = android.content.Intent.createChooser(sendIntent, "Export Animation Asset").apply {
+                if (context !is android.app.Activity) {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(chooser)
+        }.onFailure {
+            viewModel.showStatus("Could not open share sheet for asset")
         }
     }
 
@@ -574,7 +595,7 @@ fun EditorScreen(
             viewModel.startVoiceRecording()
         } else {
             // Inform user gracefully without crashing
-            viewModel.cancelVoiceRecording()
+            viewModel.cancelVoiceRecording("Microphone permission is required to record voiceover")
         }
     }
 
@@ -1106,12 +1127,36 @@ fun EditorScreen(
                             aiMessages = state.aiChatMessages,
                             aiIsThinking = state.aiIsThinking,
                             aiThinkingLabel = state.aiThinkingLabel,
+                            aiChatMode = state.aiChatMode,
+                            selectedAiModel = state.selectedAiModel,
+                            selectedAiImageModel = state.selectedAiImageModel,
+                            aiMemory = state.aiMemory,
+                            onSelectAiChatMode = viewModel::setAiChatMode,
+                            onSelectAiModel = viewModel::setAiModel,
+                            onSelectAiImageModel = viewModel::setAiImageModel,
+                            onCompactAiMemoryNow = { viewModel.compactAiMemoryNow(false) },
+                            onClearAiMemory = viewModel::clearAiMemory,
+                            onExecuteAiPlan = viewModel::executeAiPlanCard,
+                            onRetryAiMessage = viewModel::retryAiChatMessage,
                             onSendAiMessage = viewModel::sendAiChatMessage,
                             onGenerateAnimatic = viewModel::generateAiAnimatic,
                             onSetAiImageAsBg = viewModel::setAiImageAsBgLayer,
+                            onAddAiRasterLayer = { path, name -> viewModel.addAiRasterAssetToCanvas(path, name) },
+                            onSaveAiRasterAsset = { path, name, transparent -> viewModel.saveAiRasterAssetToMyAssets(path, name, transparent) },
+                            onAddAiAnimatedClip = { paths, name, fps -> viewModel.addAiAnimatedClipToTimeline(paths, name, fps) },
+                            onSaveAiAnimatedClip = { paths, name, fps, transparent -> viewModel.saveAiAnimatedClipToMyAssets(paths, name, fps, transparent) },
                             onExportVideoNow = viewModel::exportVideoFromAiChat,
                             onPreviewLoopNow = viewModel::previewLoopFromAiChat,
                             onClearAiChat = viewModel::clearAiChat,
+                            aiArtistState = state.aiArtistState,
+                            onSelectArtistRunMode = { viewModel.setAiArtistRunMode(it) },
+                            onStartAiArtist = { viewModel.startAutonomousAiArtist(it) },
+                            onPauseResumeAiArtist = { viewModel.pauseResumeAiArtist() },
+                            onStopAiArtist = { viewModel.stopAiArtist() },
+                            onUndoAiArtistStep = { viewModel.undoLastAiArtistStep() },
+                            onSendAiArtistSteering = { viewModel.sendAiArtistSteering(it) },
+                            onResolveAiArtistConfirm = { viewModel.resolveAiArtistConfirmation(it) },
+                            onDismissAiArtist = { viewModel.dismissAiArtistPanel() },
                             toolsContent = {
                                 val activeLayer = project.layers.getOrNull(state.activeLayerIndex)
                                 Row(
@@ -2278,8 +2323,15 @@ fun EditorScreen(
         com.example.ui.components.AiAssetGeneratorDialog(
             uiState = state.aiAssetUiState,
             onGenerate = viewModel::generateAiAsset,
+            onGenerateStudio = { prompt, cat, mode, quality, style, motion, frames, removeBg ->
+                viewModel.generateAiStudioAsset(prompt, cat, mode, quality, style, motion, frames, removeBg)
+            },
             onAddToCanvas = viewModel::insertLibraryAsset,
             onSaveToMyAssets = viewModel::saveLibraryAssetToMyAssets,
+            onAddRasterToCanvas = { path, name -> viewModel.addAiRasterAssetToCanvas(path, name) },
+            onSaveRasterToMyAssets = { path, name, transparent -> viewModel.saveAiRasterAssetToMyAssets(path, name, transparent) },
+            onAddAnimatedClipToTimeline = { paths, name, fps -> viewModel.addAiAnimatedClipToTimeline(paths, name, fps) },
+            onSaveAnimatedClipToMyAssets = { paths, name, fps, transparent -> viewModel.saveAiAnimatedClipToMyAssets(paths, name, fps, transparent) },
             onDismiss = viewModel::closeAiAssetDialog,
         )
     }
@@ -2584,12 +2636,36 @@ fun EditorScreen(
             messages = state.aiChatMessages,
             isThinking = state.aiIsThinking,
             thinkingLabel = state.aiThinkingLabel,
+            activeChatMode = state.aiChatMode,
+            selectedModel = state.selectedAiModel,
+            selectedImageModel = state.selectedAiImageModel,
+            aiMemory = state.aiMemory,
+            onSelectChatMode = viewModel::setAiChatMode,
+            onSelectModel = viewModel::setAiModel,
+            onSelectImageModel = viewModel::setAiImageModel,
+            onCompactMemoryNow = { viewModel.compactAiMemoryNow(false) },
+            onClearMemory = viewModel::clearAiMemory,
+            onExecutePlan = viewModel::executeAiPlanCard,
+            onRetryMessage = viewModel::retryAiChatMessage,
             onSendMessage = viewModel::sendAiChatMessage,
             onGenerateAnimatic = viewModel::generateAiAnimatic,
             onSetImageAsBgLayer = viewModel::setAiImageAsBgLayer,
+            onAddRasterAssetLayer = { path, name -> viewModel.addAiRasterAssetToCanvas(path, name) },
+            onSaveRasterAsset = { path, name, transparent -> viewModel.saveAiRasterAssetToMyAssets(path, name, transparent) },
+            onAddAnimatedClipToTimeline = { paths, name, fps -> viewModel.addAiAnimatedClipToTimeline(paths, name, fps) },
+            onSaveAnimatedClipAsset = { paths, name, fps, transparent -> viewModel.saveAiAnimatedClipToMyAssets(paths, name, fps, transparent) },
             onExportVideoNow = viewModel::exportVideoFromAiChat,
             onPreviewLoopNow = viewModel::previewLoopFromAiChat,
             onClearChat = viewModel::clearAiChat,
+            artistState = state.aiArtistState,
+            onSelectArtistRunMode = { viewModel.setAiArtistRunMode(it) },
+            onStartAiArtist = { viewModel.startAutonomousAiArtist(it) },
+            onPauseResumeAiArtist = { viewModel.pauseResumeAiArtist() },
+            onStopAiArtist = { viewModel.stopAiArtist() },
+            onUndoAiArtistStep = { viewModel.undoLastAiArtistStep() },
+            onSendAiArtistSteering = { viewModel.sendAiArtistSteering(it) },
+            onResolveAiArtistConfirm = { viewModel.resolveAiArtistConfirmation(it) },
+            onDismissAiArtist = { viewModel.dismissAiArtistPanel() },
             onDismiss = { viewModel.setShowAiStudioDialog(false) },
         )
     }
@@ -3078,6 +3154,27 @@ fun EditorScreen(
                 }
             },
         )
+        // Live floating AI Artist HUD pinned at top of canvas so users can watch strokes arrive in real time
+        if (state.aiArtistState.isActive && !state.showAiStudioDialog) {
+            androidx.compose.ui.window.Popup(
+                alignment = Alignment.TopCenter,
+                properties = androidx.compose.ui.window.PopupProperties(
+                    focusable = false,
+                    dismissOnBackPress = false,
+                    dismissOnClickOutside = false,
+                ),
+            ) {
+                AiArtistFloatingHud(
+                    state = state.aiArtistState,
+                    onPauseToggle = { viewModel.pauseResumeAiArtist() },
+                    onStop = { if (state.aiArtistState.isRunning) viewModel.stopAiArtist() else viewModel.dismissAiArtistPanel() },
+                    onOpenPanel = { viewModel.setShowAiStudioDialog(true) },
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .padding(top = 56.dp, start = 12.dp, end = 12.dp),
+                )
+            }
+        }
     }
 }
 

@@ -407,8 +407,7 @@ fun SceneManagerDialog(
         }
     }
 
-    if (renameTargetIdx != null) {
-        val target = renameTargetIdx!!
+    renameTargetIdx?.let { target ->
         AlertDialog(
             onDismissRequest = { renameTargetIdx = null },
             containerColor = StudioSurfaceHigh,

@@ -44,6 +44,11 @@ object ProjectBackupManager {
         }
 
         registerAsset(project.audioTrack?.filePath, "audio")
+        registerAsset(project.voiceoverTrack?.filePath, "voiceover")
+        registerAsset(project.referenceImagePath, "ref")
+        for (sfx in project.sfxClips) {
+            registerAsset(sfx.filePath, "sfx")
+        }
         for (layer in project.layers) {
             registerAsset(layer.staticImagePath, "media")
             for (frame in layer.frames) {
@@ -58,6 +63,13 @@ object ProjectBackupManager {
         val portableProject = project.copy(
             audioTrack = project.audioTrack?.let { a ->
                 pathToEntry[a.filePath]?.let { a.copy(filePath = it) } ?: a
+            },
+            voiceoverTrack = project.voiceoverTrack?.let { v ->
+                pathToEntry[v.filePath]?.let { v.copy(filePath = it) } ?: v
+            },
+            referenceImagePath = project.referenceImagePath?.let { pathToEntry[it] ?: it },
+            sfxClips = project.sfxClips.map { sfx ->
+                pathToEntry[sfx.filePath]?.let { sfx.copy(filePath = it) } ?: sfx
             },
             layers = project.layers.map { l ->
                 l.copy(
@@ -91,9 +103,20 @@ object ProjectBackupManager {
         return outFile
     }
 
-    fun importProjectBackup(
-        context: Context,
-        uri: Uri,
+    private const val MAX_ENTRY_BYTES = 50L * 1024L * 1024L
+    private const val MAX_TOTAL_BYTES = 250L * 1024L * 1024L
+    private const val MAX_JSON_BYTES = 32L * 1024L * 1024L
+
+    internal fun isSafeZipEntryName(name: String): Boolean {
+        if (name.isBlank()) return false
+        if (name.startsWith("/") || name.startsWith("\\")) return false
+        if (name.contains("\\")) return false
+        if (name.contains("..")) return false
+        return true
+    }
+
+    internal fun extractBackupFromStream(
+        stream: java.io.InputStream,
         fillsDir: File,
         mediaDir: File,
         audioDir: File,
@@ -104,32 +127,65 @@ object ProjectBackupManager {
 
         var jsonText: String? = null
         val entryToLocalPath = HashMap<String, String>()
+        var totalBytesRead = 0L
 
         return runCatching {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                ZipInputStream(BufferedInputStream(stream)).use { zis ->
-                    var entry = zis.nextEntry
-                    while (entry != null) {
-                        val name = entry.name
-                        // Zip Slip guard
-                        if (!entry.isDirectory && !name.contains("..")) {
-                            if (name == "project.json") {
-                                jsonText = zis.readBytes().toString(Charsets.UTF_8)
-                            } else if (name.startsWith("assets/")) {
-                                val fileName = File(name).name
+            ZipInputStream(BufferedInputStream(stream)).use { zis ->
+                val buffer = ByteArray(16 * 1024)
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val name = entry.name
+                    if (!entry.isDirectory && isSafeZipEntryName(name)) {
+                        if (name == "project.json") {
+                            val baos = java.io.ByteArrayOutputStream()
+                            var entryBytes = 0L
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read <= 0) break
+                                entryBytes += read
+                                totalBytesRead += read
+                                if (entryBytes > MAX_JSON_BYTES || totalBytesRead > MAX_TOTAL_BYTES) {
+                                    error("Backup archive exceeds safe size limits")
+                                }
+                                baos.write(buffer, 0, read)
+                            }
+                            jsonText = baos.toByteArray().toString(Charsets.UTF_8)
+                        } else if (name.startsWith("assets/")) {
+                            val fileName = File(name).name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                            if (fileName.isNotBlank()) {
                                 val destDir = when {
                                     fileName.startsWith("fill_") -> fillsDir
-                                    fileName.startsWith("audio_") -> audioDir
+                                    fileName.startsWith("audio_") ||
+                                        fileName.startsWith("voiceover_") ||
+                                        fileName.startsWith("sfx_") -> audioDir
                                     else -> mediaDir
                                 }
                                 val uniqueDest = File(destDir, "${UUID.randomUUID()}_$fileName")
-                                FileOutputStream(uniqueDest).use { out -> zis.copyTo(out) }
-                                entryToLocalPath[name] = uniqueDest.absolutePath
+                                var entryBytes = 0L
+                                val ok = runCatching {
+                                    FileOutputStream(uniqueDest).use { out ->
+                                        while (true) {
+                                            val read = zis.read(buffer)
+                                            if (read <= 0) break
+                                            entryBytes += read
+                                            totalBytesRead += read
+                                            if (entryBytes > MAX_ENTRY_BYTES || totalBytesRead > MAX_TOTAL_BYTES) {
+                                                error("Backup asset exceeds safe size limits")
+                                            }
+                                            out.write(buffer, 0, read)
+                                        }
+                                    }
+                                    true
+                                }.getOrElse {
+                                    uniqueDest.delete()
+                                    throw it
+                                }
+                                if (ok) entryToLocalPath[name] = uniqueDest.absolutePath
                             }
                         }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
                     }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
                 }
             }
 
@@ -144,6 +200,15 @@ object ProjectBackupManager {
                 audioTrack = parsed.audioTrack?.let { a ->
                     val mapped = entryToLocalPath[a.filePath]
                     if (mapped != null) a.copy(filePath = mapped) else null
+                },
+                voiceoverTrack = parsed.voiceoverTrack?.let { v ->
+                    val mapped = entryToLocalPath[v.filePath]
+                    if (mapped != null) v.copy(filePath = mapped) else null
+                },
+                referenceImagePath = parsed.referenceImagePath?.let { entryToLocalPath[it] },
+                sfxClips = parsed.sfxClips.mapNotNull { sfx ->
+                    val mapped = entryToLocalPath[sfx.filePath]
+                    if (mapped != null) sfx.copy(filePath = mapped) else null
                 },
                 layers = parsed.layers.map { l ->
                     l.copy(
@@ -164,15 +229,35 @@ object ProjectBackupManager {
         }.getOrNull()
     }
 
-    fun shareBackupFile(context: Context, backupFile: File, title: String) {
-        if (!backupFile.exists()) return
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", backupFile)
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/octet-stream"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "$title.weanim")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    fun importProjectBackup(
+        context: Context,
+        uri: Uri,
+        fillsDir: File,
+        mediaDir: File,
+        audioDir: File,
+    ): ProjectData? = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            extractBackupFromStream(stream, fillsDir, mediaDir, audioDir)
         }
-        context.startActivity(Intent.createChooser(intent, "Share WeAnimate Backup"))
+    }.getOrNull()
+
+    fun shareBackupFile(context: Context, backupFile: File, title: String): Boolean {
+        if (!backupFile.exists()) return false
+        return runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", backupFile)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/octet-stream"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "$title.weanim")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(intent, "Share WeAnimate Backup").apply {
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(chooser)
+            true
+        }.getOrDefault(false)
     }
 }

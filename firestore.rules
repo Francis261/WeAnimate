@@ -50,6 +50,12 @@ service cloud.firestore {
         data.tags is string && data.tags.size() <= 120 &&
         data.elementCount is int && data.elementCount >= 0 && data.elementCount <= 2000 &&
         data.elements is list && data.elements.size() <= 2000 &&
+        (!('frames' in data) || (data.frames is list && data.frames.size() <= 120)) &&
+        (!('fps' in data) || (data.fps is int && data.fps >= 1 && data.fps <= 60)) &&
+        (!('transparentBg' in data) || (data.transparentBg is bool)) &&
+        (!('pinned' in data) || (data.pinned is bool)) &&
+        (!('bgArgb' in data) || (data.bgArgb is int)) &&
+        (!('defaultTrackerTagId' in data) || (data.defaultTrackerTagId is string && data.defaultTrackerTagId.size() <= 64)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -89,14 +95,14 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
         isValidId(assetId) &&
         incoming().keys().hasAll(['userId', 'name', 'folder', 'tags', 'elementCount', 'elements', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'name', 'folder', 'tags', 'elementCount', 'elements', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'name', 'folder', 'tags', 'elementCount', 'elements', 'frames', 'fps', 'transparentBg', 'pinned', 'bgArgb', 'defaultTrackerTagId', 'createdAt', 'updatedAt']) &&
         isValidCloudAsset(incoming(), userId);
       allow update: if isOwner(userId) &&
         isValidId(assetId) &&
         isValidCloudAsset(incoming(), userId) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'folder', 'tags', 'elementCount', 'elements', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'folder', 'tags', 'elementCount', 'elements', 'frames', 'fps', 'transparentBg', 'pinned', 'bgArgb', 'defaultTrackerTagId', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(assetId);
     }
 

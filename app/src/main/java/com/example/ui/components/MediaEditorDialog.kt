@@ -703,8 +703,9 @@ fun MediaEditorDialog(
                                     .testTag("media_edit_canvas"),
                             ) {
                                 val displayedImageBmp = remember(imageBmp, bgCompareOriginal, bgSourceSnapshot, activeTab) {
-                                    if (activeTab == MediaEditTab.REMOVE_BG && bgCompareOriginal && bgSourceSnapshot != null) {
-                                        bgSourceSnapshot!!.asImageBitmap()
+                                    val snap = bgSourceSnapshot
+                                    if (activeTab == MediaEditTab.REMOVE_BG && bgCompareOriginal && snap != null) {
+                                        snap.asImageBitmap()
                                     } else {
                                         imageBmp
                                     }

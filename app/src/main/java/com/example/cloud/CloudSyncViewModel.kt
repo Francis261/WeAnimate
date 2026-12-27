@@ -156,7 +156,15 @@ class CloudSyncViewModel(
             res.fold(
                 onSuccess = { cloudItems ->
                     val existing = localRepo.loadSymbols().associateBy { it.id }.toMutableMap()
-                    cloudItems.forEach { existing[it.id] = it }
+                    cloudItems.forEach { cloudItem ->
+                        val localPrev = existing[cloudItem.id]
+                        val mergedItem = if (cloudItem.imagePath == null && localPrev?.imagePath != null) {
+                            cloudItem.copy(imagePath = localPrev.imagePath)
+                        } else {
+                            cloudItem
+                        }
+                        existing[cloudItem.id] = mergedItem
+                    }
                     val merged = existing.values.sortedByDescending { it.createdAt }
                     localRepo.saveSymbols(merged)
                     _status.value = CloudActionStatus(message = "Synced ${cloudItems.size} asset(s) to device.")

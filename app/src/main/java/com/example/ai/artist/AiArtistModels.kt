@@ -1,0 +1,413 @@
+package com.example.ai.artist
+
+import android.graphics.Bitmap
+import java.util.UUID
+
+/**
+ * Explicit capability flags declared by each AI provider/model so the orchestrator
+ * adapts automatically instead of assuming every model can generate images or see pixels.
+ */
+data class AiModelCapabilities(
+    val providerName: String,
+    val modelLabel: String,
+    val supportsReasoning: Boolean = true,
+    val supportsVision: Boolean = true,
+    val supportsToolCalling: Boolean = true,
+    val supportsDirectImageGen: Boolean = false,
+)
+
+/**
+ * User-selectable execution strategy for the Agentic AI Artist.
+ */
+enum class AiArtistRunMode(val label: String, val subtitle: String) {
+    AUTO("Auto", "Direct gen when available, else Native Artist"),
+    NATIVE_STUDIO("Native Artist", "Paint layer-by-layer with live vision"),
+    DIRECT_IMAGE("Direct Image", "One-shot raster gen (falls back if unavailable)"),
+}
+
+enum class ArtistLayerRole(val label: String) {
+    BACKGROUND("Background"),
+    SKETCH("Sketch"),
+    LINE_ART("Line Art"),
+    BASE_COLOR("Base Color"),
+    SHADING("Shading"),
+    HIGHLIGHTS("Highlights"),
+    DETAILS("Details"),
+    FX("FX"),
+    POLISH("Polish"),
+}
+
+enum class ArtistStageStatus(val label: String) {
+    PENDING("Pending"),
+    IN_PROGRESS("In progress"),
+    NEEDS_REVISION("Revising"),
+    COMPLETED("Completed"),
+    SKIPPED("Skipped"),
+    FAILED("Failed"),
+}
+
+enum class ArtistViewportMode {
+    FULL_CANVAS,
+    ZOOM_REGION,
+    SINGLE_LAYER,
+}
+
+data class ArtistInspectionRequest(
+    val mode: ArtistViewportMode = ArtistViewportMode.FULL_CANVAS,
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 1f,
+    val bottom: Float = 1f,
+    val layerName: String = "",
+    val reason: String = "",
+)
+
+data class ArtistStage(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val layerRole: ArtistLayerRole = ArtistLayerRole.DETAILS,
+    val targetLayerName: String,
+    val goal: String,
+    val status: ArtistStageStatus = ArtistStageStatus.PENDING,
+    val notes: String = "",
+    val attempts: Int = 0,
+    val maxAttempts: Int = 3,
+    val verified: Boolean = false,
+)
+
+data class ArtistPendingConfirmation(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val detail: String,
+    val affectedLayerName: String,
+    val toolKind: ArtistNativeToolKind,
+)
+
+/**
+ * Persistent structured working memory that survives context limits, pauses, retries,
+ * and individual model turns.
+ */
+data class ArtistTaskState(
+    val taskId: String = UUID.randomUUID().toString(),
+    val originalRequest: String,
+    val mainObjective: String,
+    val styleNotes: String = "",
+    val paletteHexes: List<String> = emptyList(),
+    val completionCriteria: List<String> = emptyList(),
+    val stages: List<ArtistStage> = emptyList(),
+    val activeStageIndex: Int = 0,
+    val layerRegistry: Map<String, String> = emptyMap(), // layerRole or name -> LayerData.id
+    val aiAuthoredLayerIds: Set<String> = emptySet(),
+    val aiAuthoredElementIds: Set<String> = emptySet(),
+    val decisions: List<String> = emptyList(),
+    val identifiedIssues: List<String> = emptyList(),
+    val correctionsApplied: List<String> = emptyList(),
+    val executedOpSignatures: Set<String> = emptySet(),
+    val pendingUserNotes: List<String> = emptyList(),
+    val iterationCount: Int = 0,
+    val maxIterations: Int = 18,
+    val recoveryAttempts: Int = 0,
+    val lastOperation: String = "Planning artwork…",
+    val lastCritique: String = "",
+    val lastError: String? = null,
+    val activeModelLabel: String = "",
+    val fallbackNotice: String? = null,
+    val lastInspectionMode: ArtistViewportMode = ArtistViewportMode.FULL_CANVAS,
+    val lastInspectionLabel: String = "Full Canvas",
+    val isPaused: Boolean = false,
+    val isStopped: Boolean = false,
+    val isCompleted: Boolean = false,
+    val awaitingConfirmation: ArtistPendingConfirmation? = null,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+) {
+    val progressPercent: Int
+        get() {
+            if (isCompleted) return 100
+            if (stages.isEmpty()) return 0
+            val done = stages.count {
+                it.status == ArtistStageStatus.COMPLETED || it.status == ArtistStageStatus.SKIPPED
+            }
+            val inProg = if (stages.any { it.status == ArtistStageStatus.IN_PROGRESS || it.status == ArtistStageStatus.NEEDS_REVISION }) 0.35f else 0f
+            return (((done + inProg) / stages.size.coerceAtLeast(1)) * 100f).toInt().coerceIn(0, 99)
+        }
+
+    val currentStage: ArtistStage?
+        get() = stages.getOrNull(activeStageIndex.coerceIn(0, (stages.size - 1).coerceAtLeast(0)))
+}
+
+enum class ArtistNativeToolKind {
+    // Layers
+    CREATE_LAYER,
+    SELECT_LAYER,
+    SET_LAYER_PROPS,
+    DUPLICATE_LAYER,
+    DELETE_LAYER,
+    REORDER_LAYER,
+    MERGE_LAYER_DOWN,
+    FLATTEN_VISIBLE_LAYERS,
+    CLEAR_LAYER,
+    // Background, Palette & Drawing
+    SET_BACKGROUND,
+    SET_PALETTE,
+    DRAW_ELEMENTS,
+    // Editing, Selection & Grouping
+    ERASE_REGION,
+    RECOLOR_ELEMENTS,
+    ADJUST_COLORS,
+    TRANSFORM_ELEMENTS,
+    DUPLICATE_ELEMENTS,
+    MOVE_ELEMENTS_TO_LAYER,
+    DELETE_ELEMENTS,
+    GROUP_ELEMENTS,
+    UNGROUP_ELEMENTS,
+    // Cleanup & FX Studio
+    APPLY_CLEANUP,
+    ADD_CEL_SHADE,
+    ADD_PARTICLES,
+    ADD_ACTION_BURST,
+    ADD_TRANSITION,
+    SET_LAYER_FX,
+    SET_DIRECTOR_STYLE,
+    // Animation & Timeline
+    SET_FRAME_SETTINGS,
+    ADD_KEYFRAME,
+    TWEEN_FRAMES,
+    COPY_FRAME_ELEMENTS,
+    APPLY_SQUASH_STRETCH,
+    ADD_CYCLE_GUIDE,
+    BRIDGE_LOOP,
+    SET_STORYBOARD_MARKERS,
+    // Scenes, Camera, Rigging & Guides
+    ADD_SCENE,
+    SWITCH_SCENE,
+    SET_CAMERA_KEYFRAME,
+    SET_LAYER_RIG,
+    SET_STUDIO_GUIDES,
+    // Asset Library
+    SAVE_TO_ASSET_LIBRARY,
+    PLACE_ASSET_SYMBOL,
+    // Self-Correction, Vision, Flow & Export
+    UNDO_LAST_STEP,
+    INSPECT_CANVAS,
+    UPDATE_STAGE,
+    EXPORT_PROJECT,
+    FINISH_TASK,
+}
+
+data class ArtistPoint(val x: Float, val y: Float)
+
+data class ArtistElementSpec(
+    val shape: String = "PATH", // PATH | OVAL | RECT | TRIANGLE | STAR | ARROW | LINE | TEXT | ERASER_PATH
+    val colorHex: String = "#16161D",
+    val fillHex: String = "",
+    val gradientEndHex: String = "",
+    val gradientStyle: String = "NONE", // NONE | LINEAR | RADIAL
+    val brushStyle: String = "PEN",
+    val filled: Boolean = false,
+    val smoothCurve: Boolean = true,
+    val tapered: Boolean = false,
+    val alphaClipped: Boolean = false,
+    val blurStrength: Float = 0f,
+    val strokeWidth: Float = 0.012f,
+    val opacity: Float = 1f,
+    val points: List<ArtistPoint> = emptyList(),
+    val text: String = "",
+    val textSize: Float = 0.08f,
+    val textFont: String = "SANS",
+    val textStyle: String = "BOLD",
+    val textEffect: String = "NONE",
+    val textEffectColorHex: String = "",
+    val textAnimation: String = "NONE",
+    val textLetterSpacing: Float = 0f,
+    val textRotationDeg: Float = 0f,
+    val label: String = "",
+    val groupTag: String = "",
+    val trackerTagName: String = "",
+)
+
+data class ArtistFxSpec(
+    val brightness: Float = 0f,       // -100..100
+    val contrast: Float = 1f,         // 0.2..2.2
+    val clarity: Float = 0f,          // -100..100
+    val saturation: Float = 1f,       // 0..2.2
+    val shadows: Float = 0f,          // -100..100
+    val highlights: Float = 0f,       // -100..100
+    val temperature: Float = 0f,      // -100..100
+    val hueShiftDeg: Float = 0f,      // -180..180
+    val enhancePreset: String = "",
+    val enhanceStrength: Float = 1f,
+    val glowRadius: Float = 0f,
+    val glowColorHex: String = "",
+    val shadowOffsetX: Float = 0f,
+    val shadowOffsetY: Float = 0f,
+    val shadowBlur: Float = 0f,
+    val shadowColorHex: String = "",
+    val perspectiveTiltX: Float = 0f,
+    val perspectiveTiltY: Float = 0f,
+    val skewXDeg: Float = 0f,
+    val skewYDeg: Float = 0f,
+    val dispersionAmount: Float = 0f,
+    val dispersionSpread: Float = 0.55f,
+    val dispersionAngleDeg: Float = 0f,
+    val dispersionSize: Float = 1f,
+    val dispersionStyle: String = "",
+    val reflectionMode: String = "",
+    val reflectionOpacity: Float = 0.45f,
+    val reflectionFade: Float = 0.72f,
+    val reflectionGap: Float = 0.02f,
+    val reflectionBlur: Float = 3f,
+    val reflectionRipple: Float = 0f,
+    val vignette: Float = 0f,
+    val chromaticShift: Float = 0f,
+    val pixelate: Float = 0f,
+    val asKeyframe: Boolean = false,
+)
+
+data class ArtistNativeToolCall(
+    val tool: ArtistNativeToolKind,
+    val layerName: String = "",
+    val targetLayerName: String = "", // destination for MOVE_ELEMENTS_TO_LAYER / parent layer name
+    val layerRole: String = "",
+    val layerIndex: Int = -1, // for REORDER_LAYER
+    val opacity: Float = -1f,
+    val blendMode: String = "",
+    val visible: Boolean? = null,
+    val locked: Boolean? = null,
+    val alphaLock: Boolean? = null,
+    val clipToBelow: Boolean? = null,
+    val parallaxDepth: Float = -1f,
+    val trimStartFrame: Int = -1,
+    val trimEndFrame: Int = -1,
+    val colorHex: String = "",
+    val secondaryHex: String = "",
+    val gradientBottomHex: String = "",
+    val hexColors: List<String> = emptyList(),
+    val elements: List<ArtistElementSpec> = emptyList(),
+    val targetLabel: String = "",
+    val groupTag: String = "",
+    val trackerTagName: String = "",
+    val regionLeft: Float = 0f,
+    val regionTop: Float = 0f,
+    val regionRight: Float = 1f,
+    val regionBottom: Float = 1f,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
+    val rotationDeg: Float = 0f,
+    val flipX: Boolean = false,
+    val flipY: Boolean = false,
+    // Color adjustment deltas (used by ADJUST_COLORS)
+    val hueShiftDeg: Float = 0f,
+    val saturationMult: Float = 1f,
+    val brightnessDelta: Float = 0f,
+    // FX / Presets
+    val fx: ArtistFxSpec? = null,
+    val preset: String = "",
+    val intensity: Float = 0.6f,
+    val overlayMode: String = "",
+    val letterbox: String = "",
+    val safeZone: String = "",
+    // Animation / Timeline / Scenes / Camera / Rig / Guides
+    val frameIndex: Int = -1,      // 0-based target frame
+    val endFrameIndex: Int = -1,   // 0-based end frame for ranges/tweening/copy
+    val frameCount: Int = -1,
+    val fps: Int = -1,
+    val holdCount: Int = -1,
+    val frameTag: String = "",     // NONE | KEY | BREAKDOWN | INBETWEEN
+    val frameLabel: String = "",
+    val loopInFrame: Int = -1,
+    val loopOutFrame: Int = -1,
+    val easing: String = "",       // KeyframeEasing or TweenEasing
+    val transition: String = "",   // SceneTransition
+    val sceneIndex: Int = -1,
+    val sceneName: String = "",
+    val copyBg: Boolean = true,
+    val cameraCenterX: Float = 0.5f,
+    val cameraCenterY: Float = 0.5f,
+    val cameraZoom: Float = 1f,
+    val rigPivotX: Float = 0.5f,
+    val rigPivotY: Float = 0.65f,
+    val rigJointX: Float = 0.5f,
+    val rigJointY: Float = 0.35f,
+    val rigSwingStartDeg: Float = -22f,
+    val rigSwingEndDeg: Float = 22f,
+    val bakeRigSwing: Boolean = false,
+    val guideMode: String = "",
+    val modelSheetPreset: String = "",
+    val symmetryMode: String = "",
+    val onionSkinEnabled: Boolean? = null,
+    val markerLabels: List<String> = emptyList(),
+    val markerFrames: List<Int> = emptyList(), // 0-based frame indices aligned with markerLabels
+    // Asset Library
+    val assetName: String = "",
+    val assetFolder: String = "",
+    val assetTags: String = "",
+    // Stage & Vision & Control
+    val stageStatus: String = "", // IN_PROGRESS | NEEDS_REVISION | COMPLETED | SKIPPED
+    val stageNotes: String = "",
+    val inspectionMode: String = "FULL_CANVAS", // FULL_CANVAS | ZOOM_REGION | SINGLE_LAYER
+    val reason: String = "",
+    val confirmed: Boolean = false,
+)
+
+data class ArtistPlanResponse(
+    val mainObjective: String,
+    val styleNotes: String,
+    val paletteHexes: List<String>,
+    val completionCriteria: List<String>,
+    val stages: List<ArtistStage>,
+    val summary: String,
+)
+
+data class ArtistStepResponse(
+    val observation: String,
+    val critique: String,
+    val detectedIssues: List<String>,
+    val correctionsNote: String,
+    val decisionNote: String,
+    val toolCalls: List<ArtistNativeToolCall>,
+    val nextInspection: ArtistInspectionRequest? = null,
+    val stageComplete: Boolean = false,
+    val taskFinished: Boolean = false,
+    val modelLabel: String = "",
+)
+
+/**
+ * Live UI state exposed to the AI Artist Activity Panel and floating mini-bar.
+ */
+data class AiArtistUiState(
+    val isActive: Boolean = false,
+    val isRunning: Boolean = false,
+    val task: ArtistTaskState? = null,
+    val runMode: AiArtistRunMode = AiArtistRunMode.AUTO,
+    val latestVisionPath: String? = null,
+    val capabilities: AiModelCapabilities? = null,
+    val logFeed: List<String> = emptyList(),
+)
+
+/**
+ * Model-agnostic provider interface separating reasoning, vision, tool-calling,
+ * and direct image generation capabilities.
+ */
+interface AiArtistProvider {
+    val capabilities: AiModelCapabilities
+
+    suspend fun planArtwork(
+        userRequest: String,
+        studioSnapshot: String,
+        currentCanvasBitmap: Bitmap?,
+    ): ArtistPlanResponse
+
+    suspend fun executeArtistStep(
+        workingMemorySummary: String,
+        studioSnapshot: String,
+        canvasBitmap: Bitmap?,
+        stageInstruction: String,
+    ): ArtistStepResponse
+
+    suspend fun tryDirectImageGen(
+        userRequest: String,
+        projectAspectRatio: Float,
+    ): Result<Bitmap> = Result.failure(UnsupportedOperationException("${capabilities.providerName} does not support direct image generation."))
+}

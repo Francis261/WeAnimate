@@ -149,8 +149,8 @@ internal fun EditorViewModel.exportAnimationImpl(
                     ExportFormat.MP4, ExportFormat.TIMELAPSE -> 1920
                 }
                 val scale = if (maxOf(rawW, rawH) > maxEdge) maxEdge.toFloat() / maxOf(rawW, rawH) else 1f
-                var outW = ((rawW * scale).toInt() / 2) * 2
-                var outH = ((rawH * scale).toInt() / 2) * 2
+                var outW = (((rawW * scale).toInt() / 2) * 2).coerceAtLeast(16)
+                var outH = (((rawH * scale).toInt() / 2) * 2).coerceAtLeast(16)
 
                 val safeTitle = project.title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24).ifBlank { "animation" }
                 val prefix = if (format == ExportFormat.TIMELAPSE) "${safeTitle}_timelapse" else safeTitle

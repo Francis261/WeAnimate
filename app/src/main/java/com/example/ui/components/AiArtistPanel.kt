@@ -1,0 +1,503 @@
+package com.example.ui.components
+
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.ai.artist.AiArtistRunMode
+import com.example.ai.artist.AiArtistUiState
+import com.example.ai.artist.ArtistStageStatus
+import com.example.ui.theme.BrandPink
+import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.OnionPrevBlue
+import com.example.ui.theme.StudioError
+import com.example.ui.theme.StudioOutline
+import com.example.ui.theme.StudioSuccess
+import com.example.ui.theme.StudioSurface
+import com.example.ui.theme.StudioSurfaceHigh
+import com.example.ui.theme.StudioSurfaceHighest
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+
+/**
+ * Compact live floating HUD pinned on top of the canvas while the Agentic AI Artist
+ * paints in real time, letting the user watch the strokes arrive and Pause/Resume/Stop/Inspect.
+ */
+@Composable
+fun AiArtistFloatingHud(
+    state: AiArtistUiState,
+    onPauseToggle: () -> Unit,
+    onStop: () -> Unit,
+    onOpenPanel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val task = state.task ?: return
+    if (!state.isActive) return
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clickable { onOpenPanel() }
+            .testTag("ai_artist_floating_hud"),
+        shape = RoundedCornerShape(16.dp),
+        color = StudioSurface.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, if (task.awaitingConfirmation != null) Color(0xFFFFD166) else BrandPink.copy(alpha = 0.7f)),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (state.isRunning && !task.isPaused && task.awaitingConfirmation == null) {
+                        CircularProgressIndicator(color = BrandPink, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    } else {
+                        Icon(
+                            imageVector = when {
+                                task.isCompleted -> Icons.Rounded.CheckCircle
+                                task.awaitingConfirmation != null -> Icons.Rounded.WarningAmber
+                                else -> Icons.Rounded.Brush
+                            },
+                            contentDescription = null,
+                            tint = when {
+                                task.isCompleted -> StudioSuccess
+                                task.awaitingConfirmation != null -> Color(0xFFFFD166)
+                                else -> BrandPink
+                            },
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = if (task.isCompleted) "AI Artist Complete · ${task.stages.size} stages" else "AI Artist · ${task.currentStage?.title ?: task.lastOperation}",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${task.progressPercent}% · ${task.lastOperation}",
+                            color = TextSecondary,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!task.isCompleted && !task.isStopped) {
+                        IconButton(onClick = onPauseToggle, modifier = Modifier.testTag("ai_artist_hud_pause")) {
+                            Icon(
+                                if (task.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = if (task.isPaused) "Resume AI Artist" else "Pause AI Artist",
+                                tint = OnionPrevBlue,
+                            )
+                        }
+                        IconButton(onClick = onStop, modifier = Modifier.testTag("ai_artist_hud_stop")) {
+                            Icon(Icons.Rounded.Stop, contentDescription = "Stop AI Artist", tint = StudioError)
+                        }
+                    } else {
+                        IconButton(onClick = onStop, modifier = Modifier.testTag("ai_artist_hud_dismiss")) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = TextSecondary)
+                        }
+                    }
+                }
+            }
+            LinearProgressIndicator(
+                progress = { task.progressPercent / 100f },
+                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)),
+                color = if (task.isCompleted) StudioSuccess else BrandPink,
+                trackColor = StudioSurfaceHighest,
+            )
+        }
+    }
+}
+
+/**
+ * Full interactive Agentic AI Artist activity panel showing mode selector, live vision
+ * thumbnail, persistent working-memory stage checklist, fallback notice, errors/recoveries,
+ * Pause/Resume/Stop/Undo, destructive-action confirmation, and live mid-run steering input.
+ */
+@Composable
+fun AiArtistActivityPanel(
+    state: AiArtistUiState,
+    onSelectRunMode: (AiArtistRunMode) -> Unit,
+    onStartArtist: (prompt: String) -> Unit,
+    onPauseToggle: () -> Unit,
+    onStop: () -> Unit,
+    onUndoLastStage: () -> Unit,
+    onSendSteering: (note: String) -> Unit,
+    onResolveConfirmation: (approved: Boolean) -> Unit,
+    onDismissTask: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var steerInput by remember { mutableStateOf("") }
+    var launchPrompt by remember { mutableStateOf("") }
+    val task = state.task
+
+    Surface(
+        modifier = modifier.fillMaxWidth().testTag("ai_artist_panel"),
+        shape = RoundedCornerShape(16.dp),
+        color = StudioSurfaceHigh,
+        border = BorderStroke(1.dp, BrandPink.copy(alpha = 0.45f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            // Header + mode chips
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Icon(Icons.Rounded.Brush, contentDescription = null, tint = BrandPink, modifier = Modifier.size(18.dp))
+                    Text("Autonomous AI Artist", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                }
+                if (task != null && !state.isRunning) {
+                    IconButton(onClick = onDismissTask, modifier = Modifier.testTag("ai_artist_dismiss")) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Dismiss task", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            // Execution Mode selector
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AiArtistRunMode.entries.forEach { m ->
+                    val sel = state.runMode == m
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable(enabled = !state.isRunning) { onSelectRunMode(m) }
+                            .testTag("ai_artist_mode_${m.name.lowercase()}"),
+                        color = if (sel) BrandPink.copy(alpha = 0.22f) else StudioSurfaceHighest,
+                        border = BorderStroke(1.dp, if (sel) BrandPink else StudioOutline),
+                        shape = RoundedCornerShape(9.dp),
+                    ) {
+                        Box(modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp), contentAlignment = Alignment.Center) {
+                            Text(m.label, color = if (sel) BrandPink else TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                }
+            }
+
+            if (task == null) {
+                OutlinedTextField(
+                    value = launchPrompt,
+                    onValueChange = { launchPrompt = it },
+                    placeholder = {
+                        Text(
+                            "e.g. Detailed 2D cartoon superhero in red & black with futuristic city BG",
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                        )
+                    },
+                    maxLines = 3,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = BrandPink,
+                        unfocusedBorderColor = StudioOutline,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("ai_artist_launch_input"),
+                )
+                Button(
+                    onClick = {
+                        val p = launchPrompt.trim()
+                        if (p.isNotEmpty()) {
+                            onStartArtist(p)
+                            launchPrompt = ""
+                        }
+                    },
+                    enabled = launchPrompt.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("ai_artist_start_btn"),
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Paint Step-by-Step on Canvas", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                }
+                return@Column
+            }
+
+            // Fallback notice banner if direct image gen fell back transparently
+            if (!task.fallbackNotice.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = OnionPrevBlue.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, OnionPrevBlue.copy(alpha = 0.45f)),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(15.dp))
+                        Text(task.fallbackNotice, color = TextPrimary, fontSize = 11.sp, lineHeight = 14.sp)
+                    }
+                }
+            }
+
+            // Objective & progress
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(task.mainObjective, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    Text("${task.progressPercent}%", color = if (task.isCompleted) StudioSuccess else BrandPink, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                LinearProgressIndicator(
+                    progress = { task.progressPercent / 100f },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                    color = if (task.isCompleted) StudioSuccess else BrandPink,
+                    trackColor = StudioSurfaceHighest,
+                )
+                Text(
+                    text = "Step ${task.iterationCount}/${task.maxIterations} · ${task.activeModelLabel.ifBlank { "Native Studio Engine" }}${if (task.recoveryAttempts > 0) " · ${task.recoveryAttempts} recoveries" else ""}",
+                    color = TextSecondary,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 10.sp,
+                )
+            }
+
+            // Live Vision thumbnail + last observation
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+                val visionBmp = remember(state.latestVisionPath, task.iterationCount) {
+                    state.latestVisionPath?.let { runCatching { BitmapFactory.decodeFile(it) }.getOrNull() }
+                }
+                if (visionBmp != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(82.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black),
+                    ) {
+                        Image(
+                            bitmap = visionBmp.asImageBitmap(),
+                            contentDescription = "Latest canvas view seen by AI Artist",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.matchParentSize(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(3.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color.Black.copy(alpha = 0.72f))
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Icon(Icons.Rounded.Visibility, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(9.dp))
+                                Text(task.lastInspectionLabel, color = Color.White, fontSize = 8.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(task.lastOperation, color = OnionPrevBlue, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (task.lastCritique.isNotBlank()) {
+                        Text(task.lastCritique, color = TextSecondary, fontSize = 11.sp, lineHeight = 14.5.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+
+            // Stage checklist
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                task.stages.forEach { st ->
+                    val (icon, tint) = when (st.status) {
+                        ArtistStageStatus.COMPLETED -> Icons.Rounded.CheckCircle to StudioSuccess
+                        ArtistStageStatus.IN_PROGRESS -> Icons.Rounded.Brush to BrandPink
+                        ArtistStageStatus.NEEDS_REVISION -> Icons.Rounded.WarningAmber to Color(0xFFFFD166)
+                        ArtistStageStatus.FAILED -> Icons.Rounded.ErrorOutline to StudioError
+                        else -> Icons.Rounded.RadioButtonUnchecked to TextSecondary
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Icon(icon, contentDescription = st.status.label, tint = tint, modifier = Modifier.size(14.dp))
+                        Text(st.title, color = if (st.status == ArtistStageStatus.PENDING) TextSecondary else TextPrimary, fontSize = 11.5.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(st.status.label, color = tint, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            // Destructive-action confirmation prompt
+            val confirm = task.awaitingConfirmation
+            if (confirm != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFFFFD166).copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, Color(0xFFFFD166).copy(alpha = 0.7f)),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(confirm.title, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(confirm.detail, color = TextSecondary, fontSize = 11.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { onResolveConfirmation(false) },
+                                modifier = Modifier.weight(1f).height(48.dp),
+                                shape = RoundedCornerShape(10.dp),
+                            ) { Text("Skip", color = TextPrimary, fontSize = 12.sp) }
+                            Button(
+                                onClick = { onResolveConfirmation(true) },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD166)),
+                                modifier = Modifier.weight(1f).height(48.dp),
+                                shape = RoundedCornerShape(10.dp),
+                            ) { Text("Approve", color = Color(0xFF1A1404), fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        }
+                    }
+                }
+            }
+
+            // Last error if any
+            if (!task.lastError.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = StudioError.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, StudioError.copy(alpha = 0.55f)),
+                ) {
+                    Text(task.lastError, color = TextPrimary, fontSize = 11.sp, modifier = Modifier.padding(8.dp))
+                }
+            }
+
+            // Control buttons: Pause/Resume | Stop | Undo Stage
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!task.isCompleted && !task.isStopped) {
+                    OutlinedButton(
+                        onClick = onPauseToggle,
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("ai_artist_pause_btn"),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Icon(if (task.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (task.isPaused) "Resume" else "Pause", color = OnionPrevBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = onStop,
+                        modifier = Modifier.weight(0.9f).height(48.dp).testTag("ai_artist_stop_btn"),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Icon(Icons.Rounded.Stop, contentDescription = null, tint = StudioError, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Stop", color = StudioError, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                OutlinedButton(
+                    onClick = onUndoLastStage,
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("ai_artist_undo_btn"),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Undo Step", color = TextPrimary, fontSize = 11.5.sp)
+                }
+            }
+
+            // Live steering composer while running or refining
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = steerInput,
+                    onValueChange = { steerInput = it },
+                    placeholder = { Text("Steer artist (e.g. make cape longer, glow sword)", color = TextSecondary, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = OnionPrevBlue,
+                        unfocusedBorderColor = StudioOutline,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                    ),
+                    modifier = Modifier.weight(1f).testTag("ai_artist_steer_input"),
+                )
+                IconButton(
+                    onClick = {
+                        val note = steerInput.trim()
+                        if (note.isNotEmpty()) {
+                            onSendSteering(note)
+                            steerInput = ""
+                        }
+                    },
+                    enabled = steerInput.isNotBlank(),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (steerInput.isNotBlank()) OnionPrevBlue else StudioSurfaceHighest)
+                        .testTag("ai_artist_steer_send"),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send instruction to AI Artist", tint = if (steerInput.isNotBlank()) Color(0xFF06131C) else TextSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}

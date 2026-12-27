@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -513,8 +514,14 @@ fun VirtualCanvasCursorLayer(
             (erasing || manager.activeTool != DrawingTool.DRAW || manager.isLassoActive || manager.isSelectDragActive)
         if (showToolBadge && !isPlaying) {
             BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-                val badgeX = (cx * constraints.maxWidth + 24f).roundToInt().coerceIn(8, (constraints.maxWidth - 96).coerceAtLeast(8))
-                val badgeY = (cy * constraints.maxHeight + 24f).roundToInt().coerceIn(8, (constraints.maxHeight - 36).coerceAtLeast(8))
+                val density = LocalDensity.current
+                val badgeOffsetPx = with(density) { 16.dp.toPx() }
+                val badgeWidthPx = with(density) { 78.dp.roundToPx() }
+                val badgeHeightPx = with(density) { 26.dp.roundToPx() }
+                val badgeX = (cx * constraints.maxWidth + badgeOffsetPx).roundToInt()
+                    .coerceIn(8, (constraints.maxWidth - badgeWidthPx).coerceAtLeast(8))
+                val badgeY = (cy * constraints.maxHeight + badgeOffsetPx).roundToInt()
+                    .coerceIn(8, (constraints.maxHeight - badgeHeightPx).coerceAtLeast(8))
                 Surface(
                     shape = RoundedCornerShape(6.dp),
                     color = Color(0xDD0E1018),
@@ -539,15 +546,19 @@ fun VirtualCanvasCursorLayer(
         val loupeSize = cfg.previewSizeDp.coerceIn(76f, 168f).dp
         val mag = cfg.magnification.coerceIn(1.5f, 8f)
         BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+            val density = LocalDensity.current
+            val loupePx = with(density) { loupeSize.toPx() }
+            val padPx = with(density) { 8.dp.roundToPx() }
             val alignMod = when (cfg.previewPosition) {
                 LoupePosition.TOP_LEFT -> Modifier.align(Alignment.TopStart).padding(8.dp)
                 LoupePosition.TOP_RIGHT -> Modifier.align(Alignment.TopEnd).padding(8.dp)
                 LoupePosition.BOTTOM_LEFT -> Modifier.align(Alignment.BottomStart).padding(8.dp)
                 LoupePosition.ABOVE_CURSOR -> {
-                    val xOff = (cx * constraints.maxWidth - loupeSize.value * 1.4f).roundToInt()
-                        .coerceIn(8, (constraints.maxWidth - 180).coerceAtLeast(8))
-                    val yOff = (cy * constraints.maxHeight - loupeSize.value * 2.8f).roundToInt()
-                        .coerceIn(8, (constraints.maxHeight - 180).coerceAtLeast(8))
+                    val gapPx = with(density) { 28.dp.toPx() }
+                    val xOff = (cx * constraints.maxWidth - loupePx * 0.5f).roundToInt()
+                        .coerceIn(padPx, (constraints.maxWidth - loupePx.roundToInt() - padPx).coerceAtLeast(padPx))
+                    val yOff = (cy * constraints.maxHeight - loupePx - gapPx).roundToInt()
+                        .coerceIn(padPx, (constraints.maxHeight - loupePx.roundToInt() - padPx).coerceAtLeast(padPx))
                     Modifier.offset { IntOffset(xOff, yOff) }
                 }
             }

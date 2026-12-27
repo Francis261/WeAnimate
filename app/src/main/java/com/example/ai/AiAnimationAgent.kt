@@ -3,6 +3,7 @@ package com.example.ai
 import android.graphics.Bitmap
 import android.util.Log
 import com.example.data.model.BrushStyle
+import com.example.data.model.GradientStyle
 import com.example.data.model.NormalizedPoint
 import com.example.data.model.ShapeKind
 import com.example.data.model.StrokeElement
@@ -71,16 +72,21 @@ object AiAnimationAgent {
                 description = "Vector primitive type",
             ),
             "colorHex" to Schema.string(description = "#RRGGBB hex color"),
+            "gradientEndHex" to Schema.string(description = "Optional #RRGGBB gradient end hex for filled shapes to add depth and cel shading"),
+            "brushStyle" to Schema.enumeration(
+                values = listOf("PEN", "INK", "G_PEN", "MARKER", "AIRBRUSH_SOFT", "GOUACHE", "WATERCOLOR_ROUND", "GLOW", "NEON_TUBE", "SOFT_GLOW", "SOFT_SHADE", "PENCIL", "CHARCOAL", "PIXEL_BLOCK", "ROUND_PAINT"),
+                description = "Expressive brush style",
+            ),
             "filled" to Schema.boolean(description = "True for filled shapes"),
             "strokeWidth" to Schema.double(description = "Normalized stroke width 0.005 to 0.04"),
             "opacity" to Schema.double(description = "0.1 to 1.0"),
             "points" to Schema.array(
                 items = pointSchema,
-                description = "For shapes (OVAL/RECT/TRIANGLE/STAR/ARROW/LINE) use 2 corner/end points; for PATH use 3-10 points; for TEXT use 1 anchor point",
+                description = "For shapes (OVAL/RECT/TRIANGLE/STAR/ARROW/LINE) use 2 corner/end points; for PATH use 3-12 smooth points; for TEXT use 1 anchor point",
             ),
             "text" to Schema.string(description = "Short label if shape is TEXT"),
         ),
-        optionalProperties = listOf("filled", "strokeWidth", "opacity", "text"),
+        optionalProperties = listOf("gradientEndHex", "brushStyle", "filled", "strokeWidth", "opacity", "text"),
     )
 
     private val frameSpecSchema = Schema.obj(
@@ -137,24 +143,71 @@ object AiAnimationAgent {
             "rotationDeg" to Schema.double(description = "Keyframe rotation degrees -180 to 180"),
             "easing" to Schema.string(description = "LINEAR, SMOOTH, BOUNCE, HOLD"),
             "copyBg" to Schema.boolean(description = "Copy background layer when adding a scene"),
+            "mediaMode" to Schema.enumeration(
+                values = listOf("BACKGROUND", "CUTOUT_ASSET", "SPRITE_CLIP", "RESTYLE_FRAME"),
+                description = "Mode for GENERATE_IMAGE_ASSET: BACKGROUND (painted plate), CUTOUT_ASSET (isolated transparent asset), SPRITE_CLIP (multi-frame animation clip), RESTYLE_FRAME (polish/advance attached frame)",
+            ),
+            "quality" to Schema.enumeration(
+                values = listOf("FAST", "STUDIO_PRO"),
+                description = "FAST (Nano Banana 2.1) or STUDIO_PRO (Nano Banana Pro 2K high craft)",
+            ),
+            "artStyle" to Schema.enumeration(
+                values = listOf("ANIME_CEL", "CARTOON_2D", "WATERCOLOR", "COMIC_INK", "CHIBI", "PIXEL_SPRITE", "ISOMETRIC"),
+                description = "Art style preset for GENERATE_IMAGE_ASSET",
+            ),
+            "motion" to Schema.enumeration(
+                values = listOf("WALK", "RUN", "IDLE", "JUMP", "ATTACK", "CAST", "FX_BURST", "CUSTOM"),
+                description = "Motion choreography for SPRITE_CLIP",
+            ),
+            "spriteFrames" to Schema.integer(description = "Frame count for SPRITE_CLIP: 4, 6, or 8"),
+            "removeBg" to Schema.boolean(description = "Remove solid background for transparent cutout assets or sprite clips"),
         ),
         optionalProperties = listOf(
             "layerName", "assetName", "preset", "colorHex", "secondaryHex", "bgHex",
             "fps", "frameCount", "startFrame", "durationFrames", "intensity", "prompt",
             "overlayMode", "letterbox", "safeZone", "hexColors", "markers", "elements", "frames",
             "sceneIndex", "transition", "offsetX", "offsetY", "scaleX", "scaleY", "rotationDeg",
-            "easing", "copyBg",
+            "easing", "copyBg", "mediaMode", "quality", "artStyle", "motion", "spriteFrames", "removeBg",
         ),
+    )
+
+    private val planStepSchema = Schema.obj(
+        properties = mapOf(
+            "title" to Schema.string(description = "Short stage title"),
+            "targetLayer" to Schema.string(description = "Target layer name"),
+            "role" to Schema.string(description = "BACKGROUND, SKETCH, BASE_COLOR, LINE_ART, SHADING, HIGHLIGHTS, DETAILS, FX, POLISH"),
+            "goal" to Schema.string(description = "What to draw or verify"),
+            "alreadyExists" to Schema.boolean(description = "True if this stage already exists on canvas and should be reused/skipped"),
+        ),
+        optionalProperties = listOf("targetLayer", "role", "alreadyExists"),
+    )
+
+    private val planCardSchema = Schema.obj(
+        properties = mapOf(
+            "objective" to Schema.string(description = "1-sentence goal"),
+            "summary" to Schema.string(description = "Concise overview of plan"),
+            "existingContextCheck" to Schema.string(description = "What already exists on the canvas/memory that will be reused or skipped"),
+            "styleNotes" to Schema.string(description = "Art direction, lighting, brush approach"),
+            "paletteHexes" to Schema.array(items = Schema.string(), description = "Up to 6 cohesive #RRGGBB colors"),
+            "steps" to Schema.array(items = planStepSchema, description = "3 to 7 ordered stages back-to-front"),
+            "nextSuggestions" to Schema.array(items = Schema.string(), description = "Up to 3 follow-up ideas"),
+            "risksOrQuestions" to Schema.array(items = Schema.string(), description = "Optional clarifying questions or caveats"),
+        ),
+        optionalProperties = listOf("styleNotes", "paletteHexes", "nextSuggestions", "risksOrQuestions"),
     )
 
     private val agentResponseSchema = Schema.obj(
         properties = mapOf(
-            "reply" to Schema.string(description = "Friendly, concise director reply explaining what you built or answering the user's question"),
+            "reply" to Schema.string(description = "Friendly, concise director reply (2-3 sentences max) explaining what you planned or executed"),
             "tools" to Schema.array(
                 items = toolCallSchema,
-                description = "Ordered tool actions to execute on the live animation project. Empty list for pure Q&A.",
+                description = "Ordered tool actions to execute on the live animation project. Empty list for pure Q&A or Plan mode.",
             ),
+            "plan" to planCardSchema,
+            "achievedSummary" to Schema.array(items = Schema.string(), description = "Short bullet facts achieved this turn to remember"),
+            "nextStepsSummary" to Schema.array(items = Schema.string(), description = "Short next steps to remember"),
         ),
+        optionalProperties = listOf("plan", "achievedSummary", "nextStepsSummary"),
     )
 
     private val SYSTEM_INSTRUCTIONS = """
@@ -163,10 +216,14 @@ object AiAnimationAgent {
         build reusable symbol assets, generate raster images, apply FX, critique frames, and export videos.
 
         Tool Reference:
-        - DRAW_ARTWORK: Put 6-20 rich layered vector primitives in `elements` (coordinates 0..1) + `layerName`. Compose real recognizable scenes/characters using filled OVAL/RECT/TRIANGLE/STAR/ARROW shapes, expressive PATH curves, and crisp outlines!
-        - CREATE_PRODUCTION: Build a complete multi-frame animated scene! Specify `frameCount` (8-16), `fps` (12), optional `bgHex`, `layerName`, and `frames` (key poses/animated frames with `elements`, `offsetX`, `offsetY`, `scaleX`, `scaleY`, `rotationDeg`). Combine with `SET_DIRECTOR_STYLE`, `ADD_PARTICLES`, `ADD_TRANSITION`, `ADD_ACTION_BURST`, `SET_STORYBOARD_MARKERS`, and `SET_PALETTE` for true studio quality!
-        - CREATE_SYMBOL_ASSET: Put vector `elements` + `assetName` to save a reusable prop/character into the Symbol Library.
-        - GENERATE_IMAGE_ASSET: Put a vivid, clean art prompt in `prompt` to synthesize a real raster background/asset via Nano Banana.
+        - GENERATE_IMAGE_ASSET (PREFERRED for production-standard quality!): Synthesize studio-grade raster art via Nano Banana 2.1 (FAST) or Nano Banana Pro (STUDIO_PRO). Set `prompt`, `mediaMode`:
+          * `SPRITE_CLIP`: Generate a consistent 4/6/8-frame animated sprite-sheet clip, auto-slice & auto-center it into a real animated timeline layer AND reusable animated asset! Set `motion` (WALK|RUN|IDLE|JUMP|ATTACK|CAST|FX_BURST|CUSTOM), `spriteFrames` (4|6|8), `artStyle`, `quality` (use STUDIO_PRO for clips!), and `removeBg` (true for character/FX cutouts).
+          * `CUTOUT_ASSET`: Generate a crisp single character/prop asset on a clean transparent cutout (`removeBg`=true).
+          * `BACKGROUND`: Generate a lush painted animated-film background plate matching project aspect ratio.
+          * `RESTYLE_FRAME`: Upgrade/restyle the user's attached frame into polished production art while preserving the pose.
+        - DRAW_ARTWORK: Put 10-22 rich layered editable vector primitives in `elements` (coordinates 0.06..0.94) + `layerName`. ALWAYS layer silhouette fills with `gradientEndHex`, soft shadow shapes (`SOFT_SHADE` or darker opacity), specular highlights, crisp outlines (`INK_BRUSH`/`PEN`), and glow accents (`GLOW`/`SOFT_GLOW`).
+        - CREATE_PRODUCTION: Build a smooth multi-frame editable vector scene! Specify `frameCount` (8-16), `fps` (12), optional `bgHex`, `layerName`, and `frames` (key poses with consistent element order so intermediate frames smoothly tween/morph!). Pair with `SET_DIRECTOR_STYLE`, `ADD_PARTICLES`, `ADD_TRANSITION`, `ADD_ACTION_BURST`, `SET_STORYBOARD_MARKERS`, and `SET_PALETTE`.
+        - CREATE_SYMBOL_ASSET: Put layered vector `elements` + `assetName` to save an editable reusable vector prop into the Symbol Library.
         - SET_PALETTE: Provide `assetName` and 5 cohesive `hexColors` (#RRGGBB).
         - ADD_PARTICLES: `preset` = RAIN | SNOW | SPARKLES | DUST | CONFETTI | EMBERS, optional `intensity`.
         - ADD_ACTION_BURST: `preset` = RADIAL_SPEED | WHIP_LINES | IMPACT_FLASH | STAR_BURST, `colorHex`, `secondaryHex`.
@@ -178,43 +235,61 @@ object AiAnimationAgent {
         - SET_DIRECTOR_STYLE: Optionally set `bgHex`, `fps`, `overlayMode`, `letterbox`, `safeZone`.
         - BRIDGE_LOOP: Auto-bridge last frame to first frame for a smooth loop (`durationFrames` = 2..3).
         - CLEANUP_LAYER: `preset` = SMOOTH | MERGE_DOWN | FLATTEN | TRIM_TAIL.
-        - EXPORT_VIDEO: `preset` = MP4 | GIF | CONTACT_SHEET.
-        - ADD_SCENE: Create a new separate scene (`assetName` = scene name, `frameCount`, `fps`, `bgHex`, `transition` = CUT | CROSSFADE | DIP_BLACK | WIPE_LEFT | SLIDE_LEFT | FLASH_WHITE, `copyBg`). Switch to it automatically.
+        - EXPORT_VIDEO: `preset` = MP4 | GIF | SPRITE_SHEET | CONTACT_SHEET.
+        - ADD_SCENE: Create a new separate scene (`assetName` = scene name, `frameCount`, `fps`, `bgHex`, `transition` = CUT | CROSSFADE | DIP_BLACK | WIPE_LEFT | SLIDE_LEFT | FLASH_WHITE, `copyBg`).
         - SWITCH_SCENE: Jump to an existing scene by 0-based `sceneIndex`.
         - ADD_KEYFRAME: Mark a key pose on `startFrame` (0-based) with `offsetX`, `offsetY`, `scaleX`, `scaleY`, `rotationDeg`, `easing` (LINEAR | SMOOTH | BOUNCE | HOLD), and `assetName` label.
 
-        Rules:
-        - When the user asks to "draw", "make a character", "paint", or "sketch", ALWAYS emit DRAW_ARTWORK with detailed multi-shape vector `elements` (never return empty tools).
-        - When the user asks for a "full video", "full animation", "production", "scene", or "short film", ALWAYS emit CREATE_PRODUCTION with animated `frames` plus complementary tools (palette, director style, FX/particles, markers, transitions!).
-        - Keep vector coordinates strictly within 0.05..0.95 so artwork sits nicely centered with breathing room.
-        - Keep `reply` punchy (2-4 sentences) and honest about what tools ran.
+        Routing Rules:
+        - When the user asks for a "clip", "video", "animated sprite", "high quality animation", "pro character", "walk cycle clip", or "production-grade animation", emit `GENERATE_IMAGE_ASSET` with `mediaMode`=`SPRITE_CLIP` and `quality`=`STUDIO_PRO` (and optionally pair with `GENERATE_IMAGE_ASSET` `BACKGROUND` or `ADD_PARTICLES` / `SET_DIRECTOR_STYLE` for cinema polish!).
+        - When the user asks for a "cutout", "transparent asset", "sticker", "prop", or "high quality asset", emit `GENERATE_IMAGE_ASSET` with `mediaMode`=`CUTOUT_ASSET`, `removeBg`=true.
+        - When the user asks for a "restyle", "polish my frame", "turn sketch into anime", or attaches a frame asking to upgrade it, emit `GENERATE_IMAGE_ASSET` with `mediaMode`=`RESTYLE_FRAME`.
+        - When the user explicitly asks for "vector", "editable strokes", "shapes", or "sketch", emit `DRAW_ARTWORK` or `CREATE_PRODUCTION` with rich gradients, expressive brushes, and smooth key-pose differences.
+        - Keep vector coordinates strictly within 0.06..0.94 so artwork sits centered with clean breathing room.
+        - Keep `reply` punchy (2-3 sentences) and concise so output stays well within budget.
+        - ALWAYS read `EXISTING_PROJECT_STATE` and `STUDIO_MEMORY` FIRST before deciding what to do:
+          * Reuse existing layers/assets instead of duplicating completed work.
+          * In `MODE=PLAN`: NEVER emit mutating tools (`tools: []`). Populate `plan` thoroughly with `existingContextCheck`, ordered `steps` (mark `alreadyExists=true` for completed items), `paletteHexes`, `styleNotes`, `nextSuggestions`, and `risksOrQuestions`.
+          * In `MODE=DRAW`: ALWAYS populate `plan` with a concise pre-flight check (`existingContextCheck` + remaining delta `steps`) BEFORE emitting your tools, and skip repeating work already done!
+        - Output concise `elements` (max 14 primitives per DRAW_ARTWORK call, 4-8 points per PATH) to stay fast and avoid truncation.
+        - Populate `achievedSummary` (1-3 short items) and `nextStepsSummary` (1-3 short items) when helpful for persistent memory.
     """.trimIndent()
 
-    private fun createAgentModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = agentResponseSchema
-                maxOutputTokens = 8192
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
-            },
-            systemInstruction = content { text(SYSTEM_INSTRUCTIONS) },
-        )
+    private val modelCache = mutableMapOf<String, GenerativeModel>()
 
-    private val primaryAgentModel by lazy { createAgentModel(PRIMARY_MODEL, ThinkingLevel.LOW) }
-    private val fallbackAgentModel by lazy { createAgentModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL) }
+    private fun getOrCreateAgentModel(option: AiStudioModelOption): GenerativeModel =
+        synchronized(modelCache) {
+            modelCache.getOrPut("${option.modelId}|${option.thinkingLevel}|${option.maxOutputTokens}") {
+                Firebase.ai.generativeModel(
+                    modelName = option.modelId,
+                    generationConfig = generationConfig {
+                        responseMimeType = "application/json"
+                        responseSchema = agentResponseSchema
+                        maxOutputTokens = option.maxOutputTokens
+                        thinkingConfig = thinkingConfig {
+                            thinkingLevel = option.thinkingLevel
+                        }
+                    },
+                    systemInstruction = content { text(SYSTEM_INSTRUCTIONS) },
+                )
+            }
+        }
 
-    private val imageGenModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = IMAGE_MODEL,
-            generationConfig = generationConfig {
-                responseModalities = listOf(ResponseModality.IMAGE)
-            },
-        )
-    }
+    private fun getOrCreateImageModel(modelId: String): GenerativeModel =
+        synchronized(modelCache) {
+            modelCache.getOrPut("IMG|$modelId") {
+                Firebase.ai.generativeModel(
+                    modelName = modelId,
+                    generationConfig = generationConfig {
+                        responseModalities = listOf(ResponseModality.IMAGE)
+                    },
+                )
+            }
+        }
+
+    private val primaryAgentModel by lazy { getOrCreateAgentModel(AiStudioModelOption.GEMINI_4_HYDROGEN) }
+    private val fallbackAgentModel by lazy { getOrCreateAgentModel(AiStudioModelOption.GEMINI_3_5_FLASH_LITE) }
+    private val imageGenModel by lazy { getOrCreateImageModel(IMAGE_MODEL) }
 
     private val animaticSceneSchema = Schema.obj(
         properties = mapOf(
@@ -246,7 +321,7 @@ object AiAnimationAgent {
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = animaticPlanSchema
-                maxOutputTokens = 4096
+                maxOutputTokens = 8192
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.MINIMAL
                 }
@@ -290,45 +365,114 @@ object AiAnimationAgent {
     }
 
     /**
-     * Runs a multi-turn agent conversation step with live project context and optional attached frame bitmap.
+     * Runs a multi-turn agent conversation step with live project context, persistent memory,
+     * user-selected model, Plan vs Draw mode, and automatic MAX_TOKENS compact-retry recovery.
      */
     suspend fun runDirectorTurn(
         userMessage: String,
         recentHistory: List<AiChatMessage>,
         projectSummary: String,
         attachedFrameBitmap: Bitmap? = null,
+        selectedModel: AiStudioModelOption = AiStudioModelOption.DEFAULT,
+        chatMode: AiChatMode = AiChatMode.DRAW,
+        memoryContext: String = "",
+        canvasInventory: String = "",
     ): AiAgentTurnResult {
+        val primary = getOrCreateAgentModel(selectedModel)
+        val fallback = if (selectedModel == AiStudioModelOption.GEMINI_3_5_FLASH_LITE) {
+            getOrCreateAgentModel(AiStudioModelOption.GEMINI_3_8_FLASH)
+        } else {
+            fallbackAgentModel
+        }
+
+        val modeDirective = when (chatMode) {
+            AiChatMode.PLAN ->
+                "MODE=PLAN. Check EXISTING_PROJECT_STATE and STUDIO_MEMORY first. Return tools=[] (DO NOT execute mutations). Populate `plan` with existingContextCheck, ordered delta steps, paletteHexes, styleNotes, nextSuggestions, and risksOrQuestions."
+            AiChatMode.DRAW ->
+                "MODE=DRAW. First inspect EXISTING_PROJECT_STATE and STUDIO_MEMORY. Populate `plan` with a brief pre-flight check (existingContextCheck + delta steps skipping already-done work), then emit concise tool calls to complete the request."
+        }
+
         val historyContent = recentHistory
             .filter { !it.isError && it.text.isNotBlank() }
-            .takeLast(8)
+            .takeLast(6)
             .map { msg ->
                 val role = if (msg.role == AiChatRole.USER) "user" else "model"
-                val textPayload = if (msg.role == AiChatRole.ASSISTANT && msg.toolBadges.isNotEmpty()) {
-                    "${msg.text}\n(Executed tools: ${msg.toolBadges.joinToString { it.title }})"
-                } else {
-                    msg.text
+                val textPayload = buildString {
+                    append(msg.text.take(420))
+                    val blocks = msg.effectiveToolBlocks
+                    if (msg.role == AiChatRole.ASSISTANT && blocks.isNotEmpty()) {
+                        append("\n(Tools: ${blocks.take(5).joinToString { it.displayTitle }})")
+                    }
                 }
                 content(role) { text(textPayload) }
             }
 
-        val currentPrompt = content("user") {
-            if (attachedFrameBitmap != null) {
+        fun buildPrompt(compactRetry: Boolean) = content("user") {
+            if (attachedFrameBitmap != null && !compactRetry) {
                 image(attachedFrameBitmap)
             }
-            text("Project context: $projectSummary\nUser request: $userMessage")
+            text(
+                buildString {
+                    appendLine(modeDirective)
+                    if (canvasInventory.isNotBlank()) {
+                        appendLine()
+                        appendLine(canvasInventory.take(1400))
+                    } else {
+                        appendLine("Project context: $projectSummary")
+                    }
+                    if (memoryContext.isNotBlank()) {
+                        appendLine()
+                        appendLine(memoryContext.take(if (compactRetry) 500 else 1200))
+                    }
+                    appendLine()
+                    appendLine("USER_REQUEST: $userMessage")
+                    if (compactRetry) {
+                        appendLine("COMPACT_MODE: Previous attempt reached max tokens. Respond concisely: reply <= 2 sentences, at most 1 tool call, at most 8 elements with <= 5 points each.")
+                    }
+                }
+            )
         }
 
-        val jsonRaw = runWithFallback(primaryAgentModel, fallbackAgentModel) { model ->
-            val chat = model.startChat(history = historyContent)
+        suspend fun streamOnce(model: GenerativeModel, hist: List<com.google.firebase.ai.type.Content>, prompt: com.google.firebase.ai.type.Content): String {
+            val chat = model.startChat(history = hist)
             val buf = StringBuilder()
-            chat.sendMessageStream(currentPrompt).collect { chunk ->
+            chat.sendMessageStream(prompt).collect { chunk ->
                 buf.append(chunk.text.orEmpty())
             }
-            buf.toString()
+            return buf.toString()
+        }
+
+        val (jsonRaw, usedModelLabel) = try {
+            val raw = runWithFallback(primary, fallback) { model ->
+                streamOnce(model, historyContent, buildPrompt(compactRetry = false))
+            }
+            raw to selectedModel.shortName
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!e.isMaxTokenStop()) throw e
+            Log.w(TAG, "Director hit max tokens; retrying compactly with compacted history", e)
+            val compactRaw = withTimeout(FALLBACK_TIMEOUT_MS) {
+                streamOnce(fallback, historyContent.takeLast(2), buildPrompt(compactRetry = true))
+            }
+            compactRaw to "${AiStudioModelOption.GEMINI_3_5_FLASH_LITE.shortName} (compact)"
         }
 
         if (jsonRaw.isBlank()) throw IllegalStateException("AI Director returned an empty response.")
-        return parseAgentResponseJson(jsonRaw)
+        val parsed = runCatching { parseAgentResponseJson(jsonRaw, usedModelLabel, chatMode == AiChatMode.DRAW) }
+            .getOrElse { parseErr ->
+                Log.w(TAG, "Malformed JSON (possible truncation); retrying compactly", parseErr)
+                val retryRaw = withTimeout(FALLBACK_TIMEOUT_MS) {
+                    streamOnce(fallback, emptyList(), buildPrompt(compactRetry = true))
+                }
+                parseAgentResponseJson(retryRaw, "${AiStudioModelOption.GEMINI_3_5_FLASH_LITE.shortName} (compact)", chatMode == AiChatMode.DRAW)
+            }
+        return if (chatMode == AiChatMode.PLAN) {
+            // Strictly enforce read-only behavior in Plan mode.
+            parsed.copy(toolCalls = emptyList())
+        } else {
+            parsed
+        }
     }
 
     /**
@@ -391,7 +535,11 @@ object AiAnimationAgent {
     /**
      * Parses raw structured JSON directly (no markdown fence stripping).
      */
-    fun parseAgentResponseJson(jsonString: String): AiAgentTurnResult {
+    fun parseAgentResponseJson(
+        jsonString: String,
+        modelLabel: String = "",
+        isPreFlightForDraw: Boolean = false,
+    ): AiAgentTurnResult {
         val obj = JSONObject(jsonString)
         val reply = obj.optString("reply", "Done!").trim()
         val toolsArr = obj.optJSONArray("tools") ?: JSONArray()
@@ -431,10 +579,61 @@ object AiAnimationAgent {
                     rotationDeg = tObj.optDouble("rotationDeg", 0.0).toFloat().coerceIn(-180f, 180f),
                     easing = tObj.optString("easing", "").trim().uppercase(),
                     copyBg = tObj.optBoolean("copyBg", false),
+                    mediaMode = tObj.optString("mediaMode", "").trim().uppercase(),
+                    quality = tObj.optString("quality", "").trim().uppercase(),
+                    artStyle = tObj.optString("artStyle", "").trim().uppercase(),
+                    motion = tObj.optString("motion", "").trim().uppercase(),
+                    spriteFrames = tObj.optInt("spriteFrames", 4).coerceIn(4, 8),
+                    removeBg = if (tObj.has("removeBg")) tObj.optBoolean("removeBg", true) else true,
                 )
             )
         }
-        return AiAgentTurnResult(reply = reply, toolCalls = calls)
+        val planCard = obj.optJSONObject("plan")?.let { parsePlanCard(it, isPreFlightForDraw) }
+        val achieved = parseStringArray(obj.optJSONArray("achievedSummary"))
+        val nextSteps = parseStringArray(obj.optJSONArray("nextStepsSummary"))
+        return AiAgentTurnResult(
+            reply = reply,
+            toolCalls = calls,
+            planCard = planCard,
+            achievedSummary = achieved,
+            nextStepsSummary = nextSteps,
+            modelLabel = modelLabel,
+        )
+    }
+
+    private fun parsePlanCard(o: JSONObject, isPreFlightForDraw: Boolean): AiPlanCardData? {
+        val objective = o.optString("objective", "").trim()
+        val stepsArr = o.optJSONArray("steps") ?: JSONArray()
+        val steps = mutableListOf<AiPlanStepItem>()
+        for (i in 0 until stepsArr.length()) {
+            val s = stepsArr.optJSONObject(i) ?: continue
+            val title = s.optString("title", "").trim()
+            val goal = s.optString("goal", "").trim()
+            if (title.isBlank() && goal.isBlank()) continue
+            steps.add(
+                AiPlanStepItem(
+                    index = i + 1,
+                    title = title.ifBlank { "Step ${i + 1}" },
+                    targetLayer = s.optString("targetLayer", "").trim(),
+                    role = s.optString("role", "").trim().uppercase(),
+                    goal = goal,
+                    alreadyExists = s.optBoolean("alreadyExists", false),
+                )
+            )
+        }
+        if (objective.isBlank() && steps.isEmpty()) return null
+        return AiPlanCardData(
+            objective = objective.ifBlank { "Studio Plan" },
+            summary = o.optString("summary", "").trim(),
+            existingContextCheck = o.optString("existingContextCheck", "Checked active canvas layers & memory.").trim(),
+            styleNotes = o.optString("styleNotes", "").trim(),
+            paletteHexes = parseStringArray(o.optJSONArray("paletteHexes")).take(6),
+            steps = steps.take(8),
+            nextSuggestions = parseStringArray(o.optJSONArray("nextSuggestions")).take(4),
+            risksOrQuestions = parseStringArray(o.optJSONArray("risksOrQuestions")).take(4),
+            isPreFlightForDraw = isPreFlightForDraw,
+            isExecuted = isPreFlightForDraw,
+        )
     }
 
     private fun parseStringArray(arr: JSONArray?): List<String> {
@@ -475,6 +674,8 @@ object AiAnimationAgent {
                 AiVectorElementSpec(
                     shape = e.optString("shape", "PATH").trim().uppercase(),
                     colorHex = e.optString("colorHex", "#FF1F71").trim(),
+                    gradientEndHex = if (e.isNull("gradientEndHex")) "" else e.optString("gradientEndHex", "").trim(),
+                    brushStyle = e.optString("brushStyle", "PEN").trim().uppercase(),
                     filled = e.optBoolean("filled", false),
                     strokeWidth = e.optDouble("strokeWidth", 0.014).toFloat().coerceIn(0.004f, 0.06f),
                     opacity = e.optDouble("opacity", 1.0).toFloat().coerceIn(0.1f, 1.0f),
@@ -547,14 +748,21 @@ object AiAnimationAgent {
             normPts
         }
 
+        val mappedBrush = runCatching { BrushStyle.valueOf(spec.brushStyle.uppercase()) }
+            .getOrDefault(BrushStyle.PEN)
+        val gradEnd = parseHexColor(spec.gradientEndHex)
+        val useGradient = shapeKind != null && spec.filled && gradEnd != null
+
         return StrokeElement(
             points = finalPts,
             colorArgb = colorArgb,
             strokeWidthNorm = spec.strokeWidth.coerceIn(0.004f, 0.055f),
             opacity = spec.opacity.coerceIn(0.1f, 1f),
-            brushStyle = BrushStyle.PEN,
+            brushStyle = mappedBrush,
             shapeKind = shapeKind,
             shapeFilled = shapeKind != null && spec.filled,
+            gradientEndColorArgb = if (useGradient) gradEnd else null,
+            gradientStyle = if (useGradient) GradientStyle.LINEAR else GradientStyle.NONE,
         )
     }
 

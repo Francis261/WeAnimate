@@ -161,36 +161,17 @@ class CloudSyncRepository(
             try {
                 val ref = userDoc(uid).collection("assets").document(docId)
                 val existing = ref.get().await()
-                val elementsList = sym.elements.take(500).map {
-                    FirestoreCodec.jsonObjectToMap(AnimationJsonSerializer.strokeToJsonPublic(it))
-                }
-                val name = sym.name.trim().ifBlank { "Asset" }.take(64)
-                val folder = sym.folder.trim().take(40)
-                val tags = sym.tags.trim().take(120)
+                val baseFields = FirestoreCodec.symbolToCloudAssetFields(sym)
                 if (existing.exists()) {
-                    ref.update(
-                        mapOf(
-                            "name" to name,
-                            "folder" to folder,
-                            "tags" to tags,
-                            "elementCount" to elementsList.size.toLong(),
-                            "elements" to elementsList,
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        )
-                    ).await()
+                    val updatePayload = LinkedHashMap<String, Any>(baseFields)
+                    updatePayload["updatedAt"] = FieldValue.serverTimestamp()
+                    ref.update(updatePayload).await()
                 } else {
-                    ref.set(
-                        mapOf(
-                            "userId" to uid,
-                            "name" to name,
-                            "folder" to folder,
-                            "tags" to tags,
-                            "elementCount" to elementsList.size.toLong(),
-                            "elements" to elementsList,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        )
-                    ).await()
+                    val createPayload = LinkedHashMap<String, Any>(baseFields)
+                    createPayload["userId"] = uid
+                    createPayload["createdAt"] = FieldValue.serverTimestamp()
+                    createPayload["updatedAt"] = FieldValue.serverTimestamp()
+                    ref.set(createPayload).await()
                 }
                 uploaded++
             } catch (e: CancellationException) {
@@ -211,19 +192,7 @@ class CloudSyncRepository(
                 CloudAssetRecord::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
             ).map { rec ->
-                val els = rec.elements.mapNotNull { elMap ->
-                    runCatching {
-                        AnimationJsonSerializer.strokeFromJsonPublic(FirestoreCodec.mapToJsonObject(elMap))
-                    }.getOrNull()
-                }
-                SymbolItem(
-                    id = rec.id.ifBlank { java.util.UUID.randomUUID().toString() },
-                    name = rec.name.ifBlank { "Asset" },
-                    elements = els,
-                    createdAt = rec.updatedAt?.toDate()?.time ?: System.currentTimeMillis(),
-                    folder = rec.folder,
-                    tags = rec.tags,
-                )
+                FirestoreCodec.cloudAssetRecordToSymbol(rec)
             }
             Result.success(items)
         } catch (e: CancellationException) {

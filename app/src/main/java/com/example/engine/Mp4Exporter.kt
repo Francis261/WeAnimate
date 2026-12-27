@@ -40,8 +40,8 @@ object Mp4Exporter {
         audioFilePath: String? = null,
         onProgress: (Float) -> Unit = {},
     ) {
-        val safeW = (width / 2) * 2
-        val safeH = (height / 2) * 2
+        val safeW = ((width / 2) * 2).coerceAtLeast(16)
+        val safeH = ((height / 2) * 2).coerceAtLeast(16)
         val safeFps = fps.coerceIn(1, 60)
         val singlePass = expandedFrameIndices?.takeIf { it.isNotEmpty() } ?: List(frameCount) { it }
         val timelineSequence = buildList {
@@ -497,17 +497,25 @@ object Mp4Exporter {
         }
     }
 
-    fun shareExportedFile(context: Context, filePath: String, format: ExportFormat, title: String) {
+    fun shareExportedFile(context: Context, filePath: String, format: ExportFormat, title: String): Boolean {
         val file = File(filePath)
-        if (!file.exists()) return
-        val uri: Uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = format.mimeType
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, title)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(Intent.createChooser(intent, "Share $title"))
+        if (!file.exists()) return false
+        return runCatching {
+            val uri: Uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = format.mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(intent, "Share $title").apply {
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(chooser)
+            true
+        }.getOrDefault(false)
     }
 
     fun saveToGallery(context: Context, filePath: String, format: ExportFormat, title: String): Result<Uri> =
@@ -547,14 +555,19 @@ object Mp4Exporter {
             }
 
             val uri = resolver.insert(collection, values) ?: error("Unable to create gallery entry")
-            resolver.openOutputStream(uri)?.use { out ->
-                FileInputStream(file).use { input -> input.copyTo(out) }
-            } ?: error("Unable to write to gallery stream")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(file).use { input -> input.copyTo(out) }
+                } ?: error("Unable to write to gallery stream")
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                }
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
             }
             uri
         }

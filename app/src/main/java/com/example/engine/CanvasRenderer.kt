@@ -564,8 +564,8 @@ object CanvasRenderer {
             val resolvedTransform = SceneSequenceEngine.resolveHierarchyTransform(project.layers, idx, frameIndex)
 
             val ghostTintArgb: Long? = when {
-                !isSoloGhost -> null
-                idx < validSoloIdx!! -> 0xFF3E95FF // layers behind tinted cool blue onion
+                !isSoloGhost || validSoloIdx == null -> null
+                idx < validSoloIdx -> 0xFF3E95FF // layers behind tinted cool blue onion
                 else -> 0xFFFFB800                 // layers in front tinted warm amber onion
             }
             val effectiveAlpha = if (isSoloGhost) (layer.opacity * 0.24f).coerceIn(0.08f, 0.28f) else layer.opacity
@@ -1702,16 +1702,20 @@ object CanvasRenderer {
 
         if (tintColorArgb == null) {
             if (hasGradient) {
-                val gp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    shader = LinearGradient(
-                        0f, 0f, 0f, height,
-                        layer.backgroundGradientTopArgb!!.toInt(),
-                        layer.backgroundGradientBottomArgb!!.toInt(),
-                        Shader.TileMode.CLAMP,
-                    )
-                    alpha = alphaInt
+                val topArgb = layer.backgroundGradientTopArgb
+                val botArgb = layer.backgroundGradientBottomArgb
+                if (topArgb != null && botArgb != null) {
+                    val gp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = LinearGradient(
+                            0f, 0f, 0f, height,
+                            topArgb.toInt(),
+                            botArgb.toInt(),
+                            Shader.TileMode.CLAMP,
+                        )
+                        alpha = alphaInt
+                    }
+                    canvas.drawRect(0f, 0f, width, height, gp)
                 }
-                canvas.drawRect(0f, 0f, width, height, gp)
             }
             val imgPath = frame.backgroundImagePath ?: layer.staticImagePath
             if (imgPath != null) {

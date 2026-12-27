@@ -29,6 +29,17 @@ import com.example.engine.SquashStretchEngine
 import com.example.engine.StrokeCleanupEngine
 import com.example.engine.TransitionEngine
 
+data class AiMediaRequest(
+    val prompt: String,
+    val layerName: String = "",
+    val mediaMode: AiMediaMode = AiMediaMode.BACKGROUND,
+    val quality: AiImageQuality = AiImageQuality.FAST,
+    val artStyle: AiArtStylePreset = AiArtStylePreset.ANIME_CEL,
+    val motion: AiMotionPreset = AiMotionPreset.CUSTOM,
+    val spriteFrames: Int = 4,
+    val removeBg: Boolean = true,
+)
+
 data class AiToolBatchOutcome(
     val updatedProject: ProjectData,
     val badges: List<AiToolExecutionBadge>,
@@ -36,6 +47,7 @@ data class AiToolBatchOutcome(
     val newPalettes: List<Pair<String, List<Long>>>,
     val requestedExportFormat: String? = null,
     val imagePromptsToGenerate: List<String> = emptyList(),
+    val mediaRequestsToGenerate: List<AiMediaRequest> = emptyList(),
     val shouldJumpToFrame: Int? = null,
     val activeLayerHint: Int? = null,
 )
@@ -57,6 +69,7 @@ object AiToolExecutor {
         val newSymbols = mutableListOf<SymbolItem>()
         val newPalettes = mutableListOf<Pair<String, List<Long>>>()
         val imagePrompts = mutableListOf<String>()
+        val mediaRequests = mutableListOf<AiMediaRequest>()
         var requestedExport: String? = null
         var layerHint: Int? = null
         var jumpToFrame: Int? = null
@@ -104,12 +117,14 @@ object AiToolExecutor {
 
                     if (call.frames.isNotEmpty()) {
                         val sorted = call.frames.sortedBy { it.frameIndex }
+                        val keyedIndices = sorted.map { it.frameIndex.coerceIn(0, targetCount - 1) }.distinct().sorted()
                         sorted.forEach { spec ->
                             val idx = spec.frameIndex.coerceIn(0, targetCount - 1)
                             val els = spec.elements.mapNotNull(AiAnimationAgent::toStrokeElement).ifEmpty { fallbackEls }
                             totalEls += els.size
                             prodFrames[idx] = FrameData(
                                 elements = els,
+                                tag = FrameTag.KEY,
                                 transform = LayerTransform(
                                     offsetX = spec.offsetX,
                                     offsetY = spec.offsetY,
@@ -119,17 +134,9 @@ object AiToolExecutor {
                                 ),
                             )
                         }
-                        // Carry forward previous key pose into any empty intermediate frames so there are no blank flashes
-                        var lastNonEmpty = prodFrames.firstOrNull { it.elements.isNotEmpty() }
-                        for (i in 0 until targetCount) {
-                            if (prodFrames[i].elements.isNotEmpty()) {
-                                lastNonEmpty = prodFrames[i]
-                            } else if (lastNonEmpty != null) {
-                                prodFrames[i] = lastNonEmpty.copy(
-                                    elements = lastNonEmpty.elements.map { it.copy(id = java.util.UUID.randomUUID().toString()) }
-                                )
-                            }
-                        }
+                        // Smoothly interpolate transforms AND matching vector vertices between consecutive key poses
+                        // instead of duplicating static frames!
+                        interpolateProductionFrames(prodFrames, keyedIndices)
                     } else if (fallbackEls.isNotEmpty()) {
                         totalEls = fallbackEls.size
                         for (i in 0 until targetCount) {
@@ -175,7 +182,27 @@ object AiToolExecutor {
                 AiToolKind.GENERATE_IMAGE_ASSET -> {
                     val imgPrompt = call.prompt.ifBlank { call.layerName }
                     if (imgPrompt.isNotBlank()) {
+                        val mode = runCatching { AiMediaMode.valueOf(call.mediaMode) }
+                            .getOrDefault(AiMediaMode.BACKGROUND)
+                        val quality = runCatching { AiImageQuality.valueOf(call.quality) }
+                            .getOrDefault(if (mode == AiMediaMode.SPRITE_CLIP) AiImageQuality.STUDIO_PRO else AiImageQuality.FAST)
+                        val style = runCatching { AiArtStylePreset.valueOf(call.artStyle) }
+                            .getOrDefault(AiArtStylePreset.ANIME_CEL)
+                        val motion = runCatching { AiMotionPreset.valueOf(call.motion) }
+                            .getOrDefault(AiMotionPreset.CUSTOM)
                         imagePrompts.add(imgPrompt)
+                        mediaRequests.add(
+                            AiMediaRequest(
+                                prompt = imgPrompt,
+                                layerName = call.layerName.ifBlank { call.assetName }.take(24),
+                                mediaMode = mode,
+                                quality = quality,
+                                artStyle = style,
+                                motion = motion,
+                                spriteFrames = if (call.spriteFrames in listOf(4, 6, 8)) call.spriteFrames else 4,
+                                removeBg = call.removeBg,
+                            )
+                        )
                     } else {
                         badges.add(AiToolExecutionBadge(kind = call.tool, title = "AI Image skipped", detail = "Empty prompt", succeeded = false))
                     }
@@ -474,10 +501,91 @@ object AiToolExecutor {
             newPalettes = newPalettes,
             requestedExportFormat = requestedExport,
             imagePromptsToGenerate = imagePrompts,
+            mediaRequestsToGenerate = mediaRequests,
             shouldJumpToFrame = jumpToFrame,
             activeLayerHint = layerHint,
         )
     }
+
+    /**
+     * Smoothly fills gaps between keyed production frames with ease-in-out transform
+     * interpolation and element-by-element vertex morphing when matching shapes line up.
+     */
+    internal fun interpolateProductionFrames(
+        prodFrames: MutableList<FrameData>,
+        keyedIndices: List<Int>,
+    ) {
+        if (prodFrames.isEmpty() || keyedIndices.isEmpty()) return
+        val firstKey = keyedIndices.first()
+        val lastKey = keyedIndices.last()
+
+        // Fill leading frames before first key with hold clone.
+        for (i in 0 until firstKey) {
+            prodFrames[i] = prodFrames[firstKey].copy(
+                tag = FrameTag.NONE,
+                elements = prodFrames[firstKey].elements.map { it.copy(id = java.util.UUID.randomUUID().toString()) },
+            )
+        }
+
+        // Smoothly interpolate between every pair of adjacent keys.
+        for (k in 0 until keyedIndices.lastIndex) {
+            val aIdx = keyedIndices[k]
+            val bIdx = keyedIndices[k + 1]
+            val span = bIdx - aIdx
+            if (span <= 1) continue
+            val a = prodFrames[aIdx]
+            val b = prodFrames[bIdx]
+            val canMorph = a.elements.size == b.elements.size && a.elements.isNotEmpty() &&
+                a.elements.zip(b.elements).all { (ea, eb) -> ea.shapeKind == eb.shapeKind && ea.points.size == eb.points.size }
+
+            for (idx in (aIdx + 1) until bIdx) {
+                val rawT = (idx - aIdx).toFloat() / span.toFloat()
+                // Cubic smoothstep ease-in-out for natural animation arcs.
+                val t = rawT * rawT * (3f - 2f * rawT)
+                val nextTransform = LayerTransform(
+                    offsetX = lerp(a.transform.offsetX, b.transform.offsetX, t),
+                    offsetY = lerp(a.transform.offsetY, b.transform.offsetY, t),
+                    scale = lerp(a.transform.scale, b.transform.scale, t),
+                    scaleX = lerp(a.transform.scaleX, b.transform.scaleX, t),
+                    scaleY = lerp(a.transform.scaleY, b.transform.scaleY, t),
+                    rotationDeg = lerp(a.transform.rotationDeg, b.transform.rotationDeg, t),
+                )
+                val nextEls = if (canMorph) {
+                    a.elements.zip(b.elements).map { (ea, eb) ->
+                        ea.copy(
+                            id = java.util.UUID.randomUUID().toString(),
+                            opacity = lerp(ea.opacity, eb.opacity, t),
+                            strokeWidthNorm = lerp(ea.strokeWidthNorm, eb.strokeWidthNorm, t),
+                            points = ea.points.zip(eb.points).map { (pa, pb) ->
+                                com.example.data.model.NormalizedPoint(
+                                    x = lerp(pa.x, pb.x, t),
+                                    y = lerp(pa.y, pb.y, t),
+                                    pressure = lerp(pa.pressure, pb.pressure, t),
+                                )
+                            },
+                        )
+                    }
+                } else {
+                    a.elements.map { it.copy(id = java.util.UUID.randomUUID().toString()) }
+                }
+                prodFrames[idx] = FrameData(
+                    elements = nextEls,
+                    transform = nextTransform,
+                    tag = FrameTag.INBETWEEN,
+                )
+            }
+        }
+
+        // Fill trailing frames after last key with hold clone.
+        for (i in (lastKey + 1) until prodFrames.size) {
+            prodFrames[i] = prodFrames[lastKey].copy(
+                tag = FrameTag.NONE,
+                elements = prodFrames[lastKey].elements.map { it.copy(id = java.util.UUID.randomUUID().toString()) },
+            )
+        }
+    }
+
+    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
     private fun mapParticlePreset(raw: String): ParticlePreset = when (raw.uppercase()) {
         "SNOW" -> ParticlePreset.SNOW

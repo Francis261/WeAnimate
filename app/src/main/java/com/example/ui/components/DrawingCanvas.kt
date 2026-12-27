@@ -1168,18 +1168,21 @@ fun InteractiveAnimationCanvas(
                                                     dragged = true
                                                 }
                                             } else if (draggingNodeElementId != null && draggingNodePointIdx >= 0) {
-                                                if (!dragCheckpointRecorded) {
-                                                    currentOnDragStart()
-                                                    dragCheckpointRecorded = true
+                                                val nodeElId = draggingNodeElementId
+                                                if (nodeElId != null) {
+                                                    if (!dragCheckpointRecorded) {
+                                                        currentOnDragStart()
+                                                        dragCheckpointRecorded = true
+                                                    }
+                                                    currentOnEditNode(
+                                                        nodeElId,
+                                                        draggingNodePointIdx,
+                                                        rawX.coerceIn(0.01f, 0.99f),
+                                                        rawY.coerceIn(0.01f, 0.99f),
+                                                    )
+                                                    lastPos = pos
+                                                    dragged = true
                                                 }
-                                                currentOnEditNode(
-                                                    draggingNodeElementId!!,
-                                                    draggingNodePointIdx,
-                                                    rawX.coerceIn(0.01f, 0.99f),
-                                                    rawY.coerceIn(0.01f, 0.99f),
-                                                )
-                                                lastPos = pos
-                                                dragged = true
                                             } else if (currentSelectMode == SelectMode.LASSO && !draggingLassoSelection) {
                                                 if (LassoEngine.appendFreehandPoint(lassoPts, norm)) {
                                                     lassoPolygon = lassoPts.toList()

@@ -19,15 +19,21 @@
     },
     "CloudAsset": {
       "title": "CloudAsset",
-      "description": "User-owned My Assets symbol or pose synced to Firestore.",
+      "description": "User-owned My Assets symbol, pose, or multi-frame animated asset synced to Firestore.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID of the owning user." },
         "name": { "type": "string", "description": "Asset name (1-64 chars)." },
         "folder": { "type": "string", "description": "Optional folder tag (0-40 chars)." },
         "tags": { "type": "string", "description": "Optional search tags (0-120 chars)." },
-        "elementCount": { "type": "integer", "description": "Number of vector elements." },
+        "elementCount": { "type": "integer", "description": "Number of vector elements in the primary frame." },
         "elements": { "type": "array", "description": "Native list of StrokeElement maps." },
+        "frames": { "type": "array", "description": "Optional list of animated FrameData maps (<= 120)." },
+        "fps": { "type": "integer", "description": "Optional animation playback FPS (1-60)." },
+        "transparentBg": { "type": "boolean", "description": "Optional flag indicating transparent background export." },
+        "pinned": { "type": "boolean", "description": "Optional flag pinning the asset in My Assets." },
+        "bgArgb": { "type": "integer", "description": "Optional ARGB background color when not transparent." },
+        "defaultTrackerTagId": { "type": "string", "description": "Optional default brush tracker tag ID (<= 64 chars)." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation (FieldValue.serverTimestamp())." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on last update (FieldValue.serverTimestamp())." }
       },

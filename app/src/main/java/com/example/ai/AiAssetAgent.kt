@@ -86,7 +86,7 @@ object AiAssetAgent {
             "prefersDarkPreview" to Schema.boolean(description = "True if asset uses white/neon/glowing colors best viewed on dark background"),
             "elements" to Schema.array(
                 items = elementSchema,
-                description = "6 to 16 layered vector elements drawn back-to-front",
+                description = "10 to 20 layered vector elements drawn back-to-front (silhouette, base gradient fill, shadow pass, rim highlight, eyes/details, crisp outline)",
             ),
         ),
     )
@@ -104,11 +104,12 @@ object AiAssetAgent {
             },
             systemInstruction = content {
                 text(
-                    "You are a talented 2D animation vector illustrator. Given a prompt and category, " +
-                        "compose a recognizable, charming, clean layered illustration using 6 to 16 vector elements " +
+                    "You are a senior 2D animation character and prop illustrator. Given a prompt and category, " +
+                        "compose a recognizable, charming, production-quality layered illustration using 10 to 20 vector elements " +
                         "ordered back-to-front inside normalized coordinates [0.08..0.92]. " +
-                        "Use vivid cohesive colors, clean silhouettes, simple eyes/highlights/shadows, and zero clutter. " +
-                        "Only use kind=BG for BACKGROUNDS category assets."
+                        "Always build proper cel-shaded form: soft translucent ground shadow (for characters/objects), base filled shapes with subtle gradientEndHex shading, " +
+                        "darker shadow shapes, bright specular/rim highlights, crisp outlines where appropriate, and expressive details (eyes, gleam dots, textures). " +
+                        "Keep silhouettes bold and uncluttered. Only use kind=BG for BACKGROUNDS category assets."
                 )
             },
         )

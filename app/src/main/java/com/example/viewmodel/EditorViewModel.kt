@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.isMaxTokenStop
 import com.example.data.model.BrushStyle
 import com.example.data.model.BrushTrackerTag
 import com.example.data.model.BrushTuning
@@ -245,6 +246,11 @@ data class EditorUiState(
     val aiChatMessages: List<AiChatMessage> = emptyList(),
     val aiIsThinking: Boolean = false,
     val aiThinkingLabel: String = "",
+    val aiChatMode: com.example.ai.AiChatMode = com.example.ai.AiChatMode.DRAW,
+    val selectedAiModel: com.example.ai.AiStudioModelOption = com.example.ai.AiStudioModelOption.DEFAULT,
+    val selectedAiImageModel: com.example.ai.AiImageModelOption = com.example.ai.AiImageModelOption.DEFAULT,
+    val aiMemory: com.example.ai.AiLongTermMemory = com.example.ai.AiLongTermMemory(),
+    val aiArtistState: com.example.ai.artist.AiArtistUiState = com.example.ai.artist.AiArtistUiState(),
     // Scene Management & Keyframe dialogs
     val showSceneManagerDialog: Boolean = false,
     val showKeyframeDialog: Boolean = false,
@@ -369,6 +375,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val audit = CloudMediaInspector.inspect(loaded)
                 audioPlayer.prepare(loaded.audioTrack)
                 voiceoverPlayer.prepare(loaded.voiceoverTrack)
+                val memDir = File(getApplication<Application>().filesDir, "ai_chat_memory")
+                val loadedMemory = com.example.ai.AiStudioMemoryManager.load(memDir, loaded.id)
+                val savedModel = com.example.ai.AiStudioModelOption.fromId(uiPrefs.loadAiModelId())
+                val savedImgModel = com.example.ai.AiImageModelOption.fromId(uiPrefs.loadAiImageModelId())
+                val savedMode = runCatching { com.example.ai.AiChatMode.valueOf(uiPrefs.loadAiChatMode()) }
+                    .getOrDefault(com.example.ai.AiChatMode.DRAW)
+                com.example.ai.AiImageStudioEngine.preferredModelOption = savedImgModel
+                AiArtistRuntime.provider = com.example.ai.artist.FirebaseAiArtistProvider(selectedModelOption = savedModel)
                 _uiState.value = EditorUiState(
                     isLoading = false,
                     project = loaded,
@@ -386,6 +400,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     hasCopiedFrame = copiedFrame != null,
                     missingMediaCount = audit.missingPaths.size,
                     lastCloudSyncMs = uiPrefs.loadLastCloudSyncMs(loaded.id),
+                    aiChatMode = savedMode,
+                    selectedAiModel = savedModel,
+                    selectedAiImageModel = savedImgModel,
+                    aiMemory = loadedMemory,
                 )
             } else {
                 _uiState.value = EditorUiState(
@@ -2858,11 +2876,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(showCameraTrackOnTimeline = true) }
     }
 
-    fun cancelVoiceRecording() {
+    fun cancelVoiceRecording(reason: String? = null) {
         recordingTimerJob?.cancel()
         recordingTimerJob = null
         voiceRecorder.cancel()
-        _uiState.update { it.copy(isRecordingVoice = false, recordingElapsedMs = 0L) }
+        _uiState.update {
+            it.copy(
+                isRecordingVoice = false,
+                recordingElapsedMs = 0L,
+                statusMessage = reason ?: it.statusMessage,
+            )
+        }
     }
 
     // Playback & timeline (respects frame holdCount + synced audio + SFX + scrub tick!)
@@ -3282,6 +3306,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 activeLayerIndex = nextLayer,
                 viewDrawingsLayerIndex = nextSolo,
                 selectedElementId = null,
+                selectedElementIds = emptySet(),
+                selectedLassoPolygon = emptyList(),
                 selectedTimelineCells = emptySet(),
                 showMoveCellsDialog = false,
             )
@@ -5443,7 +5469,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun generateAiAsset(prompt: String, category: com.example.engine.AssetCategory) {
         if (prompt.isBlank()) return
         viewModelScope.launch {
-            _uiState.update { it.copy(aiAssetUiState = com.example.ui.components.AiAssetUiState.Loading) }
+            _uiState.update { it.copy(aiAssetUiState = com.example.ui.components.AiAssetUiState.Loading("Crafting cel-shaded vector asset…")) }
             try {
                 val asset = com.example.ai.AiAssetAgent.generateAsset(prompt, category)
                 _uiState.update { it.copy(aiAssetUiState = com.example.ui.components.AiAssetUiState.Success(asset)) }
@@ -6137,6 +6163,103 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setAiChatMode(mode: com.example.ai.AiChatMode) {
+        EditorUiPrefs(getApplication()).saveAiChatMode(mode.name)
+        _uiState.update { it.copy(aiChatMode = mode) }
+    }
+
+    fun setAiModel(option: com.example.ai.AiStudioModelOption) {
+        EditorUiPrefs(getApplication()).saveAiModelId(option.modelId)
+        AiArtistRuntime.provider = com.example.ai.artist.FirebaseAiArtistProvider(selectedModelOption = option)
+        _uiState.update {
+            it.copy(
+                selectedAiModel = option,
+                aiArtistState = it.aiArtistState.copy(
+                    capabilities = AiArtistRuntime.provider.capabilities,
+                ),
+            )
+        }
+        showStatus("AI model: ${option.displayName}")
+    }
+
+    fun setAiImageModel(option: com.example.ai.AiImageModelOption) {
+        EditorUiPrefs(getApplication()).saveAiImageModelId(option.modelId)
+        com.example.ai.AiImageStudioEngine.preferredModelOption = option
+        _uiState.update { it.copy(selectedAiImageModel = option) }
+        showStatus("Image model: ${option.displayName}")
+    }
+
+    fun compactAiMemoryNow(silentIfNothing: Boolean = false) {
+        val state = _uiState.value
+        val projectId = state.project?.id ?: state.aiMemory.projectId.ifBlank { "default" }
+        val result = com.example.ai.AiStudioMemoryManager.compactLocally(
+            messages = state.aiChatMessages,
+            currentMemory = state.aiMemory.copy(projectId = projectId),
+            keepRecent = com.example.ai.AiStudioMemoryManager.KEEP_RECENT_MESSAGES,
+        )
+        if (result.compactedMessageCount == 0) {
+            if (!silentIfNothing) showStatus("Chat is already compact!")
+            return
+        }
+        val memDir = File(getApplication<Application>().filesDir, "ai_chat_memory")
+        com.example.ai.AiStudioMemoryManager.save(memDir, result.updatedMemory)
+        val divider = AiChatMessage(
+            role = AiChatRole.ASSISTANT,
+            text = "Compacted ${result.compactedMessageCount} turns into memory (saved ~${result.savedEstimatedTokens} tokens)",
+            wasCompacted = true,
+        )
+        _uiState.update {
+            it.copy(
+                aiMemory = result.updatedMemory,
+                aiChatMessages = listOf(divider) + result.keptRecentMessages,
+            )
+        }
+        if (!silentIfNothing) showStatus("Compacted ${result.compactedMessageCount} messages into Memory")
+    }
+
+    fun clearAiMemory() {
+        val projectId = _uiState.value.project?.id ?: _uiState.value.aiMemory.projectId.ifBlank { "default" }
+        val memDir = File(getApplication<Application>().filesDir, "ai_chat_memory")
+        com.example.ai.AiStudioMemoryManager.clear(memDir, projectId)
+        _uiState.update {
+            it.copy(aiMemory = com.example.ai.AiLongTermMemory(projectId = projectId))
+        }
+        showStatus("Cleared AI Studio memory")
+    }
+
+    fun executeAiPlanCard(plan: com.example.ai.AiPlanCardData) {
+        // Mark the plan card as executed in chat history, switch to Draw mode, and launch autonomously.
+        setAiChatMode(com.example.ai.AiChatMode.DRAW)
+        _uiState.update { st ->
+            st.copy(
+                aiChatMessages = st.aiChatMessages.map { msg ->
+                    if (msg.planCard?.objective == plan.objective && !msg.planCard.isPreFlightForDraw) {
+                        msg.copy(planCard = msg.planCard.copy(isExecuted = true))
+                    } else msg
+                },
+            )
+        }
+        val prompt = buildString {
+            append(plan.objective)
+            if (plan.steps.isNotEmpty()) {
+                val pending = plan.steps.filter { !it.alreadyExists }
+                if (pending.isNotEmpty()) {
+                    append(". Follow this plan step by step (reuse existing items first): ")
+                    append(pending.joinToString("; ") { "${it.index}) ${it.title} on ${it.targetLayer.ifBlank { "appropriate layer" }}" })
+                }
+            }
+        }
+        startAutonomousAiArtist(prompt)
+    }
+
+    fun retryAiChatMessage(message: AiChatMessage, compactFirst: Boolean) {
+        val prompt = message.retryPrompt ?: return
+        if (compactFirst) {
+            compactAiMemoryNow(silentIfNothing = true)
+        }
+        sendAiChatMessage(prompt, message.retryAttachFrame)
+    }
+
     fun clearAiChat() {
         _uiState.update {
             it.copy(
@@ -6150,22 +6273,37 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun sendAiChatMessage(prompt: String, attachFrame: Boolean) {
         val trimmed = prompt.trim()
         if (trimmed.isEmpty() || _uiState.value.aiIsThinking) return
+        val stateInitial = _uiState.value
+        val project = stateInitial.project ?: return
+        val chatMode = stateInitial.aiChatMode
+        val selectedModel = stateInitial.selectedAiModel
+
+        // Auto-compact older chat turns into persistent memory BEFORE hitting token limits.
+        if (com.example.ai.AiStudioMemoryManager.needsCompaction(stateInitial.aiChatMessages, stateInitial.aiMemory)) {
+            compactAiMemoryNow(silentIfNothing = true)
+        }
+
         val stateBefore = _uiState.value
-        val project = stateBefore.project ?: return
         val frameIdx = stateBefore.currentFrameIndex.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
         val activeLayerIdx = stateBefore.activeLayerIndex.coerceIn(0, (project.layers.size - 1).coerceAtLeast(0))
         val recentHistory = stateBefore.aiChatMessages
+        val activeMemory = stateBefore.aiMemory.copy(projectId = project.id)
 
         val userMessage = AiChatMessage(
             role = AiChatRole.USER,
             text = trimmed,
+            mode = chatMode,
             attachedFrameLabel = if (attachFrame) "Frame F${frameIdx + 1}" else null,
         )
         _uiState.update {
             it.copy(
                 aiChatMessages = it.aiChatMessages + userMessage,
                 aiIsThinking = true,
-                aiThinkingLabel = if (attachFrame) "Inspecting frame & directing..." else "Directing & running tools...",
+                aiThinkingLabel = if (chatMode == com.example.ai.AiChatMode.PLAN) {
+                    "Checking canvas & drafting plan..."
+                } else {
+                    "Checking existing canvas, planning & running tools..."
+                },
             )
         }
 
@@ -6188,6 +6326,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
+                val canvasInventory = com.example.ai.AiStudioMemoryManager.buildCompactCanvasInventory(
+                    project = project,
+                    currentFrameIndex = frameIdx,
+                    activeLayerIndex = activeLayerIdx,
+                    symbols = stateBefore.symbols,
+                )
+                val memoryContext = com.example.ai.AiStudioMemoryManager.buildPromptMemoryBlock(activeMemory, trimmed)
                 val activeLayerName = project.layers.getOrNull(activeLayerIdx)?.name ?: "Layer 1"
                 val projectSummary = "title=\"${project.title}\", frames=${project.frameCount}, fps=${project.fps}, " +
                     "layers=${project.layers.size} (active=\"$activeLayerName\"), currentFrame=F${frameIdx + 1}, " +
@@ -6198,23 +6343,52 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     recentHistory = recentHistory,
                     projectSummary = projectSummary,
                     attachedFrameBitmap = attachedBmp,
+                    selectedModel = selectedModel,
+                    chatMode = chatMode,
+                    memoryContext = memoryContext,
+                    canvasInventory = canvasInventory,
                 )
 
                 val latestProject = _uiState.value.project ?: project
                 val latestFrameIdx = _uiState.value.currentFrameIndex.coerceIn(0, (latestProject.frameCount - 1).coerceAtLeast(0))
                 val latestLayerIdx = _uiState.value.activeLayerIndex.coerceIn(0, (latestProject.layers.size - 1).coerceAtLeast(0))
 
-                val outcome = withContext(Dispatchers.Default) {
-                    AiToolExecutor.executeBatch(
-                        initialProject = latestProject,
-                        currentFrameIndex = latestFrameIdx,
-                        activeLayerIndex = latestLayerIdx,
-                        calls = turn.toolCalls,
+                // Always emit an explicit pre-flight inspection tool block so users see AI checked existing state!
+                val allToolBlocks = mutableListOf(
+                    com.example.ai.AiToolCallBlockItem(
+                        toolName = "INSPECT_CONTEXT",
+                        displayTitle = "Inspect Canvas & Memory",
+                        category = "Vision",
+                        status = com.example.ai.AiToolCallStatus.DONE,
+                        summary = "Checked ${latestProject.layers.size} layers, ${latestProject.frameCount}F, ${stateBefore.symbols.size} assets${if (activeMemory.hasContent) " + ${activeMemory.totalFactsCount} memories" else ""}",
+                        detailLines = listOfNotNull(
+                            "Frame: F${latestFrameIdx + 1} (${latestProject.fps} fps)",
+                            "Mode: ${chatMode.label}",
+                            if (activeMemory.achievedItems.isNotEmpty()) "Achieved remembered: ${activeMemory.achievedItems.size}" else null,
+                        ),
                     )
+                )
+
+                val outcome = if (chatMode == com.example.ai.AiChatMode.PLAN) {
+                    com.example.ai.AiToolBatchOutcome(
+                        updatedProject = latestProject,
+                        badges = emptyList(),
+                        newSymbols = emptyList(),
+                        newPalettes = emptyList(),
+                    )
+                } else {
+                    withContext(Dispatchers.Default) {
+                        AiToolExecutor.executeBatch(
+                            initialProject = latestProject,
+                            currentFrameIndex = latestFrameIdx,
+                            activeLayerIndex = latestLayerIdx,
+                            calls = turn.toolCalls,
+                        )
+                    }
                 }
 
                 val allBadges = outcome.badges.toMutableList()
-                val projectMutated = outcome.updatedProject != latestProject
+                val projectMutated = chatMode != com.example.ai.AiChatMode.PLAN && outcome.updatedProject != latestProject
                 if (projectMutated) {
                     commitMutation(recordUndo = true, historyLabel = "AI Director") { outcome.updatedProject }
                     _uiState.update { st ->
@@ -6225,7 +6399,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             activeLayerIndex = (outcome.activeLayerHint ?: st.activeLayerIndex).coerceIn(0, nextLayerCount - 1),
                         )
                     }
-                } else if (outcome.activeLayerHint != null) {
+                } else if (outcome.activeLayerHint != null && chatMode != com.example.ai.AiChatMode.PLAN) {
                     val count = latestProject.layers.size.coerceAtLeast(1)
                     _uiState.update { st ->
                         st.copy(activeLayerIndex = outcome.activeLayerHint.coerceIn(0, count - 1))
@@ -6244,71 +6418,63 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 var generatedImagePath: String? = null
+                var generatedFramePaths: List<String> = emptyList()
+                var generatedIsCutout = false
+                var generatedTitle = ""
+                var generatedFps = latestProject.fps
                 val extraErrorTexts = mutableListOf<String>()
-                if (outcome.imagePromptsToGenerate.isNotEmpty()) {
-                    for (imgPrompt in outcome.imagePromptsToGenerate) {
-                        _uiState.update { it.copy(aiThinkingLabel = "Synthesizing AI image (30–60s)...") }
-                        var generatedBmp: Bitmap? = null
-                        try {
-                            generatedBmp = AiAnimationAgent.generateRasterAsset(imgPrompt)
-                            val savedPath = withContext(Dispatchers.IO) {
-                                val dir = File(getApplication<Application>().filesDir, "ai_assets")
-                                dir.mkdirs()
-                                val outFile = File(dir, "ai_${System.currentTimeMillis()}.png")
-                                FileOutputStream(outFile).use { fos ->
-                                    generatedBmp.compress(Bitmap.CompressFormat.PNG, 95, fos)
-                                }
-                                outFile.absolutePath
-                            }
-                            generatedImagePath = savedPath
-                            allBadges.add(
-                                AiToolExecutionBadge(
-                                    kind = AiToolKind.GENERATE_IMAGE_ASSET,
-                                    title = "Generated AI Image",
-                                    detail = imgPrompt.take(48),
-                                    succeeded = true,
-                                )
-                            )
-                        } catch (e: TimeoutCancellationException) {
-                            Log.e("EditorViewModel", "Nano Banana image generation timed out", e)
-                            allBadges.add(
-                                AiToolExecutionBadge(
-                                    kind = AiToolKind.GENERATE_IMAGE_ASSET,
-                                    title = "AI Image Timed Out",
-                                    detail = "Nano Banana took too long to respond.",
-                                    succeeded = false,
-                                )
-                            )
-                            extraErrorTexts.add("Image generation timed out. Please try again.")
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Log.e("EditorViewModel", "Nano Banana image generation failed", e)
-                            val reason = e.localizedMessage?.ifBlank { null } ?: "Image generation unavailable."
-                            allBadges.add(
-                                AiToolExecutionBadge(
-                                    kind = AiToolKind.GENERATE_IMAGE_ASSET,
-                                    title = "AI Image Failed",
-                                    detail = reason.take(64),
-                                    succeeded = false,
-                                )
-                            )
-                            extraErrorTexts.add("Image generation failed: $reason")
-                        } finally {
-                            generatedBmp?.recycle()
-                        }
-                    }
+                if (outcome.mediaRequestsToGenerate.isNotEmpty()) {
+                    val mediaResult = executeAiMediaRequests(
+                        requests = outcome.mediaRequestsToGenerate,
+                        projectAspectRatio = latestProject.aspectRatio,
+                        attachedFrameBitmap = attachedBmp,
+                    )
+                    generatedImagePath = mediaResult.primaryImagePath
+                    generatedFramePaths = mediaResult.framePaths
+                    generatedIsCutout = mediaResult.isCutout
+                    generatedTitle = mediaResult.title
+                    generatedFps = mediaResult.fps
+                    allBadges.addAll(mediaResult.badges)
+                    extraErrorTexts.addAll(mediaResult.errors)
                 }
+
+                allToolBlocks.addAll(allBadges.map { it.toToolCallBlock() })
 
                 val assistantMessage = AiChatMessage(
                     role = AiChatRole.ASSISTANT,
-                    text = turn.reply.ifBlank { "Done! Executed the requested studio tools." },
+                    text = turn.reply.ifBlank {
+                        if (chatMode == com.example.ai.AiChatMode.PLAN) "Here is a step-by-step plan based on your current canvas."
+                        else "Done! Executed the requested studio tools."
+                    },
+                    mode = chatMode,
                     toolBadges = allBadges,
+                    toolBlocks = allToolBlocks,
+                    planCard = turn.planCard,
                     generatedImagePath = generatedImagePath,
-                    hasExportAction = turn.toolCalls.any {
+                    generatedFramePaths = generatedFramePaths,
+                    generatedIsCutout = generatedIsCutout,
+                    generatedTitle = generatedTitle,
+                    generatedFps = generatedFps,
+                    modelLabel = turn.modelLabel.ifBlank { selectedModel.shortName },
+                    hasExportAction = generatedFramePaths.size > 1 || turn.toolCalls.any {
                         it.tool == AiToolKind.CREATE_PRODUCTION || it.tool == AiToolKind.DRAW_ARTWORK
                     },
                 )
+
+                val memDir = File(getApplication<Application>().filesDir, "ai_chat_memory")
+                val updatedMessages = _uiState.value.aiChatMessages + assistantMessage
+                val updatedMemory = com.example.ai.AiStudioMemoryManager.recordTurnOutcome(
+                    memory = activeMemory,
+                    userPrompt = trimmed,
+                    assistantReply = assistantMessage.text,
+                    toolBlocks = allToolBlocks,
+                    planCard = turn.planCard,
+                    extraAchieved = turn.achievedSummary,
+                    extraNextSteps = turn.nextStepsSummary,
+                    extraIssues = extraErrorTexts,
+                    currentMessages = updatedMessages,
+                )
+                com.example.ai.AiStudioMemoryManager.save(memDir, updatedMemory)
 
                 _uiState.update { st ->
                     val appended = mutableListOf(assistantMessage)
@@ -6317,12 +6483,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             AiChatMessage(
                                 role = AiChatRole.ASSISTANT,
                                 text = errMsg,
+                                mode = chatMode,
                                 isError = true,
+                                canRetry = true,
+                                retryPrompt = trimmed,
+                                retryAttachFrame = attachFrame,
                             )
                         )
                     }
                     st.copy(
                         aiChatMessages = st.aiChatMessages + appended,
+                        aiMemory = updatedMemory,
                         aiIsThinking = false,
                         aiThinkingLabel = "",
                     )
@@ -6351,8 +6522,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         aiChatMessages = it.aiChatMessages + AiChatMessage(
                             role = AiChatRole.ASSISTANT,
-                            text = "AI Director timed out. Please try a shorter prompt or retry.",
+                            text = "The model took too long to respond. Try Gemini 3.5 Flash-Lite or retry.",
+                            mode = chatMode,
                             isError = true,
+                            canRetry = true,
+                            retryPrompt = trimmed,
+                            retryAttachFrame = attachFrame,
                         ),
                         aiIsThinking = false,
                         aiThinkingLabel = "",
@@ -6362,12 +6537,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 throw e
             } catch (e: Exception) {
                 Log.e("EditorViewModel", "AI Director turn failed", e)
+                val isMaxTok = e.isMaxTokenStop()
+                val friendly = com.example.ai.formatFriendlyAiError(e)
                 _uiState.update {
                     it.copy(
                         aiChatMessages = it.aiChatMessages + AiChatMessage(
                             role = AiChatRole.ASSISTANT,
-                            text = e.localizedMessage?.ifBlank { null } ?: "AI Director request failed.",
+                            text = friendly,
+                            mode = chatMode,
                             isError = true,
+                            isMaxTokenError = isMaxTok,
+                            canRetry = true,
+                            retryPrompt = trimmed,
+                            retryAttachFrame = attachFrame,
                         ),
                         aiIsThinking = false,
                         aiThinkingLabel = "",
@@ -6460,7 +6642,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         var bmp: Bitmap? = null
                         try {
-                            bmp = AiAnimationAgent.generateRasterAsset(spec.bgImagePrompt)
+                            bmp = com.example.ai.AiImageStudioEngine.generateBackgroundPlate(
+                                userPrompt = spec.bgImagePrompt,
+                                projectAspectRatio = working.aspectRatio,
+                                style = com.example.ai.AiArtStylePreset.ANIME_CEL,
+                                quality = com.example.ai.AiImageQuality.FAST,
+                            )
                             bgFilePath = withContext(Dispatchers.IO) {
                                 val dir = File(getApplication<Application>().filesDir, "ai_assets")
                                 dir.mkdirs()
