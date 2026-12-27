@@ -71,6 +71,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -419,7 +420,6 @@ fun AiDirectorChatPanel(
     var attachFrame by remember { mutableStateOf(false) }
     var showQuickTools by remember { mutableStateOf(false) }
     var showAnimaticBuilder by remember { mutableStateOf(false) }
-    var showArtistPanel by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showMemorySheet by remember { mutableStateOf(false) }
     var animaticPremise by remember { mutableStateOf("") }
@@ -434,7 +434,9 @@ fun AiDirectorChatPanel(
     }
     val isBusy = isThinking || artistState.isRunning
     val effectiveAttachFrame = attachFrame && activeModelSupportsVision
-    val displayedModel = activeModelShortLabel ?: selectedModel.shortName
+    val displayedModel = remember(activeModelShortLabel, selectedModel) {
+        com.example.ai.formatShortModelLabel(activeModelShortLabel ?: selectedModel.shortName)
+    }
 
     LaunchedEffect(activeModelSupportsVision) {
         if (!activeModelSupportsVision) attachFrame = false
@@ -586,158 +588,96 @@ fun AiDirectorChatPanel(
                 }
             }
 
-            // --- Compact Control Strip: Mode Tabs + Model + Memory ---
+            // --- Sleek Compact Control Strip: Mode + Readable Model + Memory ---
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AiModeSegmentedTabs(
                     activeMode = activeChatMode,
                     onSelectMode = onSelectChatMode,
-                    modifier = Modifier.widthIn(min = 160.dp, max = 210.dp),
+                    modifier = Modifier.width(124.dp),
                     showSubtitle = false,
                 )
 
-                Row(
+                Surface(
+                    onClick = {
+                        if (activeProviderLabel.equals("Gemini", ignoreCase = true)) showModelPicker = true
+                        else onOpenProviderSettings()
+                    },
+                    shape = RoundedCornerShape(9.dp),
+                    color = StudioSurfaceHigh,
+                    border = BorderStroke(1.dp, StudioOutlineSubtle),
                     modifier = Modifier
                         .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .minimumInteractiveComponentSize()
+                        .height(36.dp)
+                        .testTag("ai_model_picker_chip"),
                 ) {
-                    Surface(
-                        onClick = {
-                            if (activeProviderLabel.equals("Gemini", ignoreCase = true)) showModelPicker = true
-                            else onOpenProviderSettings()
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        color = StudioSurfaceHigh,
-                        border = BorderStroke(1.dp, StudioOutlineSubtle),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("ai_model_picker_chip"),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isBusy) OnionPrevBlue else StudioSuccess),
-                            )
-                            Text(
-                                text = displayedModel,
-                                color = TextPrimary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = activeProviderLabel,
-                                color = TextTertiary,
-                                fontSize = 10.sp,
-                                fontFamily = MonoFontFamily,
-                                maxLines = 1,
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.ExpandMore,
-                                contentDescription = "Change model",
-                                tint = TextSecondary,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
-                    }
-
-                    Surface(
-                        onClick = { showMemorySheet = true },
-                        shape = RoundedCornerShape(8.dp),
-                        color = StudioSurfaceHigh,
-                        border = BorderStroke(1.dp, if (aiMemory.hasContent) OnionPrevBlue.copy(alpha = 0.4f) else StudioOutlineSubtle),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("ai_memory_chip"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Memory,
-                                contentDescription = null,
-                                tint = if (aiMemory.hasContent) OnionPrevBlue else TextTertiary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = "~${estimatedTokens}t",
-                                color = if (approachingLimit) StudioWarning else TextSecondary,
-                                fontSize = 10.5.sp,
-                                fontFamily = MonoFontFamily,
-                            )
-                        }
-                    }
-
-                    if (approachingLimit && messages.size > AiStudioMemoryManager.KEEP_RECENT_MESSAGES) {
-                        Surface(
-                            onClick = onCompactMemoryNow,
-                            shape = RoundedCornerShape(8.dp),
-                            color = StudioWarning.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, StudioWarning.copy(alpha = 0.5f)),
+                        Box(
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("ai_header_compact_chip"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(Icons.Rounded.Compress, contentDescription = null, tint = StudioWarning, modifier = Modifier.size(14.dp))
-                                Text("Compact", color = StudioWarning, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (isBusy) OnionPrevBlue else StudioSuccess),
+                        )
+                        Text(
+                            text = displayedModel,
+                            color = TextPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ExpandMore,
+                            contentDescription = "Change model",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = { showMemorySheet = true },
+                    shape = RoundedCornerShape(9.dp),
+                    color = StudioSurfaceHigh,
+                    border = BorderStroke(1.dp, if (aiMemory.hasContent) OnionPrevBlue.copy(alpha = 0.4f) else StudioOutlineSubtle),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .height(36.dp)
+                        .testTag("ai_memory_chip"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Memory,
+                            contentDescription = "Studio memory",
+                            tint = if (approachingLimit) StudioWarning else if (aiMemory.hasContent) OnionPrevBlue else TextTertiary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "${estimatedTokens}t",
+                            color = if (approachingLimit) StudioWarning else TextSecondary,
+                            fontSize = 10.sp,
+                            fontFamily = MonoFontFamily,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
             HorizontalDivider(color = StudioOutlineSubtle, thickness = 1.dp)
-        }
-
-        // Expandable Autonomous AI Artist panel
-        AnimatedVisibility(visible = showArtistPanel || artistState.isActive) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(StudioSurface)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                AiArtistActivityPanel(
-                    state = artistState,
-                    onSelectRunMode = onSelectArtistRunMode,
-                    onStartArtist = { p ->
-                        onSelectChatMode(AiChatMode.DRAW)
-                        onStartAiArtist(p)
-                        showArtistPanel = false
-                    },
-                    onPauseToggle = onPauseResumeAiArtist,
-                    onStop = onStopAiArtist,
-                    onUndoLastStage = onUndoAiArtistStep,
-                    onSendSteering = onSendAiArtistSteering,
-                    onResolveConfirmation = onResolveAiArtistConfirm,
-                    onDismissTask = {
-                        onDismissAiArtist()
-                        showArtistPanel = false
-                    },
-                    modifier = Modifier.widthIn(max = 760.dp),
-                )
-            }
         }
 
         // Expandable Script-to-Multi-Scene Animatic builder
@@ -1016,10 +956,10 @@ fun AiDirectorChatPanel(
                         ) {
                             if (inputText.isEmpty()) {
                                 Text(
-                                    text = if (activeChatMode == AiChatMode.PLAN) {
-                                        "Describe what to plan…"
-                                    } else {
-                                        "Ask Assistant to draw, refine, or animate…"
+                                    text = when {
+                                        isBusy -> "Steer the agent while it works…"
+                                        activeChatMode == AiChatMode.PLAN -> "Describe what to plan…"
+                                        else -> "Ask Assistant to draw, edit, or animate…"
                                     },
                                     color = TextTertiary,
                                     fontSize = 14.sp,
@@ -1076,20 +1016,6 @@ fun AiDirectorChatPanel(
                                 )
                             }
 
-                            if (activeChatMode == AiChatMode.DRAW) {
-                                IconButton(
-                                    onClick = { showArtistPanel = !showArtistPanel },
-                                    modifier = Modifier.testTag("ai_quick_artist"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Brush,
-                                        contentDescription = "Autonomous Artist Engine",
-                                        tint = if (showArtistPanel || artistState.isActive) BrandPink else TextSecondary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-
                             if (!activeModelSupportsVision) {
                                 Text(
                                     text = "Text-only",
@@ -1100,6 +1026,36 @@ fun AiDirectorChatPanel(
                             }
 
                             Spacer(Modifier.weight(1f))
+
+                            val canSend = inputText.isNotBlank()
+                            if (isBusy && canSend) {
+                                IconButton(
+                                    onClick = {
+                                        val msg = inputText.trim()
+                                        if (msg.isNotEmpty()) {
+                                            if (artistState.isRunning) onSendAiArtistSteering(msg)
+                                            else onSendMessage(msg, false)
+                                            inputText = ""
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("ai_chat_steer_btn"),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(TextPrimary),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ArrowUpward,
+                                            contentDescription = "Send steering note",
+                                            tint = StudioBlack,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
 
                             AnimatedContent(
                                 targetState = isBusy,
@@ -1130,7 +1086,6 @@ fun AiDirectorChatPanel(
                                         }
                                     }
                                 } else {
-                                    val canSend = inputText.isNotBlank()
                                     IconButton(
                                         onClick = {
                                             val msg = inputText.trim()
@@ -1454,6 +1409,11 @@ private fun AiMessageBubble(
                     }
                 }
             }
+        }
+
+        // Collapsible think-first reasoning trace
+        if (message.thought.isNotBlank()) {
+            AiThoughtStrip(thought = message.thought)
         }
 
         // Rich expandable tool-call execution log

@@ -277,4 +277,44 @@ class AiProviderSettingsTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun unifiedAgentProtocolAliasesShortLabelsAndAccountError() {
+        // 1. Casual greeting parses as CHAT, done=true, no tools, no plan
+        val chatJson = """{"thought":"User only said hi.","intent":"CHAT","done":true,"reply":"Hey! What would you like to animate?","tools":[],"plan":null}"""
+        val chatTurn = ExternalAiChatClient.parseFlexibleTurnResponse(chatJson, "NVIDIA · Nemotron 3.5 Lite", AiChatMode.DRAW)
+        assertEquals("CHAT", chatTurn.intent)
+        assertTrue(chatTurn.isDone)
+        assertEquals("User only said hi.", chatTurn.thought)
+        assertTrue(chatTurn.toolCalls.isEmpty())
+
+        // 2. Action step with SET_BG_COLOR alias maps cleanly to SET_DIRECTOR_STYLE with bgHex
+        val bgJson = """{"thought":"User wants a yellow background.","intent":"ACT","done":false,"reply":"Changing background to yellow.","tools":[{"tool":"SET_BG_COLOR","colorHex":"#FFE047"}]}"""
+        val bgTurn = ExternalAiChatClient.parseFlexibleTurnResponse(bgJson, "NVIDIA · Qwen 4 35B", AiChatMode.DRAW)
+        assertEquals("ACT", bgTurn.intent)
+        assertFalse(bgTurn.isDone)
+        assertEquals(1, bgTurn.toolCalls.size)
+        assertEquals(com.example.ai.AiToolKind.SET_DIRECTOR_STYLE, bgTurn.toolCalls.first().tool)
+        assertEquals("#FFE047", bgTurn.toolCalls.first().bgHex)
+
+        // 3. System prompt exposes concrete JSON tool schemas and Think-First / no-plan-stall rules
+        val drawSys = ExternalAiChatClient.buildSystemPrompt(AiChatMode.DRAW, stepIndex = 2)
+        assertTrue(drawSys.contains("THINK FIRST"))
+        assertTrue(drawSys.contains("SET_DIRECTOR_STYLE"))
+        assertTrue(drawSys.contains("DRAW_ARTWORK"))
+        assertTrue(drawSys.contains("PREVIOUS_STEP_OBSERVATIONS"))
+        assertTrue(drawSys.contains("LIVE_USER_STEERING"))
+
+        // 4. Short friendly model label strips vendor prefix and stays readable
+        val shortNvidia = com.example.ai.formatShortModelLabel("nvidia/nemotron-3.5-lightning-30b-a3b")
+        assertFalse(shortNvidia.contains("nvidia/"))
+        assertTrue(shortNvidia.length <= 22)
+        assertEquals("Qwen 4 35B", com.example.ai.formatShortModelLabel("Qwen 4 35B"))
+
+        // 5. Unauthorized account model error translates to actionable message
+        val accountErr = "Model or endpoint not found: Function 'e199b43b-6c62-4a63-9379-f60e1a953236': Not found for account 'abc'"
+        val friendly = com.example.ai.formatFriendlyAiError(IllegalStateException(accountErr))
+        assertTrue(friendly.contains("isn't enabled", ignoreCase = true))
+        assertFalse(friendly.contains("e199b43b"))
+    }
 }

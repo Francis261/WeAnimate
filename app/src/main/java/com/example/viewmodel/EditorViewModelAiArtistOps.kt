@@ -166,6 +166,12 @@ fun EditorViewModel.resolveAiArtistConfirmation(approved: Boolean) {
 fun EditorViewModel.startAutonomousAiArtist(userRequest: String) {
     val cleanRequest = userRequest.trim()
     if (cleanRequest.isEmpty()) return
+    val activeProvider = _uiState.value.aiProviderRegistry.activeProvider
+    if (activeProvider.protocol != com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
+        setAiChatMode(AiChatMode.DRAW)
+        sendAiChatMessage(cleanRequest, attachFrame = false)
+        return
+    }
     val initialProject = _uiState.value.project ?: return
     val runMode = _uiState.value.aiArtistState.runMode
     val selectedModel = _uiState.value.selectedAiModel

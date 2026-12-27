@@ -54,6 +54,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -104,7 +105,7 @@ fun AiModeSegmentedTabs(
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(9.dp),
             color = StudioSurfaceHigh,
             border = BorderStroke(1.dp, StudioOutline),
             modifier = Modifier.fillMaxWidth(),
@@ -112,8 +113,8 @@ fun AiModeSegmentedTabs(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    .padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 AiChatMode.entries.forEach { mode ->
                     val selected = activeMode == mode
@@ -122,32 +123,36 @@ fun AiModeSegmentedTabs(
                         targetValue = if (selected) StudioSurfaceHighest else Color.Transparent,
                         label = "ai_mode_bg",
                     )
-                    Surface(
-                        onClick = { onSelectMode(mode) },
-                        shape = RoundedCornerShape(7.dp),
-                        color = bgColor,
-                        border = if (selected) BorderStroke(1.dp, StudioOutline) else null,
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 48.dp)
+                            .minimumInteractiveComponentSize()
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(bgColor)
+                            .then(
+                                if (selected) Modifier.border(1.dp, StudioOutline, RoundedCornerShape(7.dp)) else Modifier
+                            )
+                            .clickable { onSelectMode(mode) }
                             .testTag("ai_mode_tab_${mode.name.lowercase()}"),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(6.dp)
+                                    .size(5.dp)
                                     .clip(CircleShape)
                                     .background(if (selected) accent else Color.Transparent),
                             )
-                            Spacer(Modifier.width(5.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
                                 text = mode.label,
                                 color = if (selected) TextPrimary else TextSecondary,
-                                fontSize = 12.5.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1,
                             )
@@ -178,6 +183,70 @@ fun AiModeSegmentedTabs(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+    }
+}
+
+/**
+ * Subtle collapsible reasoning line showing what the agent checked and decided BEFORE calling tools.
+ */
+@Composable
+fun AiThoughtStrip(
+    thought: String,
+    modifier: Modifier = Modifier,
+) {
+    if (thought.isBlank()) return
+    var expanded by remember(thought) { mutableStateOf(false) }
+    val firstLine = remember(thought) {
+        thought.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(StudioSurface.copy(alpha = 0.72f))
+            .border(1.dp, StudioOutline.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+            .minimumInteractiveComponentSize()
+            .clickable { expanded = !expanded }
+            .animateContentSize()
+            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .testTag("ai_thought_strip"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Lightbulb,
+                contentDescription = null,
+                tint = OnionPrevBlue.copy(alpha = 0.85f),
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = if (expanded) "Reasoning" else firstLine.ifBlank { "Reasoning" },
+                color = TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = if (expanded) 1 else 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "Collapse reasoning" else "Expand reasoning",
+                tint = TextSecondary.copy(alpha = 0.75f),
+                modifier = Modifier.size(15.dp),
+            )
+        }
+        if (expanded) {
+            Text(
+                text = thought,
+                color = TextSecondary.copy(alpha = 0.92f),
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+            )
         }
     }
 }

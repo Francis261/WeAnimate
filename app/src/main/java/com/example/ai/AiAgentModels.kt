@@ -79,6 +79,7 @@ data class AiChatMessage(
     val generatedTitle: String = "",
     val generatedFps: Int = 12,
     val modelLabel: String = "",
+    val thought: String = "",
     val wasCompacted: Boolean = false,
     val hasExportAction: Boolean = false,
     val isError: Boolean = false,
@@ -169,6 +170,9 @@ data class AiAgentTurnResult(
     val achievedSummary: List<String> = emptyList(),
     val nextStepsSummary: List<String> = emptyList(),
     val modelLabel: String = "",
+    val thought: String = "",
+    val intent: String = "ACT",
+    val isDone: Boolean = true,
 )
 
 data class AiAnimaticSceneSpec(

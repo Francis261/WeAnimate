@@ -198,20 +198,29 @@ object AiAnimationAgent {
 
     private val agentResponseSchema = Schema.obj(
         properties = mapOf(
-            "reply" to Schema.string(description = "Friendly, concise director reply (2-3 sentences max) explaining what you planned or executed"),
+            "thought" to Schema.string(description = "Brief 1-2 sentence reasoning BEFORE choosing tools: what exists on canvas and what to do next"),
+            "intent" to Schema.enumeration(
+                values = listOf("CHAT", "PLAN", "ACT", "DONE"),
+                description = "CHAT for casual greeting/question with no canvas edits, PLAN for Plan mode, ACT to execute tools, DONE when multi-step work is verified complete",
+            ),
+            "done" to Schema.boolean(description = "True when the user's request is fully complete; false if another step should run after observing tool results"),
+            "reply" to Schema.string(description = "Friendly, concise director reply (2-3 sentences max) explaining what you answered, planned, or executed"),
             "tools" to Schema.array(
                 items = toolCallSchema,
-                description = "Ordered tool actions to execute on the live animation project. Empty list for pure Q&A or Plan mode.",
+                description = "Ordered tool actions to execute on the live animation project. Empty list for CHAT, DONE, or Plan mode.",
             ),
             "plan" to planCardSchema,
             "achievedSummary" to Schema.array(items = Schema.string(), description = "Short bullet facts achieved this turn to remember"),
             "nextStepsSummary" to Schema.array(items = Schema.string(), description = "Short next steps to remember"),
         ),
-        optionalProperties = listOf("plan", "achievedSummary", "nextStepsSummary"),
+        optionalProperties = listOf("thought", "intent", "done", "plan", "achievedSummary", "nextStepsSummary"),
     )
 
     private val compactAgentResponseSchema = Schema.obj(
         properties = mapOf(
+            "thought" to Schema.string(description = "1 short reasoning sentence"),
+            "intent" to Schema.enumeration(values = listOf("CHAT", "PLAN", "ACT", "DONE")),
+            "done" to Schema.boolean(),
             "reply" to Schema.string(description = "Very short 1-2 sentence reply"),
             "tools" to Schema.array(
                 items = Schema.obj(
@@ -220,19 +229,20 @@ object AiAnimationAgent {
                         "layerName" to Schema.string(),
                         "preset" to Schema.string(),
                         "colorHex" to Schema.string(),
+                        "bgHex" to Schema.string(),
                         "prompt" to Schema.string(),
                         "mediaMode" to Schema.enumeration(values = listOf("BACKGROUND", "CUTOUT_ASSET", "SPRITE_CLIP", "RESTYLE_FRAME")),
                         "elements" to Schema.array(items = vectorElementSchema, description = "Max 8 simple elements"),
                     ),
-                    optionalProperties = listOf("layerName", "preset", "colorHex", "prompt", "mediaMode", "elements"),
+                    optionalProperties = listOf("layerName", "preset", "colorHex", "bgHex", "prompt", "mediaMode", "elements"),
                 ),
-                description = "At most 1 concise tool call (empty for Plan mode)",
+                description = "At most 1 concise tool call (empty for Plan mode or CHAT)",
             ),
             "plan" to planCardSchema,
             "achievedSummary" to Schema.array(items = Schema.string()),
             "nextStepsSummary" to Schema.array(items = Schema.string()),
         ),
-        optionalProperties = listOf("plan", "achievedSummary", "nextStepsSummary"),
+        optionalProperties = listOf("thought", "intent", "done", "plan", "achievedSummary", "nextStepsSummary"),
     )
 
     private val SYSTEM_INSTRUCTIONS = """
@@ -434,6 +444,9 @@ object AiAnimationAgent {
         chatMode: AiChatMode = AiChatMode.DRAW,
         memoryContext: String = "",
         canvasInventory: String = "",
+        stepObservations: List<String> = emptyList(),
+        userSteeringNotes: List<String> = emptyList(),
+        stepIndex: Int = 1,
     ): AiAgentTurnResult {
         val primary = getOrCreateAgentModel(selectedModel)
         val fallbackOption = if (selectedModel == AiStudioModelOption.GEMINI_3_5_FLASH_LITE) {
@@ -445,9 +458,11 @@ object AiAnimationAgent {
 
         val modeDirective = when (chatMode) {
             AiChatMode.PLAN ->
-                "MODE=PLAN. Check EXISTING_PROJECT_STATE and STUDIO_MEMORY first. Return tools=[] (DO NOT execute mutations). Populate `plan` with existingContextCheck, ordered delta steps, paletteHexes, styleNotes, nextSuggestions, and risksOrQuestions."
+                "MODE=PLAN. Check EXISTING_PROJECT_STATE and STUDIO_MEMORY first. Set `thought` concisely. For pure greetings/questions set intent=\"CHAT\", done=true, tools=[], omit `plan`. For actionable planning set intent=\"PLAN\", done=true, tools=[], and populate `plan`."
             AiChatMode.DRAW ->
-                "MODE=DRAW. First inspect EXISTING_PROJECT_STATE and STUDIO_MEMORY. Populate `plan` with a brief pre-flight check (existingContextCheck + delta steps skipping already-done work), then emit concise tool calls to complete the request."
+                "MODE=DRAW (Agent Step $stepIndex). ALWAYS think first inside `thought` after checking EXISTING_PROJECT_STATE and STUDIO_MEMORY. " +
+                    "For greetings/pure questions set intent=\"CHAT\", done=true, tools=[], omit `plan`. " +
+                    "For creative/edit tasks DO NOT just output a plan and stop — set intent=\"ACT\" and emit concrete `tools` to perform the work now! Set done=false if more steps remain after observing tool results, or done=true when finished."
         }
 
         val historyContent = recentHistory
@@ -481,6 +496,16 @@ object AiAnimationAgent {
                     if (memoryContext.isNotBlank()) {
                         appendLine()
                         appendLine(memoryContext.take(if (compactRetry) 500 else 1200))
+                    }
+                    if (stepObservations.isNotEmpty()) {
+                        appendLine()
+                        appendLine("PREVIOUS_STEP_OBSERVATIONS:")
+                        stepObservations.takeLast(5).forEach { obs -> appendLine("- ${obs.take(360)}") }
+                    }
+                    if (userSteeringNotes.isNotEmpty()) {
+                        appendLine()
+                        appendLine("LIVE_USER_STEERING (apply immediately):")
+                        userSteeringNotes.forEach { note -> appendLine("- ${note.take(240)}") }
                     }
                     appendLine()
                     appendLine("USER_REQUEST: $userMessage")
@@ -670,22 +695,28 @@ object AiAnimationAgent {
         isPreFlightForDraw: Boolean = false,
     ): AiAgentTurnResult {
         val obj = JSONObject(jsonString)
-        val reply = obj.optString("reply", "Done!").trim()
+        val thought = obj.optString("thought", obj.optString("reasoning", "")).trim()
+        val rawIntent = obj.optString("intent", "").trim().uppercase()
+        val reply = obj.optString("reply", "").trim()
         val toolsArr = obj.optJSONArray("tools") ?: JSONArray()
         val calls = mutableListOf<AiToolCall>()
         for (i in 0 until toolsArr.length()) {
             val tObj = toolsArr.optJSONObject(i) ?: continue
-            val toolName = tObj.optString("tool", "").trim().uppercase()
-            val kind = runCatching { AiToolKind.valueOf(toolName) }.getOrNull() ?: continue
+            val rawToolName = tObj.optString("tool", tObj.optString("name", "")).trim().uppercase()
+            val kind = resolveToolKindAlias(rawToolName) ?: continue
+            val rawBgHex = tObj.optString("bgHex", "").trim()
+            val rawColorHex = tObj.optString("colorHex", "").trim()
+            val isBgAlias = rawToolName in BG_COLOR_TOOL_ALIASES
+            val effectiveBgHex = rawBgHex.ifBlank { if (isBgAlias) rawColorHex else "" }
             calls.add(
                 AiToolCall(
                     tool = kind,
                     layerName = tObj.optString("layerName", "").trim().take(28),
                     assetName = tObj.optString("assetName", "").trim().take(24),
                     preset = tObj.optString("preset", "").trim().uppercase(),
-                    colorHex = tObj.optString("colorHex", "").trim(),
+                    colorHex = rawColorHex,
                     secondaryHex = tObj.optString("secondaryHex", "").trim(),
-                    bgHex = tObj.optString("bgHex", "").trim(),
+                    bgHex = effectiveBgHex,
                     fps = tObj.optInt("fps", 0),
                     frameCount = tObj.optInt("frameCount", 0),
                     startFrame = if (tObj.has("startFrame")) tObj.optInt("startFrame", -1) else -1,
@@ -720,14 +751,55 @@ object AiAnimationAgent {
         val planCard = obj.optJSONObject("plan")?.let { parsePlanCard(it, isPreFlightForDraw) }
         val achieved = parseStringArray(obj.optJSONArray("achievedSummary"))
         val nextSteps = parseStringArray(obj.optJSONArray("nextStepsSummary"))
+        val inferredIntent = when {
+            rawIntent in setOf("CHAT", "PLAN", "ACT", "DONE") -> rawIntent
+            calls.isNotEmpty() -> "ACT"
+            planCard != null -> "PLAN"
+            else -> "CHAT"
+        }
+        val isDone = if (obj.has("done")) {
+            obj.optBoolean("done", true)
+        } else {
+            inferredIntent == "CHAT" || inferredIntent == "PLAN" || inferredIntent == "DONE"
+        }
         return AiAgentTurnResult(
-            reply = reply,
+            reply = reply.ifBlank { if (calls.isEmpty() && planCard == null) "Done!" else "" },
             toolCalls = calls,
             planCard = planCard,
             achievedSummary = achieved,
             nextStepsSummary = nextSteps,
             modelLabel = modelLabel,
+            thought = thought,
+            intent = inferredIntent,
+            isDone = isDone,
         )
+    }
+
+    private val BG_COLOR_TOOL_ALIASES = setOf(
+        "SET_BG_COLOR",
+        "SET_BACKGROUND",
+        "SET_BACKGROUND_COLOR",
+        "CHANGE_BACKGROUND",
+        "CHANGE_BG_COLOR",
+        "UPDATE_BACKGROUND",
+    )
+
+    internal fun resolveToolKindAlias(rawToolName: String): AiToolKind? {
+        val clean = rawToolName.trim().uppercase()
+        if (clean.isEmpty()) return null
+        runCatching { AiToolKind.valueOf(clean) }.getOrNull()?.let { return it }
+        return when (clean) {
+            in BG_COLOR_TOOL_ALIASES -> AiToolKind.SET_DIRECTOR_STYLE
+            "DRAW", "DRAW_VECTOR", "DRAW_SHAPES" -> AiToolKind.DRAW_ARTWORK
+            "CREATE_ANIMATION", "ANIMATE_SCENE" -> AiToolKind.CREATE_PRODUCTION
+            "ADD_ASSET", "SAVE_SYMBOL" -> AiToolKind.CREATE_SYMBOL_ASSET
+            "CHANGE_PALETTE", "APPLY_PALETTE" -> AiToolKind.SET_PALETTE
+            "PARTICLES", "ADD_FX" -> AiToolKind.ADD_PARTICLES
+            "SET_FPS", "SET_STYLE", "UPDATE_STYLE" -> AiToolKind.SET_DIRECTOR_STYLE
+            "CLEANUP", "SMOOTH_STROKES" -> AiToolKind.CLEANUP_LAYER
+            "EXPORT", "RENDER_VIDEO" -> AiToolKind.EXPORT_VIDEO
+            else -> null
+        }
     }
 
     private fun parsePlanCard(o: JSONObject, isPreFlightForDraw: Boolean): AiPlanCardData? {

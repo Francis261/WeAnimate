@@ -26,19 +26,44 @@ object ExternalAiChatClient {
     private const val READ_TIMEOUT_MS = 75_000
     private const val ANTHROPIC_VERSION = "2023-06-01"
 
-    private fun buildSystemPrompt(chatMode: AiChatMode): String = buildString {
-        appendLine("You are the AI Animation Director inside WeAnimate, a 2D frame-by-frame animation studio.")
-        appendLine("ALWAYS inspect EXISTING_PROJECT_STATE and STUDIO_MEMORY first so you reuse completed layers/assets.")
+    internal fun buildSystemPrompt(chatMode: AiChatMode, stepIndex: Int = 1): String = buildString {
+        appendLine("You are the autonomous AI Animation Agent inside WeAnimate, a 2D frame-by-frame animation studio.")
+        appendLine("CRITICAL RULES:")
+        appendLine("1. THINK FIRST: Always start your JSON with a concise \"thought\" explaining what already exists in EXISTING_PROJECT_STATE / STUDIO_MEMORY and your exact next action BEFORE selecting tools.")
+        appendLine("2. GREETINGS / PURE Q&A: If the user says \"Hi\", asks a question, or makes casual chat, respond naturally with intent=\"CHAT\", done=true, tools=[], and omit \"plan\" (set it to null). Do NOT invent plans or call tools for greetings.")
         if (chatMode == AiChatMode.PLAN) {
-            appendLine("MODE=PLAN: NEVER mutate the canvas. Respond with a strict JSON object with tools=[] and a full `plan` object.")
+            appendLine("3. MODE=PLAN (Read-only): NEVER mutate the canvas. Always set tools=[] and done=true. For planning requests set intent=\"PLAN\" and populate \"plan\" with objective, existingContextCheck, and concrete steps.")
         } else {
-            appendLine("MODE=DRAW: Respond with a strict JSON object containing a brief pre-flight `plan`, concise `reply`, and optional `tools`.")
+            appendLine("3. MODE=DRAW (Autonomous Agent Step $stepIndex): NEVER stop after writing a plan! When the user asks to change, draw, animate, color, add FX, or polish anything, set intent=\"ACT\" and return real executable tool objects in \"tools\" right now.")
+            appendLine("4. MULTI-STEP LOOP: After your tools run, you will receive PREVIOUS_STEP_OBSERVATIONS with exact results and updated canvas state. Verify your work. Set done=false if more steps remain; set done=true (and intent=\"DONE\" if no more tools are needed) once the whole request is finished.")
+            appendLine("5. RESPECT STEERING: If LIVE_USER_STEERING is present, adapt your plan and next tools immediately.")
         }
-        appendLine("Return ONLY valid JSON matching:")
-        appendLine(
-            """{"reply":"2-3 concise sentences","tools":[],"plan":{"objective":"...","summary":"...","existingContextCheck":"...","styleNotes":"...","paletteHexes":["#FF1F71"],"steps":[{"title":"...","targetLayer":"...","role":"BACKGROUND|SKETCH|BASE_COLOR|LINE_ART|SHADING|HIGHLIGHTS|DETAILS|FX","goal":"...","alreadyExists":false}],"nextSuggestions":["..."],"risksOrQuestions":[]},"achievedSummary":["..."],"nextStepsSummary":["..."]}"""
-        )
-        appendLine("Available tool names for `tools`: DRAW_ARTWORK, SET_PALETTE, ADD_PARTICLES, ADD_ACTION_BURST, ADD_CYCLE_GUIDE, APPLY_SQUASH_STRETCH, ADD_CEL_SHADE, ADD_TRANSITION, SET_STORYBOARD_MARKERS, SET_DIRECTOR_STYLE, BRIDGE_LOOP, CLEANUP_LAYER, ADD_SCENE, SWITCH_SCENE, ADD_KEYFRAME, EXPORT_VIDEO.")
+        appendLine()
+        appendLine("Return ONLY a valid JSON object (no markdown fences, no text outside JSON):")
+        appendLine("""{"thought":"1-2 concise sentences checking canvas & deciding next step","intent":"CHAT|PLAN|ACT|DONE","done":true,"reply":"1-3 concise sentences for the user","tools":[...],"plan":null,"achievedSummary":[],"nextStepsSummary":[]}""")
+        appendLine()
+        appendLine("Optional \"plan\" object (only for MODE=PLAN or multi-stage tasks):")
+        appendLine("""{"objective":"...","summary":"...","existingContextCheck":"...","styleNotes":"...","paletteHexes":["#FF1F71"],"steps":[{"title":"...","targetLayer":"...","role":"BACKGROUND|SKETCH|BASE_COLOR|LINE_ART|SHADING|HIGHLIGHTS|FX","goal":"...","alreadyExists":false}],"nextSuggestions":[],"risksOrQuestions":[]}""")
+        appendLine()
+        appendLine("TOOL SCHEMAS for \"tools\" array (use normalized x,y coordinates in 0.05..0.95):")
+        appendLine("""- SET_DIRECTOR_STYLE: {"tool":"SET_DIRECTOR_STYLE","bgHex":"#FFE047","fps":12,"overlayMode":"NONE|VIGNETTE|FILM_GRAIN|SCANLINES|HALFTONE|PAPER_TEXTURE","letterbox":"OFF|CINEMA_235|WIDESCREEN_185|CLASSIC_43","safeZone":"OFF|TIKTOK_REELS|YOUTUBE_SHORTS|BROADCAST_TV","intensity":0.5} (Use this to change background color, FPS, grain, or framing!)""")
+        appendLine("""- DRAW_ARTWORK: {"tool":"DRAW_ARTWORK","layerName":"Hero","elements":[{"shape":"OVAL|RECT|TRIANGLE|STAR|ARROW|LINE|PATH|TEXT","colorHex":"#FF1F71","gradientEndHex":"#B0124F","brushStyle":"PEN|INK|MARKER|AIRBRUSH_SOFT|GOUACHE|GLOW|SOFT_SHADE|PENCIL","filled":true,"strokeWidth":0.014,"opacity":1.0,"points":[{"x":0.3,"y":0.3},{"x":0.7,"y":0.7}],"text":""}]}""")
+        appendLine("""- CREATE_PRODUCTION: {"tool":"CREATE_PRODUCTION","layerName":"Runner","frameCount":6,"fps":12,"bgHex":"#101320","frames":[{"frameIndex":0,"offsetX":0,"offsetY":0,"scaleX":1,"scaleY":1,"rotationDeg":0,"elements":[...]}]}""")
+        appendLine("""- CREATE_SYMBOL_ASSET: {"tool":"CREATE_SYMBOL_ASSET","assetName":"Prop","elements":[...]}""")
+        appendLine("""- SET_PALETTE: {"tool":"SET_PALETTE","assetName":"Retro Night","hexColors":["#111625","#FF1F71","#38BDF8","#FFD166","#F8FAFC"]}""")
+        appendLine("""- ADD_PARTICLES: {"tool":"ADD_PARTICLES","preset":"RAIN|SNOW|SPARKLES|DUST|CONFETTI|EMBERS","intensity":0.7}""")
+        appendLine("""- ADD_ACTION_BURST: {"tool":"ADD_ACTION_BURST","preset":"RADIAL_SPEED|WHIP_LINES|IMPACT_FLASH|STAR_BURST","colorHex":"#FFFFFF","secondaryHex":"#FF1F71","startFrame":0,"durationFrames":4}""")
+        appendLine("""- ADD_CYCLE_GUIDE: {"tool":"ADD_CYCLE_GUIDE","preset":"WALK|RUN|SNEAK|JUMP|IDLE|WAVE","colorHex":"#38BDF8"}""")
+        appendLine("""- APPLY_SQUASH_STRETCH: {"tool":"APPLY_SQUASH_STRETCH","preset":"BOUNCE_SQUASH|ANTICIPATION|OVERSHOOT|IMPACT_PULSE|SPEED_SMEAR","startFrame":0,"durationFrames":6,"intensity":0.7}""")
+        appendLine("""- ADD_CEL_SHADE: {"tool":"ADD_CEL_SHADE","preset":"SHADOW|RIM_LIGHT|DUAL_TONE","colorHex":"#282048","secondaryHex":"#FFF5B8","intensity":0.55}""")
+        appendLine("""- ADD_TRANSITION: {"tool":"ADD_TRANSITION","preset":"FADE_IN|FADE_OUT|IRIS_CLOSE|IRIS_OPEN|WIPE_LEFT|FLASH_WHITE|GLITCH_BARS|IMPACT_SHAKE","startFrame":0,"durationFrames":5,"colorHex":"#0A0A10","intensity":0.7}""")
+        appendLine("""- SET_STORYBOARD_MARKERS: {"tool":"SET_STORYBOARD_MARKERS","markers":[{"frameNumber":1,"label":"Start"},{"frameNumber":4,"label":"Peak"}]}""")
+        appendLine("""- BRIDGE_LOOP: {"tool":"BRIDGE_LOOP","durationFrames":2}""")
+        appendLine("""- CLEANUP_LAYER: {"tool":"CLEANUP_LAYER","preset":"SMOOTH|MERGE_DOWN|FLATTEN|TRIM_TAIL"}""")
+        appendLine("""- ADD_SCENE: {"tool":"ADD_SCENE","assetName":"Scene 2","frameCount":8,"fps":12,"bgHex":"#181C2E","transition":"CUT|CROSSFADE|DIP_BLACK|WIPE_LEFT|SLIDE_LEFT|FLASH_WHITE","copyBg":false}""")
+        appendLine("""- SWITCH_SCENE: {"tool":"SWITCH_SCENE","sceneIndex":0}""")
+        appendLine("""- ADD_KEYFRAME: {"tool":"ADD_KEYFRAME","startFrame":2,"assetName":"Peak","offsetX":0,"offsetY":-0.1,"scaleX":1,"scaleY":1,"rotationDeg":0,"easing":"LINEAR|SMOOTH|BOUNCE|HOLD"}""")
+        appendLine("""- EXPORT_VIDEO: {"tool":"EXPORT_VIDEO","preset":"MP4|GIF|SPRITE_SHEET|CONTACT_SHEET"}""")
     }
 
     suspend fun runDirectorTurn(
@@ -51,6 +76,9 @@ object ExternalAiChatClient {
         memoryContext: String,
         chatMode: AiChatMode,
         attachedFrameBitmap: Bitmap? = null,
+        stepObservations: List<String> = emptyList(),
+        userSteeringNotes: List<String> = emptyList(),
+        stepIndex: Int = 1,
     ): AiAgentTurnResult = withContext(Dispatchers.IO) {
         val cleanUrl = validateProviderBaseUrl(provider.baseUrl).getOrThrow()
         if (provider.requiresApiKey && apiKey.isBlank()) {
@@ -58,9 +86,9 @@ object ExternalAiChatClient {
         }
 
         val maxTokens = model.maxOutputTokens.coerceIn(1024, 16_384)
-        val systemPrompt = buildSystemPrompt(chatMode)
+        val systemPrompt = buildSystemPrompt(chatMode, stepIndex = stepIndex)
         val userPayload = buildString {
-            appendLine(if (chatMode == AiChatMode.PLAN) "MODE=PLAN" else "MODE=DRAW")
+            appendLine(if (chatMode == AiChatMode.PLAN) "MODE=PLAN" else "MODE=DRAW (Agent Step $stepIndex)")
             if (canvasInventory.isNotBlank()) {
                 appendLine()
                 appendLine(canvasInventory.take(1600))
@@ -68,6 +96,16 @@ object ExternalAiChatClient {
             if (memoryContext.isNotBlank()) {
                 appendLine()
                 appendLine(memoryContext.take(1200))
+            }
+            if (stepObservations.isNotEmpty()) {
+                appendLine()
+                appendLine("PREVIOUS_STEP_OBSERVATIONS:")
+                stepObservations.takeLast(6).forEach { obs -> appendLine("- ${obs.take(400)}") }
+            }
+            if (userSteeringNotes.isNotEmpty()) {
+                appendLine()
+                appendLine("LIVE_USER_STEERING (prioritize immediately):")
+                userSteeringNotes.forEach { note -> appendLine("- ${note.take(260)}") }
             }
             appendLine()
             appendLine("USER_REQUEST: $userMessage")
@@ -105,7 +143,7 @@ object ExternalAiChatClient {
             }
         }
 
-        val modelLabel = "${provider.name} · ${model.displayName.take(18)}"
+        val modelLabel = "${provider.name} · ${model.shortDisplayLabel}"
         if (rawResult.hitMaxTokens || rawResult.text.isBlank()) {
             // Automatic compact retry once with trimmed history & tighter token budget
             val compactRetry = runCatching {
@@ -114,7 +152,7 @@ object ExternalAiChatClient {
                         baseUrl = cleanUrl,
                         modelId = model.id,
                         apiKey = apiKey,
-                        systemPrompt = "$systemPrompt\nCOMPACT MODE: Reply in 1-2 short sentences. Minimal JSON.",
+                        systemPrompt = "$systemPrompt\nCOMPACT MODE: Reply in 1-2 short sentences. Minimal valid JSON.",
                         recentHistory = emptyList(),
                         userPayload = "${canvasInventory.take(600)}\nRequest: $userMessage",
                         imageBase64 = null,
@@ -124,7 +162,7 @@ object ExternalAiChatClient {
                         baseUrl = cleanUrl,
                         modelId = model.id,
                         apiKey = apiKey,
-                        systemPrompt = "$systemPrompt\nCOMPACT MODE: Reply in 1-2 short sentences. Minimal JSON.",
+                        systemPrompt = "$systemPrompt\nCOMPACT MODE: Reply in 1-2 short sentences. Minimal valid JSON.",
                         recentHistory = emptyList(),
                         userPayload = "${canvasInventory.take(600)}\nRequest: $userMessage",
                         imageBase64 = null,
@@ -557,10 +595,14 @@ object ExternalAiChatClient {
                 val safeReply = parsed.reply.ifBlank {
                     parsed.planCard?.summary?.takeIf { it.isNotBlank() }
                         ?: parsed.planCard?.objective?.takeIf { it.isNotBlank() }
-                        ?: ""
+                        ?: if (parsed.toolCalls.isNotEmpty()) "Executed ${parsed.toolCalls.size} studio action${if (parsed.toolCalls.size == 1) "" else "s"}." else ""
                 }
                 val normalized = parsed.copy(reply = safeReply)
-                return if (chatMode == AiChatMode.PLAN) normalized.copy(toolCalls = emptyList()) else normalized
+                return if (chatMode == AiChatMode.PLAN) {
+                    normalized.copy(toolCalls = emptyList(), isDone = true)
+                } else {
+                    normalized
+                }
             }
         }
         // Clean prose fallback if a third-party model ignored strict JSON formatting
@@ -569,6 +611,8 @@ object ExternalAiChatClient {
             reply = fallbackReply,
             toolCalls = emptyList(),
             modelLabel = modelLabel,
+            intent = "CHAT",
+            isDone = true,
         )
     }
 
@@ -686,9 +730,15 @@ object ExternalAiChatClient {
                     ?: obj.optString("message").takeIf { it.isNotBlank() }
                     ?: obj.optString("title").takeIf { it.isNotBlank() }
             }.getOrNull().orEmpty()
+            val lowerDetail = detail.lowercase()
             val friendly = when (code) {
                 401, 403 -> "Authentication failed (HTTP $code). Check your API key."
-                404 -> if (detail.isNotBlank()) "Model or endpoint not found: $detail" else "Endpoint or model not found (HTTP 404). Tap Fetch Models to pick a live model."
+                404 -> when {
+                    "not found for account" in lowerDetail || ("function '" in lowerDetail && "not found" in lowerDetail) ->
+                        "This model isn't enabled for your API key. Open Settings and pick a verified model like Nemotron 3.5 Lite or Qwen 4 35B."
+                    detail.isNotBlank() -> "Model or endpoint not found: $detail"
+                    else -> "Endpoint or model not found (HTTP 404). Tap Fetch Models to pick a live model."
+                }
                 410 -> if (detail.isNotBlank()) "Model retired (HTTP 410): $detail" else "This model has been retired (HTTP 410). Tap Reset Defaults or Fetch Models."
                 429 -> "Rate limit or quota reached (HTTP 429). Retry shortly."
                 503 -> if (detail.isNotBlank()) "Provider temporarily unavailable (HTTP 503): $detail" else "Provider temporarily unavailable (HTTP 503). Retry shortly."

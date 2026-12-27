@@ -29,7 +29,36 @@ data class AiProviderModelEntry(
     val displayName: String = id,
     val supportsVision: Boolean = true,
     val maxOutputTokens: Int = 16_384,
-)
+) {
+    val shortDisplayLabel: String
+        get() = formatShortModelLabel(displayName.ifBlank { id })
+}
+
+fun formatShortModelLabel(rawLabel: String): String {
+    val trimmed = rawLabel.trim()
+    if (trimmed.isEmpty()) return "Model"
+    val withoutVendor = if ('/' in trimmed) trimmed.substringAfterLast('/') else trimmed
+    val cleaned = withoutVendor
+        .replace(Regex("-a\\d+b\\b", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("-reasoning\\b", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("-instruct\\b", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("-lightning\\b", RegexOption.IGNORE_CASE), " Lite")
+        .replace(Regex("\\bLightning\\b", RegexOption.IGNORE_CASE), "Lite")
+        .replace(Regex("\\bNemotron\\b", RegexOption.IGNORE_CASE), "Nemotron")
+        .replace(Regex("-vl\\b", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("-omni\\b", RegexOption.IGNORE_CASE), "")
+        .replace('-', ' ')
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    val pretty = if (cleaned.isNotEmpty() && cleaned == cleaned.lowercase()) {
+        cleaned.split(' ').joinToString(" ") { part ->
+            part.replaceFirstChar { ch -> ch.uppercaseChar() }
+        }
+    } else {
+        cleaned
+    }
+    return if (pretty.length > 22) pretty.take(21).trimEnd() + "…" else pretty
+}
 
 data class AiProviderConfig(
     val id: String = "custom_${UUID.randomUUID().toString().take(8)}",

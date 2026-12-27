@@ -2658,7 +2658,7 @@ fun EditorScreen(
             activeModelShortLabel = if (state.aiProviderRegistry.activeProvider.protocol == com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
                 state.selectedAiModel.shortName
             } else {
-                state.aiProviderRegistry.activeModel.displayName
+                state.aiProviderRegistry.activeModel.shortDisplayLabel
             },
             activeModelSupportsVision = state.aiProviderRegistry.activeProvider.supportsVision && state.aiProviderRegistry.activeModel.supportsVision,
             onOpenProviderSettings = { viewModel.setShowAiProviderSettings(true) },

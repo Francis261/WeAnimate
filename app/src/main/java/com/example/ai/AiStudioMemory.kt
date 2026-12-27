@@ -635,6 +635,8 @@ fun formatFriendlyAiError(e: Throwable): String {
             "App Check rejected this request. Verify App Check setup for this build."
         "timeout" in lower || "deadline" in lower ->
             "The model took too long to respond. Try Gemini 3.5 Flash-Lite or a simpler request."
+        "not found for account" in lower || ("function '" in lower && "not found" in lower) ->
+            "This model isn't enabled for your API key. Open Settings and pick a verified model like Nemotron 3.5 Lite or Qwen 4 35B."
         "enable-multimodal" in lower || "multimodal processing is not enabled" in lower || "received multimodal data" in lower || "does not support image" in lower ->
             "This model does not accept image attachments. We automatically switch to text-only, or choose a vision-capable model."
         "content safety screening" in lower ->
