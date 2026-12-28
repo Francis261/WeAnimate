@@ -15,6 +15,7 @@ import com.example.ai.AiToolKind
 import com.example.ai.SpriteGridSpec
 import com.example.data.model.FrameData
 import com.example.data.model.LayerData
+import com.example.data.model.ProjectData
 import com.example.data.model.SymbolItem
 import com.example.engine.AiSpriteSheetEngine
 import com.example.engine.AssetCategory
@@ -499,3 +500,111 @@ private fun formatAiError(e: Exception): String {
         else -> "AI generation failed. Please check your connection and try again."
     }
 }
+
+internal data class AiFallbackExecutionOutcome(
+    val mutatedProject: Boolean,
+    val badges: List<AiToolExecutionBadge>,
+    val block: com.example.ai.AiToolCallBlockItem,
+    val observation: String,
+)
+
+internal suspend fun EditorViewModel.applyAiMediaDrawingFallback(
+    currentProject: ProjectData,
+    currentFrameIndex: Int,
+    activeLayerIndex: Int,
+    failedRequests: List<com.example.ai.AiMediaRequest>,
+    editorContext: com.example.ai.AiToolEditorContext,
+    errorReasons: List<String>,
+    disabledMode: Boolean,
+): AiFallbackExecutionOutcome {
+    val fallbackCalls = com.example.ai.AiMediaFallbackPolicy.buildFallbackDrawingCalls(failedRequests)
+    var appliedAutoBackdrop = false
+    val badges = mutableListOf<AiToolExecutionBadge>()
+    if (fallbackCalls.isNotEmpty()) {
+        val fbOutcome = withContext(Dispatchers.Default) {
+            com.example.ai.AiToolExecutor.executeBatch(
+                initialProject = currentProject,
+                currentFrameIndex = currentFrameIndex,
+                activeLayerIndex = activeLayerIndex,
+                calls = fallbackCalls,
+                editorContext = editorContext,
+            )
+        }
+        if (fbOutcome.updatedProject != currentProject) {
+            commitMutation(recordUndo = true, historyLabel = "AI Drawing Fallback Backdrop") { fbOutcome.updatedProject }
+            appliedAutoBackdrop = true
+            badges.addAll(fbOutcome.badges)
+        }
+    }
+    val block = com.example.ai.AiToolCallBlockItem(
+        toolName = if (disabledMode) "GENERATE_IMAGE_ASSET" else "IMAGE_FALLBACK_DRAW",
+        displayTitle = if (disabledMode) "Image Gen Off — Using Drawing Fallback" else "Continuing with Layered Drawing",
+        category = if (disabledMode) "Media" else "Recovery",
+        status = com.example.ai.AiToolCallStatus.SKIPPED,
+        summary = if (appliedAutoBackdrop) {
+            "Image gen unavailable — painted anime backdrop & continuing drawing."
+        } else {
+            "Image gen unavailable — continuing with Vision + native drawing tools."
+        },
+        detailLines = errorReasons.take(2),
+    )
+    val obs = com.example.ai.AiMediaFallbackPolicy.buildFallbackObservation(
+        failedRequests = failedRequests,
+        errorReasons = errorReasons,
+        appliedAutoBackdrop = appliedAutoBackdrop,
+    )
+    return AiFallbackExecutionOutcome(
+        mutatedProject = appliedAutoBackdrop,
+        badges = badges,
+        block = block,
+        observation = obs,
+    )
+}
+
+internal data class AiReviewStepOutcome(
+    val observation: String,
+    val contactSheetPath: String?,
+    val videoBytesForAi: ByteArray?,
+    val contactSheetBitmap: Bitmap?,
+    val block: com.example.ai.AiToolCallBlockItem,
+)
+
+internal suspend fun EditorViewModel.runAiVideoReviewExport(
+    project: ProjectData,
+    request: com.example.ai.AiVideoReviewRequest,
+    supportsVideoUnderstanding: Boolean,
+): AiReviewStepOutcome {
+    val reviewDir = File(getApplication<Application>().cacheDir, "ai_video_reviews")
+    val artifact = withContext(Dispatchers.Default) {
+        com.example.ai.AiVideoReviewEngine.exportReviewArtifact(
+            project = project,
+            request = request,
+            outputDir = reviewDir,
+        )
+    }
+    val videoBytes = if (supportsVideoUnderstanding) artifact.videoBytesForAi else null
+    val contactBmp = if (videoBytes == null) artifact.contactSheetBitmap else {
+        artifact.contactSheetBitmap?.recycle()
+        null
+    }
+    val block = com.example.ai.AiToolCallBlockItem(
+        toolName = "REVIEW_VIDEO_RESULT",
+        displayTitle = "Video Review Ready · ${artifact.spec.label}",
+        category = "Vision",
+        status = com.example.ai.AiToolCallStatus.DONE,
+        summary = when {
+            videoBytes != null -> "Attached MP4 (${artifact.spec.totalFrames}F @ ${artifact.spec.fps}fps) for video understanding"
+            contactBmp != null -> "Attached contact-sheet filmstrip (${artifact.spec.totalFrames}F @ ${artifact.spec.fps}fps)"
+            else -> "Telemetry ready (${artifact.spec.totalFrames}F @ ${artifact.spec.fps}fps)"
+        },
+        detailLines = listOf(artifact.report.summaryText),
+    )
+    return AiReviewStepOutcome(
+        observation = artifact.summaryObservation,
+        contactSheetPath = artifact.contactSheetPath,
+        videoBytesForAi = videoBytes,
+        contactSheetBitmap = contactBmp,
+        block = block,
+    )
+}
+

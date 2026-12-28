@@ -12,6 +12,7 @@ import com.example.data.model.LayerBlendMode
 import com.example.data.model.LayerData
 import com.example.data.model.LayerTransform
 import com.example.data.model.LetterboxPreset
+import com.example.data.model.NormalizedPoint
 import com.example.data.model.ParticlePreset
 import com.example.data.model.ProjectData
 import com.example.data.model.ReflectionMode
@@ -21,6 +22,7 @@ import com.example.data.model.SceneTransition
 import com.example.data.model.ScreenOverlayConfig
 import com.example.data.model.ScreenOverlayMode
 import com.example.data.model.SquashStretchPreset
+import com.example.data.model.StrokeElement
 import com.example.data.model.SymbolItem
 import com.example.data.model.TransitionPreset
 import com.example.engine.ActionBurstEngine
@@ -50,15 +52,23 @@ data class AiToolBatchOutcome(
     val newSymbols: List<SymbolItem>,
     val newPalettes: List<Pair<String, List<Long>>>,
     val requestedExportFormat: String? = null,
+    val requestedReviewVideo: AiVideoReviewRequest? = null,
     val imagePromptsToGenerate: List<String> = emptyList(),
     val mediaRequestsToGenerate: List<AiMediaRequest> = emptyList(),
     val shouldJumpToFrame: Int? = null,
     val activeLayerHint: Int? = null,
+    val selectedElementIds: Set<String>? = null,
+    val selectedLassoPolygon: List<NormalizedPoint>? = null,
+    val copiedElements: List<StrokeElement>? = null,
+    val brushUpdate: AiBrushStateUpdate? = null,
+    val colorUpdate: AiColorStateUpdate? = null,
+    val playbackCommand: AiPlaybackCommand? = null,
 )
 
 /**
  * Pure Kotlin executor that translates structured AI tool calls into concrete mutations on
- * [ProjectData], reusable [SymbolItem] assets, palette sets, and studio FX layers.
+ * [ProjectData], reusable [SymbolItem] assets, palette sets, studio FX layers, and live
+ * interactive editor state (brushes, tuning, selection, lasso, clipboard, text, playback).
  */
 object AiToolExecutor {
 
@@ -67,6 +77,7 @@ object AiToolExecutor {
         currentFrameIndex: Int,
         activeLayerIndex: Int,
         calls: List<AiToolCall>,
+        editorContext: AiToolEditorContext = AiToolEditorContext(),
     ): AiToolBatchOutcome {
         var project = initialProject
         val badges = mutableListOf<AiToolExecutionBadge>()
@@ -75,10 +86,30 @@ object AiToolExecutor {
         val imagePrompts = mutableListOf<String>()
         val mediaRequests = mutableListOf<AiMediaRequest>()
         var requestedExport: String? = null
+        var requestedReview: AiVideoReviewRequest? = null
         var layerHint: Int? = null
         var jumpToFrame: Int? = null
+        val interactiveState = AiInteractiveMutableState(
+            project = project,
+            currentFrameIndex = currentFrameIndex,
+            activeLayerIndex = activeLayerIndex,
+            layerHint = layerHint,
+            jumpToFrame = jumpToFrame,
+            editorContext = editorContext,
+            badges = badges,
+            newPalettes = newPalettes,
+        )
 
         for (call in calls) {
+            interactiveState.project = project
+            interactiveState.layerHint = layerHint
+            interactiveState.jumpToFrame = jumpToFrame
+            if (AiInteractiveToolOps.handleTool(call, interactiveState, ::resolveLayerIndex)) {
+                project = interactiveState.project
+                layerHint = interactiveState.layerHint
+                jumpToFrame = interactiveState.jumpToFrame
+                continue
+            }
             when (call.tool) {
                 AiToolKind.DRAW_ARTWORK -> {
                     val elements = call.elements.mapNotNull(AiAnimationAgent::toStrokeElement)
@@ -437,6 +468,27 @@ object AiToolExecutor {
                     badges.add(AiToolExecutionBadge(kind = call.tool, title = "Started $requestedExport Export", detail = "Rendering production file"))
                 }
 
+                AiToolKind.REVIEW_VIDEO -> {
+                    val scopeEnum = when (call.scope.uppercase().ifBlank { call.preset.uppercase() }) {
+                        "RANGE", "FRAMES", "FRAME_RANGE" -> AiVideoReviewScope.RANGE
+                        "SCENE", "CURRENT_SCENE" -> AiVideoReviewScope.SCENE
+                        else -> AiVideoReviewScope.ALL
+                    }
+                    requestedReview = AiVideoReviewRequest(
+                        scope = scopeEnum,
+                        startFrame = if (call.startFrame >= 0) call.startFrame else 0,
+                        durationFrames = call.durationFrames.coerceAtLeast(0),
+                        sceneIndex = call.sceneIndex,
+                        fpsOverride = call.fps.coerceAtLeast(0),
+                    )
+                    val scopeDetail = when (scopeEnum) {
+                        AiVideoReviewScope.RANGE -> "Frames ${(if (call.startFrame >= 0) call.startFrame else 0) + 1}..+${if (call.durationFrames > 0) call.durationFrames else project.frameCount}"
+                        AiVideoReviewScope.SCENE -> if (call.sceneIndex >= 0) "Scene ${call.sceneIndex + 1}" else "Active Scene"
+                        AiVideoReviewScope.ALL -> "All Scenes"
+                    }
+                    badges.add(AiToolExecutionBadge(kind = call.tool, title = "Exported Test Review", detail = scopeDetail))
+                }
+
                 AiToolKind.CRITIQUE_FRAME -> {
                     badges.add(AiToolExecutionBadge(kind = call.tool, title = "Analyzed Frame", detail = "Visual critique complete"))
                 }
@@ -777,6 +829,7 @@ object AiToolExecutor {
                         )
                     )
                 }
+                else -> Unit
             }
         }
 
@@ -786,10 +839,17 @@ object AiToolExecutor {
             newSymbols = newSymbols,
             newPalettes = newPalettes,
             requestedExportFormat = requestedExport,
+            requestedReviewVideo = requestedReview,
             imagePromptsToGenerate = imagePrompts,
             mediaRequestsToGenerate = mediaRequests,
             shouldJumpToFrame = jumpToFrame,
             activeLayerHint = layerHint,
+            selectedElementIds = if (interactiveState.selectionChanged) interactiveState.selectedIds else null,
+            selectedLassoPolygon = interactiveState.lassoPolygon,
+            copiedElements = if (interactiveState.clipboardChanged) interactiveState.clipboard else null,
+            brushUpdate = interactiveState.brushUpdate,
+            colorUpdate = interactiveState.colorUpdate,
+            playbackCommand = interactiveState.playbackCommand,
         )
     }
 

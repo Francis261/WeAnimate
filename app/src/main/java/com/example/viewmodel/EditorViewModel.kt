@@ -6717,6 +6717,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 var generatedFps = project.fps
                 var requestedExportFormat: String? = null
                 var createdArtwork = false
+                var imageGenFailedThisRun = false
+                var forcedMediaFallbackContinues = 0
+                var pendingReviewVideoBytes: ByteArray? = null
+                var pendingReviewContactBmp: Bitmap? = null
+                var reviewCyclesDone = 0
 
                 if (autoCompacted) {
                     allToolBlocks.add(
@@ -6736,16 +6741,29 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 var step = 0
                 while (true) {
                     step++
+                    val effectiveHasImageGen = hasImageGen && !imageGenFailedThisRun
                     val curProject = _uiState.value.project ?: project
                     val curFrameIdx = _uiState.value.currentFrameIndex.coerceIn(0, (curProject.frameCount - 1).coerceAtLeast(0))
                     val curLayerIdx = _uiState.value.activeLayerIndex.coerceIn(0, (curProject.layers.size - 1).coerceAtLeast(0))
                     val curActiveLayerName = curProject.layers.getOrNull(curLayerIdx)?.name ?: "Layer 1"
+                    val stInv = _uiState.value
+                    val activeHex = "#%06X".format(stInv.brushColorArgb and 0xFFFFFFL)
+                    val endHex = "#%06X".format(stInv.gradientEndColorArgb and 0xFFFFFFL)
+                    val liveToolSummary = "ACTIVE_DESK: tool=${stInv.activeTool.name}, brush=${stInv.brushStyle.name} " +
+                        "(size=${"%.3f".format(stInv.brushSizeNorm)}, alpha=${(stInv.brushOpacity * 100).toInt()}%, " +
+                        "stab=${"%.2f".format(stInv.brushStabilizer)}, sym=${curProject.symmetryMode.name}, " +
+                        "tuning=sp:${"%.2f".format(stInv.brushTuning.spacing)}/jit:${"%.2f".format(stInv.brushTuning.jitter)}/" +
+                        "tap:${"%.2f".format(stInv.brushTuning.taper)}/pr:${"%.2f".format(stInv.brushTuning.pressureResponse)}/" +
+                        "fl:${"%.2f".format(stInv.brushTuning.flow)}), color=$activeHex, " +
+                        "grad=${stInv.gradientStyle.name}($endHex), fill=${stInv.fillMode.name}, " +
+                        "selected=${currentSelectionIds(stInv).size}, clipboard=${copiedElements.size}, " +
+                        "playing=${stInv.isPlaying}, loop=${stInv.isLooping}."
                     val canvasInventory = com.example.ai.AiStudioMemoryManager.buildCompactCanvasInventory(
                         project = curProject,
                         currentFrameIndex = curFrameIdx,
                         activeLayerIndex = curLayerIdx,
-                        symbols = _uiState.value.symbols,
-                    )
+                        symbols = stInv.symbols,
+                    ) + "\n" + liveToolSummary
                     val memoryContext = com.example.ai.AiStudioMemoryManager.buildPromptMemoryBlock(activeMemory, trimmed)
                     val projectSummary = "title=\"${curProject.title}\", frames=${curProject.frameCount}, fps=${curProject.fps}, " +
                         "layers=${curProject.layers.size} (active=\"$curActiveLayerName\"), currentFrame=F${curFrameIdx + 1}, " +
@@ -6757,7 +6775,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
 
                     // Route each step to the configured specialized role model (Reasoning, Vision, Drawing)
+                    val hasPendingReviewMedia = pendingReviewVideoBytes != null || pendingReviewContactBmp != null
                     val stepTarget = when {
+                        hasPendingReviewMedia -> visionRoleTarget
                         chatMode == com.example.ai.AiChatMode.PLAN || step == 1 -> reasoningRoleTarget
                         liveCanvasBmp != null && hasLiveVisionCapable && step % 2 == 0 -> visionRoleTarget
                         else -> drawingRoleTarget
@@ -6770,12 +6790,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     val stepExternalKey = if (stepProvider.protocol != com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
                         storeForKeys.getApiKey(stepProvider.id)
                     } else ""
+                    val stepVideoToAttach = if (stepProvider.protocol == com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
+                        pendingReviewVideoBytes
+                    } else null
                     val stepImageToAttach = when {
+                        stepVideoToAttach != null -> null
+                        pendingReviewContactBmp != null && stepProvider.supportsVision && stepModel.supportsVision -> pendingReviewContactBmp
                         step == 1 -> attachedBmp
                         hasLiveVisionCapable && stepProvider.supportsVision && stepModel.supportsVision -> liveCanvasBmp
                         else -> null
                     }
-                    val isLiveCanvasCheck = step > 1 && stepImageToAttach != null
+                    val isLiveCanvasCheck = (step > 1 && stepImageToAttach != null) || stepVideoToAttach != null
 
                     val roleBadge = when {
                         isLiveCanvasCheck -> "Vision"
@@ -6871,8 +6896,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                                 stepObservations = stepObservations,
                                 userSteeringNotes = stepSteering,
                                 stepIndex = step,
-                                hasImageGen = hasImageGen,
+                                hasImageGen = effectiveHasImageGen,
                                 isLiveVisionAttachment = isLiveCanvasCheck,
+                                attachedVideoBytes = stepVideoToAttach,
+                                attachedVideoMime = "video/mp4",
                             )
                         } else {
                             com.example.ai.ExternalAiChatClient.runDirectorTurn(
@@ -6888,10 +6915,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                                 stepObservations = stepObservations,
                                 userSteeringNotes = stepSteering,
                                 stepIndex = step,
-                                hasImageGen = hasImageGen,
+                                hasImageGen = effectiveHasImageGen,
                                 isLiveVisionAttachment = isLiveCanvasCheck,
                             )
                         }
+                    }
+
+                    // Consume pending review media once sent to the vision model.
+                    if (pendingReviewVideoBytes != null || pendingReviewContactBmp != null) {
+                        pendingReviewVideoBytes = null
+                        pendingReviewContactBmp?.recycle()
+                        pendingReviewContactBmp = null
                     }
 
                     if (stepRetryCount > 0) {
@@ -6976,6 +7010,43 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         thinkingLabel = "Applying step $step tools…",
                     )
 
+                    val stBeforeExec = _uiState.value
+                    val liveSamplerBmp = liveCanvasBmp
+                    val eyedropperSampler: (Float, Float) -> Long? = { nx, ny ->
+                        runCatching {
+                            val bmp = liveSamplerBmp ?: CanvasRenderer.renderProjectFrameToBitmap(
+                                project = curProject,
+                                frameIndex = curFrameIdx,
+                                width = 256,
+                                height = (256 / curProject.aspectRatio.coerceIn(0.5f, 2f)).toInt().coerceIn(128, 384),
+                                includeOnionSkin = false,
+                                includeGrid = false,
+                                applyCamera = true,
+                            )
+                            val px = (nx * (bmp.width - 1)).toInt().coerceIn(0, bmp.width - 1)
+                            val py = (ny * (bmp.height - 1)).toInt().coerceIn(0, bmp.height - 1)
+                            val c = bmp.getPixel(px, py).toLong() and 0xFFFFFFFFL
+                            if (liveSamplerBmp == null) bmp.recycle()
+                            c
+                        }.getOrNull()
+                    }
+                    val execCtx = com.example.ai.AiToolEditorContext(
+                        selectedElementIds = currentSelectionIds(stBeforeExec),
+                        clipboardElements = copiedElements,
+                        activeBrushStyle = stBeforeExec.brushStyle,
+                        activeBrushColorArgb = stBeforeExec.brushColorArgb,
+                        activeBrushSizeNorm = stBeforeExec.brushSizeNorm,
+                        activeBrushOpacity = stBeforeExec.brushOpacity,
+                        activeBrushTuning = stBeforeExec.brushTuning,
+                        activeStabilizer = stBeforeExec.brushStabilizer,
+                        activeSymmetry = curProject.symmetryMode,
+                        activeTool = stBeforeExec.activeTool,
+                        activeGradientStyle = stBeforeExec.gradientStyle,
+                        activeGradientEndColorArgb = stBeforeExec.gradientEndColorArgb,
+                        activeFillMode = stBeforeExec.fillMode,
+                        rasterCutoutDir = repository.fillsDir,
+                        eyedropperColorSampler = eyedropperSampler,
+                    )
                     val execStartMs = System.currentTimeMillis()
                     val outcome = withContext(Dispatchers.Default) {
                         AiToolExecutor.executeBatch(
@@ -6983,6 +7054,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             currentFrameIndex = curFrameIdx,
                             activeLayerIndex = curLayerIdx,
                             calls = turn.toolCalls,
+                            editorContext = execCtx,
                         )
                     }
                     val execDurMs = (System.currentTimeMillis() - execStartMs).coerceAtLeast(1L)
@@ -6998,10 +7070,70 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                                 activeLayerIndex = (outcome.activeLayerHint ?: st.activeLayerIndex).coerceIn(0, nextLayerCount - 1),
                             )
                         }
-                    } else if (outcome.activeLayerHint != null) {
+                    } else if (outcome.activeLayerHint != null || outcome.shouldJumpToFrame != null) {
                         val count = curProject.layers.size.coerceAtLeast(1)
+                        val fCount = curProject.frameCount.coerceAtLeast(1)
                         _uiState.update { st ->
-                            st.copy(activeLayerIndex = outcome.activeLayerHint.coerceIn(0, count - 1))
+                            st.copy(
+                                activeLayerIndex = (outcome.activeLayerHint ?: st.activeLayerIndex).coerceIn(0, count - 1),
+                                currentFrameIndex = (outcome.shouldJumpToFrame ?: st.currentFrameIndex).coerceIn(0, fCount - 1),
+                            )
+                        }
+                    }
+
+                    // Sync real human-parity interactive state (selection, lasso marquee, clipboard, brush/tuning, colors)
+                    if (outcome.selectedElementIds != null) {
+                        val sel = outcome.selectedElementIds
+                        _uiState.update { st ->
+                            st.copy(
+                                selectedElementId = if (sel.size == 1) sel.first() else null,
+                                selectedElementIds = if (sel.size > 1) sel else emptySet(),
+                                selectedLassoPolygon = outcome.selectedLassoPolygon ?: if (sel.isEmpty()) emptyList() else st.selectedLassoPolygon,
+                            )
+                        }
+                    }
+                    if (outcome.copiedElements != null) {
+                        copiedElements = outcome.copiedElements
+                        _uiState.update { it.copy(hasCopiedElements = copiedElements.isNotEmpty()) }
+                    }
+                    outcome.brushUpdate?.let { bu ->
+                        _uiState.update { st ->
+                            st.copy(
+                                activeTool = bu.activeTool ?: st.activeTool,
+                                brushStyle = bu.brushStyle ?: st.brushStyle,
+                                brushSizeNorm = bu.brushSizeNorm ?: st.brushSizeNorm,
+                                brushOpacity = bu.brushOpacity ?: st.brushOpacity,
+                                brushColorArgb = bu.brushColorArgb ?: st.brushColorArgb,
+                                brushStabilizer = bu.brushStabilizer ?: st.brushStabilizer,
+                                fillMode = bu.fillMode ?: st.fillMode,
+                                brushTuning = bu.brushTuning ?: st.brushTuning,
+                                gradientStyle = bu.gradientStyle ?: st.gradientStyle,
+                                gradientEndColorArgb = bu.gradientEndColorArgb ?: st.gradientEndColorArgb,
+                            )
+                        }
+                        bu.symmetryMode?.let { nextSym ->
+                            commitMutation(recordUndo = false) { p -> p.copy(symmetryMode = nextSym) }
+                        }
+                    }
+                    outcome.colorUpdate?.let { cu ->
+                        _uiState.update { st ->
+                            st.copy(
+                                brushColorArgb = cu.brushColorArgb ?: st.brushColorArgb,
+                                gradientEndColorArgb = cu.gradientEndColorArgb ?: st.gradientEndColorArgb,
+                                gradientStyle = cu.gradientStyle ?: st.gradientStyle,
+                            )
+                        }
+                    }
+                    outcome.playbackCommand?.let { cmd ->
+                        when (cmd.action) {
+                            "PLAY" -> if (!_uiState.value.isPlaying) startPlayback()
+                            "PAUSE", "STOP" -> stopPlayback()
+                            "JUMP_FRAME" -> cmd.frameIndex?.let { selectFrame(it) }
+                            "TOGGLE_LOOP" -> _uiState.update { it.copy(isLooping = cmd.enabled ?: !it.isLooping) }
+                            "TOGGLE_ONION" -> commitMutation(recordUndo = false) { p ->
+                                p.copy(onionSkin = p.onionSkin.copy(enabled = cmd.enabled ?: !p.onionSkin.enabled))
+                            }
+                            "TOGGLE_CAMERA_PREVIEW" -> _uiState.update { it.copy(applyCameraPreview = cmd.enabled ?: !it.applyCameraPreview) }
                         }
                     }
 
@@ -7027,7 +7159,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     val perToolDurMs = if (outcome.badges.isNotEmpty()) (execDurMs / outcome.badges.size).coerceAtLeast(1L) else 0L
                     allToolBlocks.addAll(outcome.badges.map { it.toToolCallBlock().copy(durationMs = perToolDurMs) })
 
-                    if (hasImageGen && outcome.mediaRequestsToGenerate.isNotEmpty()) {
+                    var mediaFailedThisStep = false
+                    var generatedAnyMediaThisStep = false
+                    var fallbackMutatedThisStep = false
+                    var mediaFallbackObs = ""
+
+                    if (effectiveHasImageGen && outcome.mediaRequestsToGenerate.isNotEmpty()) {
                         updateLiveMessage(
                             text = "Rendering AI artwork (${outcome.mediaRequestsToGenerate.size})…",
                             thought = collectedThoughts.joinToString("\n"),
@@ -7048,28 +7185,66 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             attachedFrameBitmap = attachedBmp,
                         )
                         val mediaDurMs = (System.currentTimeMillis() - mediaStartMs).coerceAtLeast(1L)
-                        generatedImagePath = mediaResult.primaryImagePath
-                        generatedFramePaths = mediaResult.framePaths
-                        generatedIsCutout = mediaResult.isCutout
-                        generatedTitle = mediaResult.title
-                        generatedFps = mediaResult.fps
+                        generatedAnyMediaThisStep = mediaResult.primaryImagePath != null || mediaResult.framePaths.isNotEmpty()
+                        if (generatedAnyMediaThisStep) {
+                            generatedImagePath = mediaResult.primaryImagePath
+                            generatedFramePaths = mediaResult.framePaths
+                            generatedIsCutout = mediaResult.isCutout
+                            generatedTitle = mediaResult.title
+                            generatedFps = mediaResult.fps
+                        }
                         allBadges.addAll(mediaResult.badges)
                         val perMediaDur = if (mediaResult.badges.isNotEmpty()) (mediaDurMs / mediaResult.badges.size).coerceAtLeast(1L) else mediaDurMs
                         allToolBlocks.addAll(mediaResult.badges.map { it.toToolCallBlock().copy(durationMs = perMediaDur) })
-                        extraErrorTexts.addAll(mediaResult.errors)
-                    } else if (!hasImageGen && outcome.mediaRequestsToGenerate.isNotEmpty()) {
-                        allToolBlocks.add(
-                            com.example.ai.AiToolCallBlockItem(
-                                toolName = "GENERATE_IMAGE_ASSET",
-                                displayTitle = "Image Gen Off — Using Drawing Fallback",
-                                category = "Media",
-                                status = com.example.ai.AiToolCallStatus.SKIPPED,
-                                summary = "Skipped ${outcome.mediaRequestsToGenerate.size} photo request(s); continuing with Vision + layered drawing.",
-                            ),
+
+                        if (mediaResult.errors.isNotEmpty() || !generatedAnyMediaThisStep) {
+                            mediaFailedThisStep = true
+                            imageGenFailedThisRun = true
+                            val fb = applyAiMediaDrawingFallback(
+                                currentProject = _uiState.value.project ?: outcome.updatedProject,
+                                currentFrameIndex = curFrameIdx,
+                                activeLayerIndex = curLayerIdx,
+                                failedRequests = outcome.mediaRequestsToGenerate,
+                                editorContext = execCtx,
+                                errorReasons = mediaResult.errors,
+                                disabledMode = false,
+                            )
+                            if (fb.mutatedProject) {
+                                fallbackMutatedThisStep = true
+                                createdArtwork = true
+                                allBadges.addAll(fb.badges)
+                                allToolBlocks.addAll(fb.badges.map { it.toToolCallBlock() })
+                            }
+                            allToolBlocks.add(fb.block)
+                            mediaFallbackObs = fb.observation
+                        }
+                    } else if (!effectiveHasImageGen && outcome.mediaRequestsToGenerate.isNotEmpty()) {
+                        mediaFailedThisStep = true
+                        val fb = applyAiMediaDrawingFallback(
+                            currentProject = _uiState.value.project ?: outcome.updatedProject,
+                            currentFrameIndex = curFrameIdx,
+                            activeLayerIndex = curLayerIdx,
+                            failedRequests = outcome.mediaRequestsToGenerate,
+                            editorContext = execCtx,
+                            errorReasons = listOf("Image generation is disabled or failed earlier in this run"),
+                            disabledMode = true,
                         )
+                        if (fb.mutatedProject) {
+                            fallbackMutatedThisStep = true
+                            createdArtwork = true
+                            allBadges.addAll(fb.badges)
+                            allToolBlocks.addAll(fb.badges.map { it.toToolCallBlock() })
+                        }
+                        allToolBlocks.add(fb.block)
+                        mediaFallbackObs = fb.observation
                     }
 
-                    if (projectMutated || (hasImageGen && outcome.mediaRequestsToGenerate.isNotEmpty())) {
+                    val interactiveChanged = outcome.selectedElementIds != null ||
+                        outcome.copiedElements != null ||
+                        outcome.brushUpdate != null ||
+                        outcome.colorUpdate != null ||
+                        outcome.playbackCommand != null
+                    if (projectMutated || interactiveChanged || generatedAnyMediaThisStep || fallbackMutatedThisStep) {
                         consecutiveNoProgressSteps = 0
                     } else {
                         consecutiveNoProgressSteps++
@@ -7077,7 +7252,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
                     // Render live canvas snapshot after mutations so BOTH the user and the Vision model see what was drawn!
                     val updatedProjectNow = _uiState.value.project ?: outcome.updatedProject
-                    if (projectMutated) {
+                    if (projectMutated || fallbackMutatedThisStep) {
                         val previewFrameIdx = _uiState.value.currentFrameIndex.coerceIn(0, (updatedProjectNow.frameCount - 1).coerceAtLeast(0))
                         val renderedPair = withContext(Dispatchers.Default) {
                             runCatching {
@@ -7117,9 +7292,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             "QUALITY WARNING: '${call.layerName.ifBlank { "AI Art" }}' only has ${call.elements.size} stroke(s)! " +
                                 "For TV/anime quality, upgrade backgrounds with PAINT_ANIME_BACKDROP or add rich layered shapes (gradients, silhouettes, outlines, highlights) before setting done=true."
                         }
-                    val imageFallbackNote = if (!hasImageGen && outcome.mediaRequestsToGenerate.isNotEmpty()) {
-                        "PHOTO GEN IS OFF: Fallback to Vision + Drawing tools (`PAINT_ANIME_BACKDROP`, `CREATE_PRODUCTION`, `DRAW_ARTWORK`, `APPLY_LAYER_EFFECT`)."
-                    } else ""
+                    val imageFallbackNote = mediaFallbackObs
                     val bgHexNow = "#%06X".format(updatedProjectNow.backgroundColorArgb and 0xFFFFFFL)
                     val layerListNow = updatedProjectNow.layers.joinToString(",") { layer ->
                         "${layer.name}(${layer.blendMode.name.lowercase()},${(layer.opacity * 100).toInt()}%)"
@@ -7127,8 +7300,40 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     val visionNote = if (hasLiveVisionCapable && liveCanvasBmp != null) {
                         "Live rendered canvas preview is attached on next Vision step."
                     } else ""
+                    val stNow = _uiState.value
+                    val selCountNow = currentSelectionIds(stNow).size
+                    val colorHexNow = "#%06X".format(stNow.brushColorArgb and 0xFFFFFFL)
+                    val sampledNote = outcome.colorUpdate?.sampledColorHex?.let { " | Eyedropper picked $it" }.orEmpty()
+                    // Handle AI self-review test video export (RANGE / SCENE / ALL)
+                    var reviewObs = ""
+                    var forceContinueForReview = false
+                    val reviewReq = outcome.requestedReviewVideo
+                    if (reviewReq != null && reviewCyclesDone < 2) {
+                        reviewCyclesDone++
+                        updateLiveMessage(
+                            text = "Exporting test review video (${reviewReq.scope.name})…",
+                            thought = collectedThoughts.joinToString("\n"),
+                            blocks = allToolBlocks.toList(),
+                            modelLabel = usedLabel,
+                            planCard = latestPlanCard,
+                            thinkingLabel = "Rendering review video & filmstrip…",
+                        )
+                        val rv = runAiVideoReviewExport(
+                            project = updatedProjectNow,
+                            request = reviewReq,
+                            supportsVideoUnderstanding = visionRoleTarget.provider.protocol == com.example.ai.AiProviderProtocol.FIREBASE_GEMINI,
+                        )
+                        reviewObs = rv.observation
+                        rv.contactSheetPath?.let { latestVisionPreviewPath = it }
+                        pendingReviewVideoBytes = rv.videoBytesForAi
+                        pendingReviewContactBmp?.recycle()
+                        pendingReviewContactBmp = rv.contactSheetBitmap
+                        allToolBlocks.add(rv.block)
+                        forceContinueForReview = latestQuestionCard == null
+                    }
+
                     val obsLine = buildString {
-                        append("Step $step executed -> $badgeSummary | Now: ${updatedProjectNow.layers.size} layers [$layerListNow], ${updatedProjectNow.frameCount}F @ ${updatedProjectNow.fps}fps, Cam: ${updatedProjectNow.cameraKeyframes.size}kf, BG $bgHexNow.")
+                        append("Step $step executed -> $badgeSummary | Now: ${updatedProjectNow.layers.size} layers [$layerListNow], ${updatedProjectNow.frameCount}F @ ${updatedProjectNow.fps}fps, Cam: ${updatedProjectNow.cameraKeyframes.size}kf, BG $bgHexNow, Brush: ${stNow.brushStyle.name} $colorHexNow, Sel: $selCountNow, Clipboard: ${copiedElements.size}.$sampledNote")
                         if (sparseDrawWarnings.isNotEmpty()) {
                             append(" ")
                             append(sparseDrawWarnings.joinToString(" "))
@@ -7136,6 +7341,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         if (imageFallbackNote.isNotEmpty()) {
                             append(" ")
                             append(imageFallbackNote)
+                        }
+                        if (reviewObs.isNotEmpty()) {
+                            append(" ")
+                            append(reviewObs)
                         }
                         if (visionNote.isNotEmpty()) {
                             append(" ")
@@ -7153,6 +7362,37 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     )
 
                     val hasMoreSteering = pendingAiSteeringNotes.isNotEmpty()
+                    val forceContinueAfterMediaFail = com.example.ai.AiMediaFallbackPolicy.shouldForceContinue(
+                        mediaFailed = mediaFailedThisStep,
+                        generatedAnyImage = generatedAnyMediaThisStep,
+                        forcedContinuesSoFar = forcedMediaFallbackContinues,
+                        hasUserQuestion = latestQuestionCard != null,
+                    )
+                    if (forceContinueForReview) {
+                        updateLiveMessage(
+                            text = "Watching exported animation to inspect quality…",
+                            thought = collectedThoughts.joinToString("\n"),
+                            blocks = allToolBlocks.toList(),
+                            modelLabel = usedLabel,
+                            planCard = latestPlanCard,
+                            visionPreviewPath = latestVisionPreviewPath,
+                            thinkingLabel = "Reviewing exported video…",
+                        )
+                        continue
+                    }
+                    if (forceContinueAfterMediaFail) {
+                        forcedMediaFallbackContinues++
+                        updateLiveMessage(
+                            text = "Image gen failed — continuing with layered drawing…",
+                            thought = collectedThoughts.joinToString("\n"),
+                            blocks = allToolBlocks.toList(),
+                            modelLabel = usedLabel,
+                            planCard = latestPlanCard,
+                            visionPreviewPath = latestVisionPreviewPath,
+                            thinkingLabel = "Switching to drawing fallback…",
+                        )
+                        continue
+                    }
                     if ((turn.isDone && !hasMoreSteering) || consecutiveNoProgressSteps >= 4) {
                         if (consecutiveNoProgressSteps >= 4 && finalReply.isBlank()) {
                             finalReply = "Paused after several steps without further canvas changes. Tell me how you'd like to continue!"

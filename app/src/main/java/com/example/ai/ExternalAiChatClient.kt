@@ -24,6 +24,7 @@ object ExternalAiChatClient {
 
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 75_000
+    private const val NVIDIA_VISION_READ_TIMEOUT_MS = 22_000
     private const val ANTHROPIC_VERSION = "2023-06-01"
 
     internal fun buildSystemPrompt(
@@ -63,10 +64,19 @@ object ExternalAiChatClient {
         appendLine()
         appendLine("TOOL SCHEMAS for \"tools\" array (use normalized x,y coordinates in 0.05..0.95):")
         appendLine("""- SET_DIRECTOR_STYLE: {"tool":"SET_DIRECTOR_STYLE","bgHex":"#FFE047","fps":12,"overlayMode":"NONE|VIGNETTE|FILM_GRAIN|SCANLINES|HALFTONE|PAPER_TEXTURE","letterbox":"OFF|CINEMA_235|WIDESCREEN_185|CLASSIC_43","safeZone":"OFF|TIKTOK_REELS|YOUTUBE_SHORTS|BROADCAST_TV","intensity":0.5} (Changes background color, FPS, grain, framing)""")
-        appendLine("""- DRAW_ARTWORK: {"tool":"DRAW_ARTWORK","layerName":"Sky BG","applyToAllFrames":true,"insertAtBottom":true,"opacity":1.0,"blendMode":"NORMAL|MULTIPLY|SCREEN|OVERLAY|ADD","clipToBelow":false,"elements":[{"shape":"OVAL|RECT|TRIANGLE|STAR|ARROW|LINE|PATH|TEXT","colorHex":"#1E293B","gradientEndHex":"#0F172A","brushStyle":"PEN|INK|G_PEN|MARKER|AIRBRUSH_SOFT|GOUACHE|GLOW|SOFT_SHADE|PENCIL","filled":true,"strokeWidth":0.012,"opacity":1.0,"points":[{"x":0.05,"y":0.05},{"x":0.95,"y":0.95}],"text":""}]}""")
+        appendLine("""- DRAW_ARTWORK: {"tool":"DRAW_ARTWORK","layerName":"Hero Ink","applyToAllFrames":false,"insertAtBottom":false,"opacity":1.0,"blendMode":"NORMAL|MULTIPLY|SCREEN|OVERLAY|ADD","clipToBelow":false,"elements":[{"shape":"OVAL|RECT|TRIANGLE|STAR|ARROW|LINE|PATH|TEXT","colorHex":"#1E293B","gradientEndHex":"#0F172A","gradientStyle":"NONE|LINEAR|RADIAL","brushStyle":"G_PEN|DIP_PEN_HARD|BRUSH_PEN|ALCOHOL_MARKER|AIRBRUSH_SOFT|WATERCOLOR_ROUND|GOUACHE|IMPASTO|CHARCOAL|HALFTONE_DOT|NEON_TUBE|SPARKLE_GLOW|CLOUD_PUFF|FLAME_LICK|GRASS_BLADE|CROSSHATCH","filled":false,"strokeWidth":0.012,"opacity":1.0,"tapered":true,"brushSpacing":0.8,"brushJitter":0.0,"brushTaper":0.6,"pressureResponse":1.4,"brushFlow":1.0,"label":"outline","points":[{"x":0.2,"y":0.5,"pressure":0.25},{"x":0.5,"y":0.4,"pressure":0.95},{"x":0.8,"y":0.5,"pressure":0.2}],"text":""}]} (Supports ALL 95+ brushes + true per-point stylus `pressure` 0.05..1.0!)""")
         appendLine("""- CREATE_PRODUCTION: {"tool":"CREATE_PRODUCTION","layerName":"Hero Run","frameCount":8,"fps":12,"bgHex":"#101320","frames":[{"frameIndex":0,"offsetX":0,"offsetY":0,"scaleX":1,"scaleY":1,"rotationDeg":0,"elements":[...]}]} (Keyframes smoothly morph/tween between matching shapes in the same order!)""")
         appendLine("""- CREATE_SYMBOL_ASSET: {"tool":"CREATE_SYMBOL_ASSET","assetName":"Prop","elements":[...]}""")
         appendLine("""- SET_PALETTE: {"tool":"SET_PALETTE","assetName":"Anime Sunset","hexColors":["#111625","#FF1F71","#38BDF8","#FFD166","#F8FAFC"]}""")
+        appendLine("""- SET_BRUSH: {"tool":"SET_BRUSH","activeTool":"DRAW|ERASER|FILL|SELECT|SHAPES|TEXT|EYEDROPPER","brushStyle":"G_PEN","strokeWidth":0.014,"opacity":0.95,"colorHex":"#FF1F71","brushStabilizer":0.35,"symmetryMode":"OFF|HORIZONTAL|VERTICAL|QUAD","fillMode":"BUCKET|LAYER","brushSpacing":0.9,"brushJitter":0.05,"brushTaper":0.55,"pressureResponse":1.3,"brushFlow":0.95} (Switches tool, any of 95+ brushes, & tunes brush physics)""")
+        appendLine("""- SET_COLOR: {"tool":"SET_COLOR","colorHex":"#FF1F71","secondaryHex":"#38BDF8","gradientStyle":"NONE|LINEAR|RADIAL","pickX":0.5,"pickY":0.5,"harmonyMode":"COMPLEMENTARY|ANALOGOUS|TRIADIC|MONOCHROME","recolorFromHex":"","scope":"LAYER|PROJECT","layerName":""} (Custom color, live canvas eyedropper, harmony generator, & recolor)""")
+        appendLine("""- FLOOD_FILL: {"tool":"FLOOD_FILL","layerName":"Backdrop","fillMode":"LAYER|BUCKET","colorHex":"#0F172A","secondaryHex":"#38BDF8","gradientStyle":"LINEAR|RADIAL|NONE","opacity":1.0,"applyToAllFrames":true,"insertAtBottom":true}""")
+        appendLine("""- SELECT_ELEMENTS: {"tool":"SELECT_ELEMENTS","selectMode":"ALL|POINT|BY_COLOR|BY_BRUSH|BY_TEXT|BY_LABEL|BY_TRACKER_TAG|INVERT|CLEAR","lassoOp":"REPLACE|ADD|SUBTRACT","scope":"LAYER|ALL_LAYERS","layerName":"","pickX":0.5,"pickY":0.5,"colorHex":"","brushStyle":"","assetName":""}""")
+        appendLine("""- LASSO_CUTOUT: {"tool":"LASSO_CUTOUT","lassoOp":"REPLACE|ADD|SUBTRACT","layerName":"","points":[{"x":0.3,"y":0.3},{"x":0.7,"y":0.3},{"x":0.7,"y":0.7},{"x":0.3,"y":0.7}]} (Real freehand polygon lasso split & cutout!)""")
+        appendLine("""- TRANSFORM_SELECTION: {"tool":"TRANSFORM_SELECTION","transformOp":"MOVE|SCALE|ROTATE|DELETE|LOCK|UNLOCK|GROUP|UNGROUP|RECOLOR","offsetX":0.05,"offsetY":-0.05,"scaleX":1.1,"scaleY":1.1,"rotationDeg":15,"flipX":false,"flipY":false,"colorHex":""}""")
+        appendLine("""- COPY_PASTE_ELEMENTS: {"tool":"COPY_PASTE_ELEMENTS","clipboardOp":"COPY|CUT|PASTE|DUPLICATE","scope":"SELECTION|FRAME","layerName":"","startFrame":0,"offsetX":0.04,"offsetY":0.02,"scaleX":1.0,"scaleY":1.0,"rotationDeg":0,"applyToAllFrames":false}""")
+        appendLine("""- ADD_TEXT: {"tool":"ADD_TEXT","text":"ACT 1","layerName":"Title","startFrame":0,"durationFrames":12,"pickX":0.5,"pickY":0.25,"textSize":0.11,"colorHex":"#FFFFFF","secondaryHex":"#FF1F71","textFont":"BANGERS|LUCKIEST_GUY|FREDOKA|BEBAS_NEUE|ANTON|PERMANENT_MARKER|PACIFICO|ORBITRON|PRESS_START_2P|CINZEL|CAVEAT|PLAYFAIR_DISPLAY","textStyle":"BOLD|ITALIC|OUTLINE|BOXED|NEON|UPPER_CAPS|PILL_TAG|SHADOW_BOX","textEffect":"SHADOW|LONG_SHADOW|GLOW|OUTLINE|DOUBLE_OUTLINE|GRADIENT|FIRE|ICE|GOLD|CHROME|RAINBOW|RETRO_WAVE|COMIC_POP|GLITCH|ECHO","textAnimation":"NONE|FADE_IN|TYPEWRITER|BOUNCE|SLIDE_UP|ZOOM_POP|DROP_SLAM|SPIN_IN|WAVE|SHAKE|PULSE|ELASTIC|FLICKER","textLetterSpacing":0.04,"rotationDeg":0}""")
+        appendLine("""- PLAYBACK_CONTROL: {"tool":"PLAYBACK_CONTROL","playbackAction":"PLAY|PAUSE|STOP|JUMP_FRAME|TOGGLE_LOOP|SET_FPS|TOGGLE_ONION|TOGGLE_CAMERA_PREVIEW","startFrame":0,"fps":12,"visible":true} (Scrub, inspect, or RUN live playback!)""")
         appendLine("""- ADD_PARTICLES: {"tool":"ADD_PARTICLES","preset":"RAIN|SNOW|SPARKLES|DUST|CONFETTI|EMBERS","intensity":0.7}""")
         appendLine("""- ADD_ACTION_BURST: {"tool":"ADD_ACTION_BURST","preset":"RADIAL_SPEED|WHIP_LINES|IMPACT_FLASH|STAR_BURST","colorHex":"#FFFFFF","secondaryHex":"#FF1F71","startFrame":0,"durationFrames":4}""")
         appendLine("""- ADD_CYCLE_GUIDE: {"tool":"ADD_CYCLE_GUIDE","preset":"WALK|RUN|SNEAK|JUMP|IDLE|WAVE","colorHex":"#38BDF8"}""")
@@ -88,16 +98,17 @@ object ExternalAiChatClient {
         appendLine("""- ADD_SCENE: {"tool":"ADD_SCENE","assetName":"Scene 2","frameCount":8,"fps":12,"bgHex":"#181C2E","transition":"CUT|CROSSFADE|DIP_BLACK|WIPE_LEFT|SLIDE_LEFT|FLASH_WHITE","copyBg":false}""")
         appendLine("""- SWITCH_SCENE: {"tool":"SWITCH_SCENE","sceneIndex":0}""")
         appendLine("""- ADD_KEYFRAME: {"tool":"ADD_KEYFRAME","startFrame":2,"assetName":"Peak","offsetX":0,"offsetY":-0.1,"scaleX":1,"scaleY":1,"rotationDeg":0,"easing":"LINEAR|SMOOTH|BOUNCE|HOLD"}""")
+        appendLine("""- REVIEW_VIDEO: {"tool":"REVIEW_VIDEO","scope":"RANGE|SCENE|ALL","startFrame":0,"durationFrames":8,"sceneIndex":0,"fps":12} (Exports a test MP4 + filmstrip from any frame range, scene, or all scenes so you can inspect flicker, blank frames, motion & camera before finishing!)""")
         appendLine("""- EXPORT_VIDEO: {"tool":"EXPORT_VIDEO","preset":"MP4|GIF|SPRITE_SHEET|CONTACT_SHEET"}""")
         appendLine()
-        appendLine("TV / ANIME PRODUCTION CRAFT (aim for broadcast quality, NEVER crude stick figures or 1-line placeholders!):")
-        appendLine("- Step 1: Set cohesive palette, FPS (12-24), timeline length (RESIZE_TIMELINE), BG color, cinema letterbox/grain (SET_DIRECTOR_STYLE + SET_PALETTE).")
-        appendLine("- Step 2: Establish a lush layered backdrop via PAINT_ANIME_BACKDROP — NEVER draw an ocean/sky/mountain as 1 single line!")
-        appendLine("- Step 3: Draw detailed hero subject/props (6-12 cohesive shapes per subject: base fill + gradientEndHex shade + crisp G_PEN/INK outline + highlights) using CREATE_PRODUCTION across frames.")
-        appendLine("- Step 4: Add cel shadow, rim light & non-destructive Adjust/Enhance/Glow grading (ADD_CEL_SHADE + APPLY_LAYER_EFFECT + MULTIPLY/SCREEN layers).")
-        appendLine("- Step 5: Add cinema motion: ADD_CAMERA_KEYFRAME pairs (e.g. zoom 1.0 -> 1.25), APPLY_SQUASH_STRETCH, ADD_PARTICLES, ADD_ACTION_BURST, IMPACT_SHAKE, and SET_STORYBOARD_MARKERS.")
-        appendLine("- Step 6: Self-verify before setting done=true: Are BGs held on ALL frames? Is every subject rich & detailed? Is there real motion & camera depth? Only then set intent=\"DONE\", done=true.")
-        appendLine("- Work carefully 1-2 tool calls per step so every JSON closing brace matches cleanly!")
+        appendLine("JAPANESE TV ANIME PRODUCTION CRAFT (aim for real broadcast anime, NEVER crude stick figures or 1-line placeholders!):")
+        appendLine("- Step 1 (Direction): Set cohesive palette, cadence `fps=12` (classic anime on twos) or `24`, timeline length (`RESIZE_TIMELINE`), `CINEMA_235` letterbox + subtle `VIGNETTE`/`FILM_GRAIN` (`SET_DIRECTOR_STYLE` + `SET_PALETTE`).")
+        appendLine("- Step 2 (Matte Backdrop): Establish a lush layered backdrop via `PAINT_ANIME_BACKDROP` held on ALL frames at bottom — NEVER draw an ocean/sky/mountain as 1 single line!")
+        appendLine("- Step 3 (Hero Character): Draw expressive anime silhouettes across frames (`CREATE_PRODUCTION`): chromatic dark-tinted lineart (deep indigo/plum/brown, NOT flat #000000), variable stylus-pressure `G_PEN`/`DIP_PEN_HARD` tapered strokes (0.25 -> 0.95 -> 0.2), sharp angular layered hair locks, large multi-highlight anime eyes, crisp clothing folds, and `gradientEndHex` base fills.")
+        appendLine("- Step 4 (Cel Lighting): Apply hard-edge cel shadows + bright opposite-side rim light (`ADD_CEL_SHADE`, clipped `MULTIPLY` shadow & `SCREEN` rim layers, `APPLY_LAYER_EFFECT`).")
+        appendLine("- Step 5 (Anime Cinematography): Pair `ADD_CAMERA_KEYFRAME` start/end moves (e.g. zoom 1.0 -> 1.25 push-in), `APPLY_SQUASH_STRETCH`, `ADD_PARTICLES` (`EMBERS`/`RAIN`/`SPARKLES`), `ADD_ACTION_BURST` (`RADIAL_SPEED`/`IMPACT_FLASH`/`WHIP_LINES`), `IMPACT_SHAKE`, and a dramatic `ADD_TEXT` title card (`CINZEL`/`ANTON`, `FIRE`/`GLOW`/`OUTLINE`).")
+        appendLine("- Step 6 (Verify & Play): Check BGs span ALL frames, anatomy/contrast read cleanly, and motion/camera depth work. Call `PLAYBACK_CONTROL` with `PLAY` so the user watches the live anime, then set intent=\"DONE\", done=true.")
+        appendLine("- Work carefully 1-3 crisp tool calls per step so every JSON closing brace matches cleanly!")
     }
 
     suspend fun runDirectorTurn(
@@ -397,8 +408,8 @@ object ExternalAiChatClient {
                     useJsonMode = useJsonMode,
                 )
             }
-            // Any model that rejects multimodal inputs (e.g. "--enable-multimodal", NIM safety screen 503) — retry text-only.
-            if (imageBase64 != null && shouldRetryTextOnly(msg)) {
+            // Any model that rejects or hangs on multimodal inputs (e.g. "--enable-multimodal", NIM safety screen 503, vision timeout) — retry text-only.
+            if (imageBase64 != null && (e is java.net.SocketTimeoutException || shouldRetryTextOnly(msg))) {
                 return callOpenAiWithFallbacks(
                     baseUrl = baseUrl,
                     modelId = modelId,
@@ -410,6 +421,7 @@ object ExternalAiChatClient {
                     maxTokens = maxTokens,
                     disableThinking = disableThinking,
                     retriedSafetyOnce = retriedSafetyOnce,
+                    useJsonMode = useJsonMode,
                 )
             }
             // Transient upstream content safety screening 503 — wait briefly and retry once.
@@ -498,7 +510,11 @@ object ExternalAiChatClient {
             "image_url" in lower ||
             "does not support image" in lower ||
             "vision" in lower ||
-            "unsupported media" in lower
+            "unsupported media" in lower ||
+            "read timed out" in lower ||
+            "read operation timed out" in lower ||
+            "sockettimeoutexception" in lower ||
+            "timed out" in lower
     }
 
     internal fun isTransientSafetyScreenError(errorMessage: String): Boolean {
@@ -552,7 +568,18 @@ object ExternalAiChatClient {
                 put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
             }
         }
-        val conn = openConnection("$baseUrl/chat/completions", "POST", AiProviderProtocol.OPENAI_COMPATIBLE, apiKey)
+        val readTimeoutOverride = if (imageBase64 != null && isNvidiaNimHost(baseUrl)) {
+            NVIDIA_VISION_READ_TIMEOUT_MS
+        } else {
+            READ_TIMEOUT_MS
+        }
+        val conn = openConnection(
+            fullUrl = "$baseUrl/chat/completions",
+            method = "POST",
+            protocol = AiProviderProtocol.OPENAI_COMPATIBLE,
+            apiKey = apiKey,
+            readTimeoutMs = readTimeoutOverride,
+        )
         writeJsonBody(conn, body.toString())
         val resp = readResponseBody(conn)
         return parseOpenAiCompletion(resp)
@@ -606,14 +633,14 @@ object ExternalAiChatClient {
         return parseAnthropicCompletion(resp)
     }
 
-    private fun parseOpenAiCompletion(rawJson: String): RawCompletion {
+    internal fun parseOpenAiCompletionJson(rawJson: String): Pair<String, Boolean> {
         val root = JSONObject(rawJson)
         val choice = root.optJSONArray("choices")?.optJSONObject(0)
             ?: throw IllegalStateException("Provider returned no completion choices.")
         val finish = choice.optString("finish_reason", "").lowercase()
         val msg = choice.optJSONObject("message")
         val contentAny = msg?.opt("content")
-        val text = when (contentAny) {
+        val primaryText = when (contentAny) {
             is String -> contentAny
             is JSONArray -> buildString {
                 for (i in 0 until contentAny.length()) {
@@ -623,7 +650,19 @@ object ExternalAiChatClient {
             }
             else -> ""
         }.trim()
-        return RawCompletion(text = text, hitMaxTokens = finish == "length" || finish == "max_tokens")
+        val reasoningFallback = if (primaryText.isBlank()) {
+            val rawReasoning = msg?.optString("reasoning_content", "").orEmpty().trim()
+            if (rawReasoning.isNotBlank()) extractFirstJsonObject(rawReasoning).orEmpty() else ""
+        } else ""
+        val effectiveText = primaryText.ifBlank { reasoningFallback }
+        val hitLimit = finish == "length" || finish == "max_tokens" ||
+            (effectiveText.isBlank() && !msg?.optString("reasoning_content", "").isNullOrBlank())
+        return effectiveText to hitLimit
+    }
+
+    private fun parseOpenAiCompletion(rawJson: String): RawCompletion {
+        val (text, hitLimit) = parseOpenAiCompletionJson(rawJson)
+        return RawCompletion(text = text, hitMaxTokens = hitLimit)
     }
 
     private fun parseAnthropicCompletion(rawJson: String): RawCompletion {
@@ -736,8 +775,9 @@ object ExternalAiChatClient {
                     "claude" in lower || "gemini" in lower
             }
             val rank = when {
+                "nemotron-3.5-lightning" in lower || "nemotron-3-nano-omni" in lower || "nemotron-3.5-super" in lower -> 0
                 o.optBoolean("supports_structured_output", false) || o.optBoolean("supports_tools", false) -> 0
-                "nemotron-3.5-lightning" in lower || "nemotron-3.5-super" in lower || "qwen4" in lower || "nemotron-3-nano" in lower -> 0
+                "cosmos-reason" in lower || "qwen4" in lower -> 2
                 "instruct" in lower || "chat" in lower || "flash" in lower || "pro" in lower -> 1
                 else -> 2
             }
@@ -776,11 +816,12 @@ object ExternalAiChatClient {
         method: String,
         protocol: AiProviderProtocol,
         apiKey: String,
+        readTimeoutMs: Int = READ_TIMEOUT_MS,
     ): HttpURLConnection {
         val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
+            readTimeout = readTimeoutMs
             instanceFollowRedirects = false
             setRequestProperty("Accept", "application/json")
             if (method == "POST") {
@@ -823,11 +864,11 @@ object ExternalAiChatClient {
                 401, 403 -> "Authentication failed (HTTP $code). Check your API key."
                 404 -> when {
                     "not found for account" in lowerDetail || ("function '" in lowerDetail && "not found" in lowerDetail) ->
-                        "This model isn't enabled for your API key. Open Settings and pick a verified model like Nemotron 3.5 Lite or Qwen 4 35B."
+                        "This model isn't enabled for your NVIDIA account (HTTP 404). Open Settings and pick Nemotron 3.5 Lightning 30B or Nemotron 3 Nano Omni 30B."
                     detail.isNotBlank() -> "Model or endpoint not found: $detail"
                     else -> "Endpoint or model not found (HTTP 404). Tap Fetch Models to pick a live model."
                 }
-                410 -> if (detail.isNotBlank()) "Model retired (HTTP 410): $detail" else "This model has been retired (HTTP 410). Tap Reset Defaults or Fetch Models."
+                410 -> if (detail.isNotBlank()) "This model endpoint has been retired (HTTP 410): $detail" else "This model endpoint has been retired (HTTP 410). Pick a newer model in Settings."
                 429 -> "Rate limit or quota reached (HTTP 429). Retry shortly."
                 503 -> if (detail.isNotBlank()) "Provider temporarily unavailable (HTTP 503): $detail" else "Provider temporarily unavailable (HTTP 503). Retry shortly."
                 else -> detail.ifBlank { text.take(160).ifBlank { "HTTP $code from provider." } }.take(200)

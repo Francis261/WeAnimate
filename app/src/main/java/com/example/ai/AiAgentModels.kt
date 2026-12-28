@@ -24,6 +24,7 @@ enum class AiToolKind(val label: String) {
     BRIDGE_LOOP("Bridge Loop"),
     CLEANUP_LAYER("Cleanup Strokes"),
     EXPORT_VIDEO("Export Video"),
+    REVIEW_VIDEO("Review Video"),
     CRITIQUE_FRAME("Frame Critique"),
     ADD_SCENE("Add Scene"),
     SWITCH_SCENE("Switch Scene"),
@@ -37,6 +38,15 @@ enum class AiToolKind(val label: String) {
     DUPLICATE_FRAME("Duplicate Frame"),
     APPLY_LAYER_EFFECT("Adjust & FX"),
     RESIZE_TIMELINE("Resize Timeline"),
+    SET_BRUSH("Brush & Tuning"),
+    SET_COLOR("Color & Eyedropper"),
+    FLOOD_FILL("Fill & Gradient"),
+    SELECT_ELEMENTS("Select"),
+    LASSO_CUTOUT("Freehand Lasso"),
+    TRANSFORM_SELECTION("Transform Selection"),
+    COPY_PASTE_ELEMENTS("Copy / Paste"),
+    ADD_TEXT("Text Studio"),
+    PLAYBACK_CONTROL("Playback / Run"),
 }
 
 data class AiToolExecutionBadge(
@@ -51,17 +61,24 @@ data class AiToolExecutionBadge(
         toolName = kind.name,
         displayTitle = title.ifBlank { kind.label },
         category = when (kind) {
-            AiToolKind.DRAW_ARTWORK, AiToolKind.CREATE_PRODUCTION, AiToolKind.PAINT_ANIME_BACKDROP -> "Draw"
+            AiToolKind.DRAW_ARTWORK, AiToolKind.CREATE_PRODUCTION, AiToolKind.PAINT_ANIME_BACKDROP,
+            AiToolKind.SET_BRUSH, AiToolKind.FLOOD_FILL, AiToolKind.ADD_TEXT -> "Draw"
             AiToolKind.CREATE_SYMBOL_ASSET -> "Asset"
             AiToolKind.GENERATE_IMAGE_ASSET -> "Media"
-            AiToolKind.SET_PALETTE, AiToolKind.ADD_CEL_SHADE, AiToolKind.SET_DIRECTOR_STYLE, AiToolKind.SET_LAYER_PROPERTIES, AiToolKind.APPLY_LAYER_EFFECT -> "Style"
+            AiToolKind.SET_PALETTE, AiToolKind.ADD_CEL_SHADE, AiToolKind.SET_DIRECTOR_STYLE,
+            AiToolKind.SET_LAYER_PROPERTIES, AiToolKind.APPLY_LAYER_EFFECT, AiToolKind.SET_COLOR -> "Style"
             AiToolKind.ADD_PARTICLES, AiToolKind.ADD_ACTION_BURST, AiToolKind.ADD_TRANSITION -> "FX"
-            AiToolKind.ADD_CYCLE_GUIDE, AiToolKind.APPLY_SQUASH_STRETCH, AiToolKind.ADD_KEYFRAME, AiToolKind.BRIDGE_LOOP, AiToolKind.COPY_FRAME_TO_ALL, AiToolKind.DUPLICATE_FRAME -> "Motion"
+            AiToolKind.ADD_CYCLE_GUIDE, AiToolKind.APPLY_SQUASH_STRETCH, AiToolKind.ADD_KEYFRAME,
+            AiToolKind.BRIDGE_LOOP, AiToolKind.COPY_FRAME_TO_ALL, AiToolKind.DUPLICATE_FRAME,
+            AiToolKind.PLAYBACK_CONTROL -> "Motion"
             AiToolKind.ADD_CAMERA_KEYFRAME -> "Camera"
-            AiToolKind.ADD_SCENE, AiToolKind.SWITCH_SCENE, AiToolKind.SET_STORYBOARD_MARKERS, AiToolKind.RESIZE_TIMELINE -> "Scene"
-            AiToolKind.CLEANUP_LAYER, AiToolKind.DELETE_LAYER, AiToolKind.RENAME_LAYER -> "Edit"
+            AiToolKind.ADD_SCENE, AiToolKind.SWITCH_SCENE, AiToolKind.SET_STORYBOARD_MARKERS,
+            AiToolKind.RESIZE_TIMELINE -> "Scene"
+            AiToolKind.CLEANUP_LAYER, AiToolKind.DELETE_LAYER, AiToolKind.RENAME_LAYER,
+            AiToolKind.SELECT_ELEMENTS, AiToolKind.LASSO_CUTOUT, AiToolKind.TRANSFORM_SELECTION,
+            AiToolKind.COPY_PASTE_ELEMENTS -> "Edit"
             AiToolKind.EXPORT_VIDEO -> "Export"
-            AiToolKind.CRITIQUE_FRAME -> "Vision"
+            AiToolKind.REVIEW_VIDEO, AiToolKind.CRITIQUE_FRAME -> "Vision"
         },
         status = if (succeeded) AiToolCallStatus.DONE else AiToolCallStatus.ERROR,
         summary = detail.ifBlank { if (succeeded) "Completed" else "Failed" },
@@ -107,18 +124,37 @@ data class AiChatMessage(
 data class AiVectorPoint(
     val x: Float,
     val y: Float,
+    val pressure: Float = 1f,
 )
 
 data class AiVectorElementSpec(
     val shape: String, // "LINE", "OVAL", "RECT", "TRIANGLE", "STAR", "ARROW", "PATH", "TEXT"
     val colorHex: String,
     val gradientEndHex: String = "",
+    val gradientStyle: String = "", // NONE | LINEAR | RADIAL
     val brushStyle: String = "PEN",
     val filled: Boolean = false,
     val strokeWidth: Float = 0.014f,
     val opacity: Float = 1f,
     val points: List<AiVectorPoint> = emptyList(),
     val text: String = "",
+    val tapered: Boolean = false,
+    val alphaClipped: Boolean = false,
+    val blurStrength: Float = 0.65f,
+    val brushSpacing: Float? = null,
+    val brushJitter: Float? = null,
+    val brushTaper: Float? = null,
+    val pressureResponse: Float? = null,
+    val brushFlow: Float? = null,
+    val label: String = "",
+    val textSize: Float? = null,
+    val textFont: String = "",
+    val textStyle: String = "",
+    val textEffect: String = "",
+    val textEffectColorHex: String = "",
+    val textAnimation: String = "",
+    val textLetterSpacing: Float? = null,
+    val textRotationDeg: Float? = null,
 )
 
 data class AiFrameSpec(
@@ -196,6 +232,40 @@ data class AiToolCall(
     val reflectionMode: String = "",   // OFF|BOTTOM|TOP|LEFT|RIGHT
     val vignette: Float? = null,       // 0..1
     val chromaticShift: Float? = null, // 0..1
+    // Human-parity interactive fields (brushes, tuning, eyedropper, select, lasso, copy/paste, text, playback)
+    val hasOpacity: Boolean = false,
+    val activeTool: String = "",       // DRAW|SELECT|SHAPES|TEXT|FILL|EYEDROPPER|ERASER
+    val brushStyle: String = "",
+    val strokeWidth: Float? = null,
+    val brushStabilizer: Float? = null,
+    val symmetryMode: String = "",     // OFF|HORIZONTAL|VERTICAL|QUAD
+    val fillMode: String = "",         // BUCKET|LAYER
+    val brushSpacing: Float? = null,
+    val brushJitter: Float? = null,
+    val brushTaper: Float? = null,
+    val pressureResponse: Float? = null,
+    val brushFlow: Float? = null,
+    val gradientStyle: String = "",    // NONE|LINEAR|RADIAL
+    val harmonyMode: String = "",      // COMPLEMENTARY|ANALOGOUS|TRIADIC|MONOCHROME
+    val recolorFromHex: String = "",
+    val pickX: Float? = null,
+    val pickY: Float? = null,
+    val selectMode: String = "",       // ALL|POINT|BY_COLOR|BY_BRUSH|BY_TEXT|BY_LABEL|BY_TRACKER_TAG|INVERT|CLEAR
+    val lassoOp: String = "",          // REPLACE|ADD|SUBTRACT
+    val scope: String = "",            // LAYER|ALL_LAYERS|PROJECT|SELECTION|FRAME
+    val points: List<AiVectorPoint> = emptyList(),
+    val transformOp: String = "",      // MOVE|SCALE|ROTATE|DELETE|LOCK|UNLOCK|GROUP|UNGROUP|RECOLOR
+    val flipX: Boolean = false,
+    val flipY: Boolean = false,
+    val clipboardOp: String = "",      // COPY|CUT|PASTE|DUPLICATE
+    val text: String = "",
+    val textSize: Float? = null,
+    val textFont: String = "",
+    val textStyle: String = "",
+    val textEffect: String = "",
+    val textAnimation: String = "",
+    val textLetterSpacing: Float = 0f,
+    val playbackAction: String = "",   // PLAY|PAUSE|STOP|JUMP_FRAME|TOGGLE_LOOP|SET_FPS|TOGGLE_ONION|TOGGLE_CAMERA_PREVIEW
 )
 
 /**

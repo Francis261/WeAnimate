@@ -281,12 +281,11 @@ object AiDefaultProviders {
             requiresApiKey = true,
             supportsVision = false,
             accentColorArgb = 0xFF76B900L,
-            description = "NVIDIA NIM hosted models via integrate.api.nvidia.com (text chat & planning).",
+            description = "NVIDIA NIM hosted models via integrate.api.nvidia.com (fast text/JSON agent; pair with built-in Gemini for live Vision & image generation).",
             models = listOf(
                 AiProviderModelEntry("nvidia/nemotron-3.5-lightning-30b-a3b", "Nemotron 3.5 Lightning 30B", supportsVision = false, maxOutputTokens = 8_192),
+                AiProviderModelEntry("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "Nemotron 3 Nano Omni 30B", supportsVision = false, maxOutputTokens = 8_192),
                 AiProviderModelEntry("nvidia/nemotron-3.5-super-vl-120b-a12b", "Nemotron 3.5 Super 120B", supportsVision = false, maxOutputTokens = 8_192),
-                AiProviderModelEntry("qwen/qwen4-35b-a3b", "Qwen 4 35B", supportsVision = false, maxOutputTokens = 8_192),
-                AiProviderModelEntry("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "Nemotron 3 Nano 30B", supportsVision = false, maxOutputTokens = 8_192),
             ),
         ),
         AiProviderConfig(

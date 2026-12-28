@@ -639,7 +639,11 @@ fun formatFriendlyAiError(e: Throwable): String {
         "timeout" in lower || "deadline" in lower ->
             "The model took too long to respond. Try Gemini 3.5 Flash-Lite or a simpler request."
         "not found for account" in lower || ("function '" in lower && "not found" in lower) ->
-            "This model isn't enabled for your API key. Open Settings and pick a verified model like Nemotron 3.5 Lite or Qwen 4 35B."
+            "This model isn't enabled for your NVIDIA account (HTTP 404). Open Settings and pick Nemotron 3.5 Lightning 30B or Nemotron 3 Nano Omni 30B."
+        "too much branching" in lower || "specified schema produces" in lower ->
+            "The model rejected a complex response schema. Retrying in compact JSON mode usually fixes this — tap Retry."
+        "http 410" in lower || "end of life" in lower || "endpoint has reached its end" in lower || "model retired" in lower ->
+            "This model endpoint has been retired by the provider (HTTP 410). Pick a newer model in Settings."
         "enable-multimodal" in lower || "multimodal processing is not enabled" in lower || "received multimodal data" in lower || "does not support image" in lower ->
             "This model does not accept image attachments. We automatically switch to text-only, or choose a vision-capable model."
         "content safety screening" in lower ->

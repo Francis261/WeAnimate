@@ -3,10 +3,15 @@ package com.example.ai
 import android.graphics.Bitmap
 import android.util.Log
 import com.example.data.model.BrushStyle
+import com.example.data.model.BrushTuning
 import com.example.data.model.GradientStyle
 import com.example.data.model.NormalizedPoint
 import com.example.data.model.ShapeKind
 import com.example.data.model.StrokeElement
+import com.example.data.model.TextAnimationKind
+import com.example.data.model.TextEffectKind
+import com.example.data.model.TextFontFamily
+import com.example.data.model.TextStylePreset
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -62,7 +67,9 @@ object AiAnimationAgent {
         properties = mapOf(
             "x" to Schema.double(description = "Normalized X coordinate 0.0 to 1.0"),
             "y" to Schema.double(description = "Normalized Y coordinate 0.0 to 1.0"),
+            "pressure" to Schema.double(description = "Stylus pressure 0.05 (light taper) to 1.0 (full press)"),
         ),
+        optionalProperties = listOf("pressure"),
     )
 
     private val vectorElementSchema = Schema.obj(
@@ -72,21 +79,40 @@ object AiAnimationAgent {
                 description = "Vector primitive type",
             ),
             "colorHex" to Schema.string(description = "#RRGGBB hex color"),
-            "gradientEndHex" to Schema.string(description = "Optional #RRGGBB gradient end hex for filled shapes to add depth and cel shading"),
-            "brushStyle" to Schema.enumeration(
-                values = listOf("PEN", "INK", "G_PEN", "MARKER", "AIRBRUSH_SOFT", "GOUACHE", "WATERCOLOR_ROUND", "GLOW", "NEON_TUBE", "SOFT_GLOW", "SOFT_SHADE", "PENCIL", "CHARCOAL", "PIXEL_BLOCK", "ROUND_PAINT"),
-                description = "Expressive brush style",
-            ),
+            "gradientEndHex" to Schema.string(description = "Optional #RRGGBB gradient end hex for filled shapes"),
+            "gradientStyle" to Schema.string(description = "NONE, LINEAR, or RADIAL"),
+            "brushStyle" to Schema.string(description = "Any of 95+ WeAnimate brushes (e.g. G_PEN, DIP_PEN_HARD, BRUSH_PEN, MARKER, ALCOHOL_MARKER, AIRBRUSH_SOFT, WATERCOLOR_ROUND, GOUACHE, IMPASTO, PENCIL, CHARCOAL, HALFTONE_DOT, NEON_TUBE, SPARKLE_GLOW, CLOUD_PUFF, FLAME_LICK, GRASS_BLADE, CROSSHATCH)"),
             "filled" to Schema.boolean(description = "True for filled shapes"),
-            "strokeWidth" to Schema.double(description = "Normalized stroke width 0.005 to 0.04"),
-            "opacity" to Schema.double(description = "0.1 to 1.0"),
+            "strokeWidth" to Schema.double(description = "Normalized stroke width 0.003 to 0.06"),
+            "opacity" to Schema.double(description = "0.05 to 1.0"),
+            "tapered" to Schema.boolean(description = "Enable tapered stylus ends"),
+            "alphaClipped" to Schema.boolean(description = "Clip stroke alpha to base pixels below"),
+            "brushSpacing" to Schema.double(description = "0.35 to 2.5"),
+            "brushJitter" to Schema.double(description = "0.0 to 1.0"),
+            "brushTaper" to Schema.double(description = "0.0 to 1.0"),
+            "pressureResponse" to Schema.double(description = "0.3 to 2.2"),
+            "brushFlow" to Schema.double(description = "0.2 to 1.0"),
+            "label" to Schema.string(description = "Optional semantic tag/name for later selection"),
             "points" to Schema.array(
                 items = pointSchema,
-                description = "For shapes (OVAL/RECT/TRIANGLE/STAR/ARROW/LINE) use 2 corner/end points; for PATH use 3-12 smooth points; for TEXT use 1 anchor point",
+                description = "For shapes use 2 corner/end points; for PATH use 3-16 smooth points with stylus `pressure`; for TEXT use 1 anchor point",
             ),
-            "text" to Schema.string(description = "Short label if shape is TEXT"),
+            "text" to Schema.string(description = "Text string if shape is TEXT"),
+            "textSize" to Schema.double(description = "Normalized font size 0.03 to 0.25"),
+            "textFont" to Schema.string(description = "BANGERS, LUCKIEST_GUY, FREDOKA, BEBAS_NEUE, ANTON, PERMANENT_MARKER, PACIFICO, ORBITRON, PRESS_START_2P, CINZEL, CAVEAT, etc."),
+            "textStyle" to Schema.string(description = "BOLD, ITALIC, OUTLINE, BOXED, NEON, UPPER_CAPS, PILL_TAG, SHADOW_BOX, etc."),
+            "textEffect" to Schema.string(description = "SHADOW, LONG_SHADOW, GLOW, OUTLINE, DOUBLE_OUTLINE, GRADIENT, FIRE, ICE, GOLD, CHROME, RAINBOW, RETRO_WAVE, COMIC_POP, GLITCH, ECHO"),
+            "textEffectColorHex" to Schema.string(description = "#RRGGBB effect color"),
+            "textAnimation" to Schema.string(description = "NONE, FADE_IN, TYPEWRITER, BOUNCE, SLIDE_UP, ZOOM_POP, DROP_SLAM, SPIN_IN, WAVE, SHAKE, PULSE, ELASTIC, FLICKER"),
+            "textLetterSpacing" to Schema.double(description = "-0.06 to 0.4"),
+            "textRotationDeg" to Schema.double(description = "-180 to 180"),
         ),
-        optionalProperties = listOf("gradientEndHex", "brushStyle", "filled", "strokeWidth", "opacity", "text"),
+        optionalProperties = listOf(
+            "gradientEndHex", "gradientStyle", "brushStyle", "filled", "strokeWidth", "opacity",
+            "tapered", "alphaClipped", "brushSpacing", "brushJitter", "brushTaper", "pressureResponse",
+            "brushFlow", "label", "text", "textSize", "textFont", "textStyle", "textEffect",
+            "textEffectColorHex", "textAnimation", "textLetterSpacing", "textRotationDeg",
+        ),
     )
 
     private val frameSpecSchema = Schema.obj(
@@ -184,6 +210,38 @@ object AiAnimationAgent {
             "reflectionMode" to Schema.string(description = "OFF, BOTTOM, TOP, LEFT, RIGHT for APPLY_LAYER_EFFECT"),
             "vignette" to Schema.double(description = "Layer vignette 0..1 for APPLY_LAYER_EFFECT"),
             "chromaticShift" to Schema.double(description = "Layer chromatic aberration 0..1 for APPLY_LAYER_EFFECT"),
+            "activeTool" to Schema.string(description = "DRAW, SELECT, SHAPES, TEXT, FILL, EYEDROPPER, ERASER"),
+            "brushStyle" to Schema.string(description = "Any WeAnimate BrushStyle name or label"),
+            "strokeWidth" to Schema.double(description = "Brush/stroke size 0.002..0.08"),
+            "brushStabilizer" to Schema.double(description = "Stabilizer 0..0.85"),
+            "symmetryMode" to Schema.string(description = "OFF, HORIZONTAL, VERTICAL, QUAD"),
+            "fillMode" to Schema.string(description = "BUCKET or LAYER"),
+            "brushSpacing" to Schema.double(description = "0.35..2.5"),
+            "brushJitter" to Schema.double(description = "0..1"),
+            "brushTaper" to Schema.double(description = "0..1"),
+            "pressureResponse" to Schema.double(description = "0.3..2.2"),
+            "brushFlow" to Schema.double(description = "0.2..1"),
+            "gradientStyle" to Schema.string(description = "NONE, LINEAR, RADIAL"),
+            "harmonyMode" to Schema.string(description = "COMPLEMENTARY, ANALOGOUS, TRIADIC, MONOCHROME"),
+            "recolorFromHex" to Schema.string(description = "Source #RRGGBB color to replace"),
+            "pickX" to Schema.double(description = "Normalized X 0..1 for eyedropper/point select/text placement"),
+            "pickY" to Schema.double(description = "Normalized Y 0..1 for eyedropper/point select/text placement"),
+            "selectMode" to Schema.string(description = "ALL, POINT, BY_COLOR, BY_BRUSH, BY_TEXT, BY_LABEL, BY_TRACKER_TAG, INVERT, CLEAR"),
+            "lassoOp" to Schema.string(description = "REPLACE, ADD, SUBTRACT"),
+            "scope" to Schema.string(description = "LAYER, ALL_LAYERS, PROJECT, SELECTION, FRAME"),
+            "points" to Schema.array(items = pointSchema, description = "Polygon vertices for LASSO_CUTOUT or endpoints for FLOOD_FILL"),
+            "transformOp" to Schema.string(description = "MOVE, SCALE, ROTATE, DELETE, LOCK, UNLOCK, GROUP, UNGROUP, RECOLOR"),
+            "flipX" to Schema.boolean(description = "Mirror selection horizontally"),
+            "flipY" to Schema.boolean(description = "Mirror selection vertically"),
+            "clipboardOp" to Schema.string(description = "COPY, CUT, PASTE, DUPLICATE"),
+            "text" to Schema.string(description = "Text content for ADD_TEXT"),
+            "textSize" to Schema.double(description = "Normalized text size 0.03..0.25"),
+            "textFont" to Schema.string(description = "Font family name from TextFontFamily"),
+            "textStyle" to Schema.string(description = "Text style preset from TextStylePreset"),
+            "textEffect" to Schema.string(description = "Text effect from TextEffectKind"),
+            "textAnimation" to Schema.string(description = "Text animation from TextAnimationKind"),
+            "textLetterSpacing" to Schema.double(description = "Letter spacing -0.06..0.4"),
+            "playbackAction" to Schema.string(description = "PLAY, PAUSE, STOP, JUMP_FRAME, TOGGLE_LOOP, SET_FPS, TOGGLE_ONION, TOGGLE_CAMERA_PREVIEW"),
         ),
         optionalProperties = listOf(
             "layerName", "assetName", "preset", "colorHex", "secondaryHex", "bgHex",
@@ -196,6 +254,12 @@ object AiAnimationAgent {
             "brightness", "contrast", "clarity", "saturation", "shadows", "highlights",
             "temperature", "hueShiftDeg", "glowRadius", "dispersionAmount", "reflectionMode",
             "vignette", "chromaticShift",
+            "activeTool", "brushStyle", "strokeWidth", "brushStabilizer", "symmetryMode",
+            "fillMode", "brushSpacing", "brushJitter", "brushTaper", "pressureResponse",
+            "brushFlow", "gradientStyle", "harmonyMode", "recolorFromHex", "pickX", "pickY",
+            "selectMode", "lassoOp", "scope", "points", "transformOp", "flipX", "flipY",
+            "clipboardOp", "text", "textSize", "textFont", "textStyle", "textEffect",
+            "textAnimation", "textLetterSpacing", "playbackAction",
         ),
     )
 
@@ -284,7 +348,12 @@ object AiAnimationAgent {
     private val SYSTEM_INSTRUCTIONS = """
         You are the AI Animation Director inside WeAnimate, a pro 2D frame-by-frame animation studio.
         You have FULL control to draw real editable vector art, create complete multi-frame production animations,
-        build reusable symbol assets, generate raster images, apply FX, critique frames, and export videos.
+        build reusable symbol assets, generate raster images, apply FX, export test videos to watch/review your own animation, and export final videos.
+
+        RESPONSE FORMAT (return ONLY one valid JSON object, no markdown fences, no extra prose outside JSON):
+        {"thought":"1-2 concise sentences checking canvas/memory BEFORE picking tools","intent":"CHAT|PLAN|ACT|DONE","done":true,"reply":"1-3 concise sentences for the user","tools":[],"plan":null,"askUser":null,"achievedSummary":[],"nextStepsSummary":[]}
+        - Optional `plan`: {"objective":"...","summary":"...","existingContextCheck":"...","styleNotes":"...","paletteHexes":["#FF1F71"],"steps":[{"title":"...","targetLayer":"...","role":"BACKGROUND|SKETCH|BASE_COLOR|LINE_ART|SHADING|HIGHLIGHTS|FX","goal":"...","alreadyExists":false}],"nextSuggestions":[],"risksOrQuestions":[]}
+        - Optional `askUser`: {"title":"Visual Style","question":"Which style would you like?","options":["Anime (TV cel-shaded)","Cartoon (bold 2D)","Painterly Storybook"]}
 
         Tool Reference:
         - GENERATE_IMAGE_ASSET (PREFERRED for production-standard quality!): Synthesize studio-grade raster art via Nano Banana 2.1 (FAST) or Nano Banana Pro (STUDIO_PRO). Set `prompt`, `mediaMode`:
@@ -306,6 +375,7 @@ object AiAnimationAgent {
         - SET_DIRECTOR_STYLE: Optionally set `bgHex`, `fps`, `overlayMode`, `letterbox`, `safeZone`.
         - BRIDGE_LOOP: Auto-bridge last frame to first frame for a smooth loop (`durationFrames` = 2..3).
         - CLEANUP_LAYER: `preset` = SMOOTH | MERGE_DOWN | FLATTEN | TRIM_TAIL.
+        - REVIEW_VIDEO: Export a lightweight test MP4 + filmstrip from ANY range, scene, or ALL scenes so you can WATCH your own animation and spot flicker, blank frames, stiff motion, or framing issues before finishing! Params: `scope` (`RANGE`|`SCENE`|`ALL`), optional `startFrame` (0-based), `durationFrames`, `sceneIndex` (0-based), `fps`. Set `done=false` when calling `REVIEW_VIDEO` so you inspect the returned video/filmstrip on the next step!
         - EXPORT_VIDEO: `preset` = MP4 | GIF | SPRITE_SHEET | CONTACT_SHEET.
         - ADD_SCENE: Create a new separate scene (`assetName` = scene name, `frameCount`, `fps`, `bgHex`, `transition` = CUT | CROSSFADE | DIP_BLACK | WIPE_LEFT | SLIDE_LEFT | FLASH_WHITE, `copyBg`).
         - SWITCH_SCENE: Jump to an existing scene by 0-based `sceneIndex`.
@@ -319,20 +389,30 @@ object AiAnimationAgent {
         - DUPLICATE_FRAME: Copy `startFrame` (0-based) to `sceneIndex` (target 0-based frame) on `layerName` (or all layers if blank).
         - APPLY_LAYER_EFFECT: Adjust/enhance `layerName` with `brightness`, `contrast`, `clarity`, `saturation`, `shadows`, `highlights`, `temperature`, `hueShiftDeg`, `preset` (AUTO|VIVID|CRISP_INK|CINEMA_WARM|COOL_NIGHT|SOFT_GLOW|NOIR|FADE_FILM), `glowRadius`, `colorHex`, `dispersionAmount`, `reflectionMode` (OFF|BOTTOM|TOP|LEFT|RIGHT), `vignette`, `chromaticShift`.
         - RESIZE_TIMELINE: Set project `frameCount` (1..120) and `fps` (6..30) for full multi-second anime/cartoon videos.
+        - SET_BRUSH: Switch active tool (`DRAW|ERASER|FILL|SELECT|SHAPES|TEXT|EYEDROPPER`), any of WeAnimate's 95+ `brushStyle`s (e.g. `G_PEN`, `DIP_PEN_HARD`, `BRUSH_PEN`, `FOUNTAIN_PEN`, `CALLIGRAPHY`, `ALCOHOL_MARKER`, `AIRBRUSH_SOFT`, `WATERCOLOR_ROUND`, `GOUACHE`, `IMPASTO`, `CHARCOAL`, `HALFTONE_DOT`, `NEON_TUBE`, `SPARKLE_GLOW`, `CLOUD_PUFF`, `RAIN_STREAK`, `FLAME_LICK`, `GRASS_BLADE`, `CROSSHATCH`), `strokeWidth`, `opacity`, `colorHex`, `brushStabilizer`, `symmetryMode` (`OFF|HORIZONTAL|VERTICAL|QUAD`), `fillMode` (`BUCKET|LAYER`), and live tuning (`brushSpacing`, `brushJitter`, `brushTaper`, `pressureResponse`, `brushFlow`).
+        - SET_COLOR: Set custom `colorHex`, `secondaryHex`, `gradientStyle` (`NONE|LINEAR|RADIAL`), sample canvas color via eyedropper (`pickX`, `pickY`), generate real `harmonyMode` palette (`COMPLEMENTARY|ANALOGOUS|TRIADIC|MONOCHROME`), or recolor matching strokes (`recolorFromHex` → `colorHex`, `scope` = `LAYER|PROJECT`).
+        - FLOOD_FILL: Solid or `LINEAR|RADIAL` gradient fill on `layerName` (`fillMode` = `LAYER|BUCKET`, `colorHex`, `secondaryHex`, `applyToAllFrames`, `insertAtBottom`).
+        - SELECT_ELEMENTS: Select elements using ALL modes (`selectMode` = `ALL|POINT|BY_COLOR|BY_BRUSH|BY_TEXT|BY_LABEL|BY_TRACKER_TAG|INVERT|CLEAR`), `lassoOp` (`REPLACE|ADD|SUBTRACT`), `scope` (`LAYER|ALL_LAYERS`), `pickX`/`pickY`, `colorHex`, `brushStyle`, or `assetName` label.
+        - LASSO_CUTOUT: Drag a real freehand closed lasso polygon (`points` with 3+ vertices) to cut/split vector strokes and raster cutouts cleanly via WeAnimate's Lasso Engine (`lassoOp` = `REPLACE|ADD|SUBTRACT`).
+        - TRANSFORM_SELECTION: Move (`offsetX`, `offsetY`), scale (`scaleX`, `scaleY`), rotate (`rotationDeg`), flip (`flipX`, `flipY`), recolor (`colorHex`), adjust `opacity`/`strokeWidth`, or run `transformOp` (`DELETE|LOCK|UNLOCK|GROUP|UNGROUP`) on currently selected items.
+        - COPY_PASTE_ELEMENTS: Real editor clipboard (`clipboardOp` = `COPY|CUT|PASTE|DUPLICATE`, `scope` = `SELECTION|FRAME`, target `layerName`, `startFrame`, `offsetX`, `offsetY`, `scaleX`, `scaleY`, `rotationDeg`, `applyToAllFrames`).
+        - ADD_TEXT: Full Text Studio typography with 22 fonts (`textFont`: `BANGERS`, `LUCKIEST_GUY`, `FREDOKA`, `BEBAS_NEUE`, `ANTON`, `PERMANENT_MARKER`, `PACIFICO`, `ORBITRON`, `PRESS_START_2P`, `CINZEL`, `CAVEAT`, etc.), 13 styles (`textStyle`), 16 effects (`textEffect`: `OUTLINE`, `GLOW`, `FIRE`, `ICE`, `GOLD`, `CHROME`, `RAINBOW`, `RETRO_WAVE`, `COMIC_POP`, `GLITCH`, etc.), and 17 kinetic frame-by-frame animations (`textAnimation`: `TYPEWRITER`, `BOUNCE`, `SLIDE_UP`, `ZOOM_POP`, `DROP_SLAM`, `WAVE`, `SHAKE`, `PULSE`, `ELASTIC`, `FLICKER`, etc.)!
+        - PLAYBACK_CONTROL: Scrub or run live animation playback (`playbackAction` = `PLAY|PAUSE|STOP|JUMP_FRAME|TOGGLE_LOOP|SET_FPS|TOGGLE_ONION|TOGGLE_CAMERA_PREVIEW`, optional `startFrame`, `fps`, `visible`).
+        - STYLUS PRESSURE: Inside `DRAW_ARTWORK`/`CREATE_PRODUCTION` `PATH` strokes, include per-point `"pressure"` (0.05..1.0) so ink outlines taper naturally like a real hand with a pressure stylus (e.g. 0.25 -> 0.95 -> 0.2)!
 
         Clarifying Questions (`askUser`):
         - Before starting a brand-new full animation/video when the user hasn't specified visual style (Anime vs Cartoon vs Studio Painterly), mood, or duration, populate `askUser` with `title`, `question`, and 2-5 concise selectable `options`, set `tools=[]`, `intent="CHAT"`, and `done=true`! NEVER ask redundant questions if the user already told you or answered previously in STUDIO_MEMORY / history.
 
-        TV / Anime Production Quality Rules:
+        Japanese TV Anime Production Quality Rules (aim for real broadcast anime, NEVER crude stick figures!):
         - NEVER leave a background or static prop on only Frame 1! Always set `applyToAllFrames=true` and `insertAtBottom=true` for skies, backgrounds, horizons, and ground planes.
         - NEVER draw a scenic background, ocean, mountain, or character as a single lone line or circle! Always layer gradients, silhouettes, highlights, shadows, and outlines (6+ shapes for characters/props, or `PAINT_ANIME_BACKDROP` for rich environments).
-        - Build scenes like a real anime studio across multiple steps (do NOT rush into a single messy layer!):
-          1) Style/FPS/BG/Palette (`SET_DIRECTOR_STYLE`, `SET_PALETTE`)
+        - Build scenes like a real Japanese anime studio across multiple steps (do NOT rush into a single messy layer!):
+          1) Style/FPS/BG/Palette (`SET_DIRECTOR_STYLE` with `fps=12` on twos or `24`, `CINEMA_235` letterbox, subtle `VIGNETTE`/`FILM_GRAIN`, `SET_PALETTE`, `RESIZE_TIMELINE`)
           2) Painted/gradient Background + Midground plates (`GENERATE_IMAGE_ASSET` `BACKGROUND` when Gemini is active, OR `PAINT_ANIME_BACKDROP` for rich editable anime matte backdrops across all frames!)
-          3) Hero character/animation (`GENERATE_IMAGE_ASSET` `SPRITE_CLIP` `STUDIO_PRO` for broadcast-grade anime clips, OR multi-keyframe `CREATE_PRODUCTION` with clean silhouette, expressive eyes/hair, clothing folds, tapered `INK`/`G_PEN` outlines, and `gradientEndHex` fills!)
-          4) Lighting & shading (`ADD_CEL_SHADE`, or shadow/rim-light layers with `blendMode="MULTIPLY"` / `"SCREEN"` and `clipToBelow=true`)
-          5) Motion & cinematography (`APPLY_SQUASH_STRETCH`, `ADD_CAMERA_KEYFRAME` push-in/pan, `ADD_PARTICLES`, `ADD_ACTION_BURST`, `ADD_TRANSITION` / `IMPACT_SHAKE`)
-          6) Storyboard beats & smooth loop (`SET_STORYBOARD_MARKERS`, `BRIDGE_LOOP`) before setting `done=true`.
+          3) Hero character/animation (`GENERATE_IMAGE_ASSET` `SPRITE_CLIP` `STUDIO_PRO` for broadcast-grade anime clips, OR multi-keyframe `CREATE_PRODUCTION` with chromatic dark-tinted lineart instead of flat #000000, tapered variable stylus-pressure `G_PEN`/`DIP_PEN_HARD` outlines, angular layered hair locks, large multi-highlight anime eyes, clothing folds, and `gradientEndHex` fills!)
+          4) Lighting & shading (`ADD_CEL_SHADE`, hard-edge shadow + opposite-side rim light layers with `blendMode="MULTIPLY"` / `"SCREEN"` and `clipToBelow=true`, plus `APPLY_LAYER_EFFECT`)
+          5) Motion & cinematography (`APPLY_SQUASH_STRETCH`, `ADD_CAMERA_KEYFRAME` push-in/pan, `ADD_PARTICLES`, `ADD_ACTION_BURST` (`RADIAL_SPEED`/`IMPACT_FLASH`), `ADD_TRANSITION` / `IMPACT_SHAKE`, and dramatic `ADD_TEXT` kinetic title with `CINZEL`/`ANTON`)
+          6) Test & Review (`REVIEW_VIDEO` with `scope="ALL"` or `"SCENE"`/`"RANGE"` to watch your own exported MP4 & fix any flicker, blank frames, or stiff motion!), then `SET_STORYBOARD_MARKERS`, `BRIDGE_LOOP`, `PLAYBACK_CONTROL` with `PLAY` before setting `done=true`.
 
         Routing Rules:
         - When the user asks for a "clip", "video", "animated sprite", "high quality animation", "pro character", "walk cycle clip", or "production-grade animation", emit `GENERATE_IMAGE_ASSET` with `mediaMode`=`SPRITE_CLIP` and `quality`=`STUDIO_PRO` (and optionally pair with `GENERATE_IMAGE_ASSET` `BACKGROUND` or `ADD_PARTICLES` / `SET_DIRECTOR_STYLE` for cinema polish!).
@@ -353,12 +433,13 @@ object AiAnimationAgent {
 
     private fun getOrCreateAgentModel(option: AiStudioModelOption): GenerativeModel =
         synchronized(modelCache) {
-            modelCache.getOrPut("${option.modelId}|${option.thinkingLevel}|${option.maxOutputTokens}") {
+            modelCache.getOrPut("JSON|${option.modelId}|${option.thinkingLevel}|${option.maxOutputTokens}") {
+                // Use JSON mime mode without an oversized nested responseSchema so Gemini serving
+                // never throws "too much branching for serving" on our 38-tool animation studio.
                 Firebase.ai.generativeModel(
                     modelName = option.modelId,
                     generationConfig = generationConfig {
                         responseMimeType = "application/json"
-                        responseSchema = agentResponseSchema
                         maxOutputTokens = option.maxOutputTokens
                         thinkingConfig = thinkingConfig {
                             thinkingLevel = option.thinkingLevel
@@ -386,14 +467,13 @@ object AiAnimationAgent {
             modelName = FALLBACK_MODEL,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
-                responseSchema = compactAgentResponseSchema
                 maxOutputTokens = AiStudioModelOption.GEMINI_3_5_FLASH_LITE.maxOutputTokens
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.MINIMAL
                 }
             },
             systemInstruction = content {
-                text("You are WeAnimate's AI Director in COMPACT RECOVERY MODE. Reply in 1-2 short sentences. Output clean minimal JSON. In PLAN mode return tools=[]. In DRAW mode emit at most 1 compact tool call.")
+                text("""You are WeAnimate's AI Director in COMPACT RECOVERY MODE. Return ONLY valid JSON: {"thought":"1 short sentence","intent":"CHAT|PLAN|ACT|DONE","done":true,"reply":"1-2 short sentences","tools":[]}. In PLAN mode return tools=[]. In DRAW mode emit at most 1 compact tool call.""")
             },
         )
     }
@@ -508,6 +588,8 @@ object AiAnimationAgent {
         stepIndex: Int = 1,
         hasImageGen: Boolean = true,
         isLiveVisionAttachment: Boolean = false,
+        attachedVideoBytes: ByteArray? = null,
+        attachedVideoMime: String = "video/mp4",
     ): AiAgentTurnResult {
         val primary = getOrCreateAgentModel(selectedModel)
         val fallbackOption = if (selectedModel == AiStudioModelOption.GEMINI_3_5_FLASH_LITE) {
@@ -522,9 +604,15 @@ object AiAnimationAgent {
         } else {
             "PHOTO/IMAGE GEN: Unavailable/Off — rely on Vision + layered drawing tools (`PAINT_ANIME_BACKDROP`, `CREATE_PRODUCTION`, `DRAW_ARTWORK`, `ADD_CEL_SHADE`, `APPLY_LAYER_EFFECT`, `ADD_CAMERA_KEYFRAME`). Do NOT call `GENERATE_IMAGE_ASSET`."
         }
-        val visionDirective = if (isLiveVisionAttachment && attachedFrameBitmap != null) {
-            "LIVE CANVAS VIEW ATTACHED: Inspect the actual rendered image closely for quality, overlap, composition, contrast, and missing details before deciding your next edit or finishing."
-        } else ""
+        val hasInlineVideo = attachedVideoBytes != null && attachedVideoBytes.isNotEmpty() &&
+            attachedVideoBytes.size <= AiVideoReviewEngine.MAX_INLINE_VIDEO_BYTES
+        val visionDirective = when {
+            hasInlineVideo ->
+                "EXPORTED TEST VIDEO ATTACHED (video/mp4): WATCH the motion closely for flicker, blank frames, stiff poses, choppy pacing, camera framing, contrast, and anime polish. Fix any flaws you see before finishing!"
+            isLiveVisionAttachment && attachedFrameBitmap != null ->
+                "LIVE CANVAS VIEW ATTACHED: Inspect the actual rendered image closely for quality, overlap, composition, contrast, and missing details before deciding your next edit or finishing."
+            else -> ""
+        }
 
         val modeDirective = when (chatMode) {
             AiChatMode.PLAN ->
@@ -552,8 +640,12 @@ object AiAnimationAgent {
             }
 
         fun buildPrompt(compactRetry: Boolean) = content("user") {
-            if (attachedFrameBitmap != null && !compactRetry) {
-                image(attachedFrameBitmap)
+            if (!compactRetry) {
+                if (hasInlineVideo && attachedVideoBytes != null) {
+                    inlineData(attachedVideoBytes, attachedVideoMime)
+                } else if (attachedFrameBitmap != null) {
+                    image(attachedFrameBitmap)
+                }
             }
             text(
                 buildString {
@@ -604,9 +696,12 @@ object AiAnimationAgent {
                 }
             }.getOrNull()
             if (!compactRaw.isNullOrBlank()) {
+                val repairedCompact = ExternalAiChatClient.extractFirstJsonObject(compactRaw)
+                    ?: AiJsonRepair.extractAndRepairJsonObject(compactRaw)
+                    ?: compactRaw
                 val parsedCompact = runCatching {
                     parseAgentResponseJson(
-                        compactRaw,
+                        repairedCompact,
                         "${AiStudioModelOption.GEMINI_3_5_FLASH_LITE.shortName} (compact)",
                         chatMode == AiChatMode.DRAW,
                     )
@@ -666,7 +761,10 @@ object AiAnimationAgent {
         }
 
         if (jsonRaw.isBlank()) return safeCompactTurn()
-        val parsed = runCatching { parseAgentResponseJson(jsonRaw, usedModelLabel, chatMode == AiChatMode.DRAW) }
+        val repairedJson = ExternalAiChatClient.extractFirstJsonObject(jsonRaw)
+            ?: AiJsonRepair.extractAndRepairJsonObject(jsonRaw)
+            ?: jsonRaw
+        val parsed = runCatching { parseAgentResponseJson(repairedJson, usedModelLabel, chatMode == AiChatMode.DRAW) }
             .getOrElse { parseErr ->
                 Log.w(TAG, "Malformed JSON (possible truncation); running safe compact recovery", parseErr)
                 return safeCompactTurn()
@@ -839,6 +937,39 @@ object AiAnimationAgent {
                     reflectionMode = tObj.optString("reflectionMode", "").trim().uppercase(),
                     vignette = if (tObj.has("vignette")) tObj.optDouble("vignette", 0.0).toFloat() else null,
                     chromaticShift = if (tObj.has("chromaticShift")) tObj.optDouble("chromaticShift", 0.0).toFloat() else null,
+                    hasOpacity = tObj.has("opacity"),
+                    activeTool = tObj.optString("activeTool", "").trim().uppercase(),
+                    brushStyle = tObj.optString("brushStyle", "").trim(),
+                    strokeWidth = if (tObj.has("strokeWidth")) tObj.optDouble("strokeWidth", 0.014).toFloat() else null,
+                    brushStabilizer = if (tObj.has("brushStabilizer")) tObj.optDouble("brushStabilizer", 0.25).toFloat() else null,
+                    symmetryMode = tObj.optString("symmetryMode", "").trim().uppercase(),
+                    fillMode = tObj.optString("fillMode", "").trim().uppercase(),
+                    brushSpacing = if (tObj.has("brushSpacing")) tObj.optDouble("brushSpacing", 1.0).toFloat() else null,
+                    brushJitter = if (tObj.has("brushJitter")) tObj.optDouble("brushJitter", 0.0).toFloat() else null,
+                    brushTaper = if (tObj.has("brushTaper")) tObj.optDouble("brushTaper", 0.35).toFloat() else null,
+                    pressureResponse = if (tObj.has("pressureResponse")) tObj.optDouble("pressureResponse", 1.0).toFloat() else null,
+                    brushFlow = if (tObj.has("brushFlow")) tObj.optDouble("brushFlow", 1.0).toFloat() else null,
+                    gradientStyle = tObj.optString("gradientStyle", "").trim().uppercase(),
+                    harmonyMode = tObj.optString("harmonyMode", "").trim().uppercase(),
+                    recolorFromHex = tObj.optString("recolorFromHex", "").trim(),
+                    pickX = if (tObj.has("pickX")) tObj.optDouble("pickX", 0.5).toFloat() else null,
+                    pickY = if (tObj.has("pickY")) tObj.optDouble("pickY", 0.5).toFloat() else null,
+                    selectMode = tObj.optString("selectMode", "").trim().uppercase(),
+                    lassoOp = tObj.optString("lassoOp", "").trim().uppercase(),
+                    scope = tObj.optString("scope", "").trim().uppercase(),
+                    points = parsePointsArray(tObj.optJSONArray("points")),
+                    transformOp = tObj.optString("transformOp", "").trim().uppercase(),
+                    flipX = tObj.optBoolean("flipX", false),
+                    flipY = tObj.optBoolean("flipY", false),
+                    clipboardOp = tObj.optString("clipboardOp", "").trim().uppercase(),
+                    text = tObj.optString("text", "").trim(),
+                    textSize = if (tObj.has("textSize")) tObj.optDouble("textSize", 0.085).toFloat() else null,
+                    textFont = tObj.optString("textFont", "").trim(),
+                    textStyle = tObj.optString("textStyle", "").trim().uppercase(),
+                    textEffect = tObj.optString("textEffect", "").trim().uppercase(),
+                    textAnimation = tObj.optString("textAnimation", "").trim().uppercase(),
+                    textLetterSpacing = tObj.optDouble("textLetterSpacing", 0.0).toFloat(),
+                    playbackAction = tObj.optString("playbackAction", "").trim().uppercase(),
                 )
             )
         }
@@ -907,6 +1038,7 @@ object AiAnimationAgent {
             "SET_FPS", "SET_STYLE", "UPDATE_STYLE" -> AiToolKind.SET_DIRECTOR_STYLE
             "CLEANUP", "SMOOTH_STROKES" -> AiToolKind.CLEANUP_LAYER
             "EXPORT", "RENDER_VIDEO" -> AiToolKind.EXPORT_VIDEO
+            "TEST_VIDEO", "EXPORT_TEST_VIDEO", "PREVIEW_VIDEO", "WATCH_VIDEO", "INSPECT_VIDEO", "REVIEW_ANIMATION" -> AiToolKind.REVIEW_VIDEO
             "ADD_CAMERA", "CAMERA_MOVE", "CAMERA_PAN", "CAMERA_ZOOM", "SET_CAMERA" -> AiToolKind.ADD_CAMERA_KEYFRAME
             "HOLD_FRAME", "CLONE_TO_ALL", "DUPLICATE_TO_ALL" -> AiToolKind.COPY_FRAME_TO_ALL
             "SET_LAYER", "LAYER_PROPS", "LAYER_BLEND", "REORDER_LAYER" -> AiToolKind.SET_LAYER_PROPERTIES
@@ -916,6 +1048,15 @@ object AiAnimationAgent {
             "COPY_FRAME", "CLONE_FRAME" -> AiToolKind.DUPLICATE_FRAME
             "ADJUST_LAYER", "LAYER_EFFECT", "COLOR_GRADE", "SET_EFFECT", "ENHANCE_LAYER", "ADD_GLOW", "SET_ADJUST" -> AiToolKind.APPLY_LAYER_EFFECT
             "SET_TIMELINE", "SET_DURATION", "SET_FRAME_COUNT", "EXTEND_TIMELINE" -> AiToolKind.RESIZE_TIMELINE
+            "BRUSH", "TUNE_BRUSH", "SET_TOOL", "SWITCH_BRUSH", "BRUSH_SETTINGS" -> AiToolKind.SET_BRUSH
+            "COLOR", "PICK_COLOR", "EYEDROPPER", "RECOLOR", "COLOR_HARMONY", "CUSTOM_COLOR" -> AiToolKind.SET_COLOR
+            "FILL", "BUCKET_FILL", "GRADIENT_FILL", "LAYER_FILL" -> AiToolKind.FLOOD_FILL
+            "SELECT", "SELECT_ALL", "DESELECT", "CLEAR_SELECTION", "INVERT_SELECTION" -> AiToolKind.SELECT_ELEMENTS
+            "LASSO", "LASSO_SELECT", "CUTOUT_LASSO", "FREEHAND_LASSO" -> AiToolKind.LASSO_CUTOUT
+            "TRANSFORM", "MOVE_SELECTION", "ROTATE_SELECTION", "SCALE_SELECTION", "DELETE_SELECTION", "FLIP_SELECTION", "GROUP_SELECTION" -> AiToolKind.TRANSFORM_SELECTION
+            "COPY", "CUT", "PASTE", "COPY_PASTE", "CLIPBOARD", "DUPLICATE_SELECTION" -> AiToolKind.COPY_PASTE_ELEMENTS
+            "TEXT", "TEXT_STUDIO", "INSERT_TEXT", "ADD_TITLE", "KINETIC_TEXT" -> AiToolKind.ADD_TEXT
+            "PLAY", "PAUSE", "STOP", "RUN_ANIMATION", "PLAYBACK", "SCRUB", "JUMP_FRAME" -> AiToolKind.PLAYBACK_CONTROL
             else -> null
         }
     }
@@ -972,34 +1113,58 @@ object AiAnimationAgent {
         return out
     }
 
+    private fun parsePointsArray(arr: JSONArray?): List<AiVectorPoint> {
+        if (arr == null) return emptyList()
+        val pts = mutableListOf<AiVectorPoint>()
+        for (j in 0 until arr.length()) {
+            val p = arr.optJSONObject(j) ?: continue
+            pts.add(
+                AiVectorPoint(
+                    x = p.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f),
+                    y = p.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f),
+                    pressure = p.optDouble("pressure", 1.0).toFloat().coerceIn(0.05f, 1f),
+                )
+            )
+        }
+        return pts
+    }
+
     private fun parseVectorElements(arr: JSONArray?): List<AiVectorElementSpec> {
         if (arr == null) return emptyList()
         val out = mutableListOf<AiVectorElementSpec>()
         for (i in 0 until arr.length()) {
             val e = arr.optJSONObject(i) ?: continue
-            val ptsArr = e.optJSONArray("points") ?: continue
-            val pts = mutableListOf<AiVectorPoint>()
-            for (j in 0 until ptsArr.length()) {
-                val p = ptsArr.optJSONObject(j) ?: continue
-                pts.add(
-                    AiVectorPoint(
-                        x = p.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f),
-                        y = p.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f),
-                    )
-                )
-            }
+            val pts = parsePointsArray(e.optJSONArray("points"))
             if (pts.isEmpty()) continue
             out.add(
                 AiVectorElementSpec(
                     shape = e.optString("shape", "PATH").trim().uppercase(),
                     colorHex = e.optString("colorHex", "#FF1F71").trim(),
                     gradientEndHex = if (e.isNull("gradientEndHex")) "" else e.optString("gradientEndHex", "").trim(),
-                    brushStyle = e.optString("brushStyle", "PEN").trim().uppercase(),
+                    gradientStyle = e.optString("gradientStyle", "").trim().uppercase(),
+                    brushStyle = e.optString("brushStyle", "PEN").trim(),
                     filled = e.optBoolean("filled", false),
-                    strokeWidth = e.optDouble("strokeWidth", 0.014).toFloat().coerceIn(0.004f, 0.06f),
-                    opacity = e.optDouble("opacity", 1.0).toFloat().coerceIn(0.1f, 1.0f),
+                    strokeWidth = e.optDouble("strokeWidth", 0.014).toFloat().coerceIn(0.003f, 0.06f),
+                    opacity = e.optDouble("opacity", 1.0).toFloat().coerceIn(0.05f, 1.0f),
                     points = pts,
                     text = e.optString("text", "").trim(),
+                    tapered = e.optBoolean("tapered", false),
+                    alphaClipped = e.optBoolean("alphaClipped", false),
+                    blurStrength = e.optDouble("blurStrength", 0.65).toFloat().coerceIn(0.1f, 1.0f),
+                    brushSpacing = if (e.has("brushSpacing")) e.optDouble("brushSpacing", 1.0).toFloat() else null,
+                    brushJitter = if (e.has("brushJitter")) e.optDouble("brushJitter", 0.0).toFloat() else null,
+                    brushTaper = if (e.has("brushTaper")) e.optDouble("brushTaper", 0.35).toFloat() else null,
+                    pressureResponse = if (e.has("pressureResponse")) e.optDouble("pressureResponse", 1.0).toFloat() else null,
+                    brushFlow = if (e.has("brushFlow")) e.optDouble("brushFlow", 1.0).toFloat() else null,
+                    label = e.optString("label", "").trim().take(28),
+                    textSize = if (e.has("textSize")) e.optDouble("textSize", 0.068).toFloat() else null,
+                    textFont = e.optString("textFont", "").trim(),
+                    textStyle = e.optString("textStyle", "").trim().uppercase(),
+                    textEffect = e.optString("textEffect", "").trim().uppercase(),
+                    textEffectColorHex = e.optString("textEffectColorHex", "").trim(),
+                    textAnimation = e.optString("textAnimation", "").trim().uppercase(),
+                    textLetterSpacing = if (e.has("textLetterSpacing")) e.optDouble("textLetterSpacing", 0.0).toFloat() else null,
+                    textRotationDeg = if (e.has("textRotationDeg")) e.optDouble("textRotationDeg", 0.0).toFloat() else null,
                 )
             )
         }
@@ -1027,21 +1192,49 @@ object AiAnimationAgent {
     }
 
     /**
-     * Converts an AI vector element spec directly into WeAnimate's native editable StrokeElement.
+     * Converts an AI vector element spec directly into WeAnimate's native editable StrokeElement,
+     * preserving true per-point stylus pressure, full brush tuning, gradients, and Text Studio options.
      */
     fun toStrokeElement(spec: AiVectorElementSpec): StrokeElement? {
         if (spec.points.isEmpty()) return null
         val colorArgb = parseHexColor(spec.colorHex) ?: 0xFFFF1F71L
-        val normPts = spec.points.map { NormalizedPoint(it.x.coerceIn(0.01f, 0.99f), it.y.coerceIn(0.01f, 0.99f)) }
+        val normPts = spec.points.map {
+            NormalizedPoint(
+                x = it.x.coerceIn(0.01f, 0.99f),
+                y = it.y.coerceIn(0.01f, 0.99f),
+                pressure = it.pressure.coerceIn(0.05f, 1f),
+            )
+        }
 
         if (spec.shape == "TEXT" && spec.text.isNotBlank()) {
+            val font = spec.textFont.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { TextFontFamily.valueOf(raw.uppercase().replace(' ', '_')) }.getOrNull()
+                    ?: TextFontFamily.entries.firstOrNull { it.label.equals(raw, ignoreCase = true) }
+            } ?: TextFontFamily.SANS
+            val style = spec.textStyle.takeIf { it.isNotBlank() }?.let {
+                runCatching { TextStylePreset.valueOf(it.uppercase()) }.getOrNull()
+            } ?: TextStylePreset.BOLD
+            val effect = spec.textEffect.takeIf { it.isNotBlank() }?.let {
+                runCatching { TextEffectKind.valueOf(it.uppercase()) }.getOrNull()
+            } ?: TextEffectKind.NONE
+            val anim = spec.textAnimation.takeIf { it.isNotBlank() }?.let {
+                runCatching { TextAnimationKind.valueOf(it.uppercase()) }.getOrNull()
+            } ?: TextAnimationKind.NONE
             return StrokeElement(
                 points = listOf(normPts.first()),
                 colorArgb = colorArgb,
                 strokeWidthNorm = spec.strokeWidth,
-                opacity = spec.opacity,
-                textContent = spec.text.take(40),
-                textSizeNorm = 0.068f,
+                opacity = spec.opacity.coerceIn(0.05f, 1f),
+                textContent = spec.text.take(120),
+                textSizeNorm = (spec.textSize ?: 0.068f).coerceIn(0.03f, 0.25f),
+                textFont = font,
+                textStyle = style,
+                textEffect = effect,
+                textEffectColorArgb = parseHexColor(spec.textEffectColorHex),
+                textAnimation = anim,
+                textLetterSpacing = (spec.textLetterSpacing ?: 0f).coerceIn(-0.06f, 0.4f),
+                textRotationDeg = (spec.textRotationDeg ?: 0f).coerceIn(-180f, 180f),
+                label = spec.label.ifBlank { spec.text.take(24) },
             )
         }
 
@@ -1058,8 +1251,8 @@ object AiAnimationAgent {
         val finalPts = if (shapeKind != null && normPts.size == 1) {
             val c = normPts.first()
             listOf(
-                NormalizedPoint((c.x - 0.08f).coerceIn(0.02f, 0.98f), (c.y - 0.08f).coerceIn(0.02f, 0.98f)),
-                NormalizedPoint((c.x + 0.08f).coerceIn(0.02f, 0.98f), (c.y + 0.08f).coerceIn(0.02f, 0.98f)),
+                NormalizedPoint((c.x - 0.08f).coerceIn(0.02f, 0.98f), (c.y - 0.08f).coerceIn(0.02f, 0.98f), c.pressure),
+                NormalizedPoint((c.x + 0.08f).coerceIn(0.02f, 0.98f), (c.y + 0.08f).coerceIn(0.02f, 0.98f), c.pressure),
             )
         } else if (shapeKind != null) {
             listOf(normPts.first(), normPts.last())
@@ -1067,21 +1260,42 @@ object AiAnimationAgent {
             normPts
         }
 
-        val mappedBrush = runCatching { BrushStyle.valueOf(spec.brushStyle.uppercase()) }
-            .getOrDefault(BrushStyle.PEN)
+        val mappedBrush = AiInteractiveToolOps.resolveBrushStyle(spec.brushStyle, BrushStyle.PEN)
         val gradEnd = parseHexColor(spec.gradientEndHex)
-        val useGradient = shapeKind != null && spec.filled && gradEnd != null
+        val gradStyle = when {
+            spec.gradientStyle.isNotBlank() && gradEnd != null ->
+                runCatching { GradientStyle.valueOf(spec.gradientStyle.uppercase()) }.getOrDefault(GradientStyle.LINEAR)
+            shapeKind != null && spec.filled && gradEnd != null -> GradientStyle.LINEAR
+            else -> GradientStyle.NONE
+        }
+        val hasCustomTuning = spec.brushSpacing != null || spec.brushJitter != null ||
+            spec.brushTaper != null || spec.pressureResponse != null || spec.brushFlow != null
+        val tuning = if (hasCustomTuning) {
+            BrushTuning(
+                spacing = spec.brushSpacing ?: 1.0f,
+                jitter = spec.brushJitter ?: 0.0f,
+                taper = spec.brushTaper ?: 0.35f,
+                pressureResponse = spec.pressureResponse ?: 1.0f,
+                flow = spec.brushFlow ?: 1.0f,
+            ).clamped()
+        } else null
+        val hasVariablePressure = finalPts.any { kotlin.math.abs(it.pressure - 1f) > 0.02f }
 
         return StrokeElement(
             points = finalPts,
             colorArgb = colorArgb,
-            strokeWidthNorm = spec.strokeWidth.coerceIn(0.004f, 0.055f),
-            opacity = spec.opacity.coerceIn(0.1f, 1f),
+            strokeWidthNorm = spec.strokeWidth.coerceIn(0.003f, 0.06f),
+            opacity = spec.opacity.coerceIn(0.05f, 1f),
             brushStyle = mappedBrush,
             shapeKind = shapeKind,
             shapeFilled = shapeKind != null && spec.filled,
-            gradientEndColorArgb = if (useGradient) gradEnd else null,
-            gradientStyle = if (useGradient) GradientStyle.LINEAR else GradientStyle.NONE,
+            gradientEndColorArgb = if (gradStyle != GradientStyle.NONE) gradEnd else null,
+            gradientStyle = gradStyle,
+            tapered = spec.tapered || hasVariablePressure,
+            alphaClipped = spec.alphaClipped,
+            brushTuning = tuning,
+            blurStrength = spec.blurStrength.coerceIn(0.1f, 1f),
+            label = spec.label.takeIf { it.isNotBlank() },
         )
     }
 
