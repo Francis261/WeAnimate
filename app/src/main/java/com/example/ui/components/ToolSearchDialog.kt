@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Animation
@@ -303,6 +304,7 @@ fun buildStudioToolCatalog(): List<ToolSearchEntry> = listOf(
     ToolSearchEntry("stg_guides", "Guides", "Stage", "Ruler, Ellipse & 1-pt / 2-pt Perspective guides", listOf("perspective", "ellipse", "horizon", "vp", "snap"), BottomBarCategory.STAGE, Icons.Rounded.Straighten, accent = OnionPrevBlue),
     ToolSearchEntry("stg_cam", "Camera", "Stage", "Animate camera zoom, pan & rotation keyframes", listOf("zoom", "pan", "viewfinder", "shot"), BottomBarCategory.STAGE, Icons.Rounded.Videocam),
     ToolSearchEntry("stg_rig", "Puppet Rig", "Stage", "Connect parent-child bones for limb animation", listOf("bone", "skeleton", "pivot", "joint"), BottomBarCategory.STAGE, Icons.Rounded.Timeline),
+    ToolSearchEntry("stg_anim_lab", "Animation Lab", "Stage", "Rigging, IK, Weight Brush, Path points, Notes, Inspect & SVG/Godot export", listOf("lab", "anim lab", "skeleton", "ik", "weight", "brush", "path", "notes", "annotations", "inspect", "silhouette", "contact sheet", "loop seam", "clips", "qc", "svg", "godot", "semantic tween"), BottomBarCategory.STAGE, Icons.Rounded.AccessibilityNew, accent = Color(0xFF00E5A3)),
     ToolSearchEntry("stg_heatmap", "Motion Heatmap", "Stage", "Visualize movement intensity across frames", listOf("speed", "arc", "motion"), BottomBarCategory.STAGE, Icons.Rounded.Whatshot),
     ToolSearchEntry("stg_mini", "Mini Preview", "Stage", "Floating live loop playback window", listOf("pip", "loop preview"), BottomBarCategory.STAGE, Icons.Rounded.PictureInPictureAlt),
     ToolSearchEntry("stg_cycle", "Cycle Guide", "Stage", "Walk, run & bounce pose templates", listOf("walk", "run", "reference"), BottomBarCategory.STAGE, Icons.Rounded.DirectionsRun),

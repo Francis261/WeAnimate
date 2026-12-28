@@ -43,6 +43,12 @@ data class NativeArtistExecOutcome(
     val requestedExportFormat: String? = null,
     val elementsAddedCount: Int = 0,
     val errors: List<String> = emptyList(),
+    val schemaVersion: Int = DRAWING_OP_SCHEMA_VERSION,
+    val opResults: List<DrawingOpResult> = emptyList(),
+    val createdLayerIds: Set<String> = emptySet(),
+    val createdElementIds: Set<String> = emptySet(),
+    val affectedLayerIds: Set<String> = emptySet(),
+    val affectedFrameIndices: Set<Int> = emptySet(),
 )
 
 /**
@@ -101,19 +107,53 @@ object AiArtistNativeToolExecutor {
         }
 
         for (call in calls) {
+            val opId = call.operationId.ifBlank { UUID.randomUUID().toString() }
             val fi = (if (call.frameIndex >= 0) call.frameIndex else ctx.frameIndex)
                 .coerceIn(0, (ctx.project.frameCount - 1).coerceAtLeast(0))
+            val validation = DrawingOpValidator.validateCall(call, ctx.project)
+            if (!validation.isValid) {
+                ctx.errors.addAll(validation.errors)
+                ctx.opResults.add(
+                    DrawingOpResult(
+                        operationId = opId,
+                        tool = call.tool,
+                        status = DrawingOpStatus.VALIDATION_ERROR,
+                        summary = validation.errors.firstOrNull() ?: "Validation failed",
+                        warnings = validation.warnings,
+                        errors = validation.errors,
+                    )
+                )
+                continue
+            }
             if (call.tool == ArtistNativeToolKind.DRAW_ELEMENTS ||
                 call.tool == ArtistNativeToolKind.ADD_PARTICLES ||
                 call.tool == ArtistNativeToolKind.ADD_ACTION_BURST
             ) {
-                val sig = AiArtistWorkingMemory.computeOpSignature("$activeStageId:F$fi", call)
+                val sig = if (call.operationId.isNotBlank()) {
+                    "op:${call.operationId}"
+                } else {
+                    AiArtistWorkingMemory.computeOpSignature("$activeStageId:F$fi", call)
+                }
                 if (sig in ctx.task.executedOpSignatures) {
                     skippedDuplicates++
+                    ctx.opResults.add(
+                        DrawingOpResult(
+                            operationId = opId,
+                            tool = call.tool,
+                            status = DrawingOpStatus.SKIPPED_DUPLICATE,
+                            summary = "Skipped duplicate operation",
+                            warnings = validation.warnings,
+                        )
+                    )
                     continue
                 }
                 ctx.task = ctx.task.copy(executedOpSignatures = ctx.task.executedOpSignatures + sig)
             }
+            val appliedBefore = ctx.applied.size
+            val errorsBefore = ctx.errors.size
+            val createdElsBefore = ctx.createdElementIds.size
+            val createdLayersBefore = ctx.createdLayerIds.size
+            ctx.affectedFrameIndices.add(fi)
 
             when (call.tool) {
                 ArtistNativeToolKind.CREATE_LAYER -> {
@@ -219,9 +259,12 @@ object AiArtistNativeToolExecutor {
                         val cur = frames[fi]
                         frames[fi] = cur.copy(elements = cur.elements + converted)
                         ctx.replaceLayer(targetIdx, targetLayer.copy(frames = frames))
+                        val addedIds = converted.map { it.id }
                         ctx.elementsAdded += converted.size
+                        ctx.createdElementIds.addAll(addedIds)
+                        ctx.affectedLayerIds.add(targetLayer.id)
                         ctx.task = ctx.task.copy(
-                            aiAuthoredElementIds = ctx.task.aiAuthoredElementIds + converted.map { it.id },
+                            aiAuthoredElementIds = ctx.task.aiAuthoredElementIds + addedIds,
                         )
                         ctx.applied.add("Drew ${converted.size} element(s) on \"${targetLayer.name}\" (F${fi + 1})")
                     }
@@ -463,9 +506,51 @@ object AiArtistNativeToolExecutor {
 
                 else -> {
                     val keepGoing = AiArtistExtendedToolOps.execute(ctx, call, ::matchesTarget)
-                    if (!keepGoing) break
+                    if (!keepGoing) {
+                        ctx.opResults.add(
+                            DrawingOpResult(
+                                operationId = opId,
+                                tool = call.tool,
+                                status = if (ctx.pendingConfirm != null) DrawingOpStatus.NEEDS_CONFIRMATION else DrawingOpStatus.FAILED,
+                                affectedLayerIds = ctx.affectedLayerIds.toList(),
+                                affectedFrameIndices = listOf(fi),
+                                summary = ctx.pendingConfirm?.title ?: "Stopped",
+                                warnings = validation.warnings,
+                                errors = ctx.errors.drop(errorsBefore),
+                            )
+                        )
+                        break
+                    }
                 }
             }
+            val newErrors = ctx.errors.drop(errorsBefore)
+            val newApplied = ctx.applied.drop(appliedBefore)
+            val opStatus = when {
+                ctx.pendingConfirm != null -> DrawingOpStatus.NEEDS_CONFIRMATION
+                newErrors.isNotEmpty() && newApplied.isEmpty() -> DrawingOpStatus.FAILED
+                else -> DrawingOpStatus.SUCCEEDED
+            }
+            ctx.opResults.add(
+                DrawingOpResult(
+                    operationId = opId,
+                    tool = call.tool,
+                    status = opStatus,
+                    affectedLayerIds = if (ctx.createdLayerIds.size > createdLayersBefore) {
+                        ctx.createdLayerIds.toList()
+                    } else {
+                        listOfNotNull(ctx.project.layers.getOrNull(ctx.activeLayerIdx)?.id)
+                    },
+                    affectedElementIds = if (ctx.createdElementIds.size > createdElsBefore) {
+                        ctx.createdElementIds.toList().takeLast(ctx.createdElementIds.size - createdElsBefore)
+                    } else emptyList(),
+                    affectedFrameIndices = listOf(fi),
+                    summary = newApplied.joinToString(" · "),
+                    warnings = validation.warnings,
+                    errors = newErrors,
+                    recommendedNextInspection = if (call.tool == ArtistNativeToolKind.DRAW_ELEMENTS) ArtistViewportMode.FULL_CANVAS else null,
+                )
+            )
+            if (ctx.pendingConfirm != null) break
         }
 
         return NativeArtistExecOutcome(
@@ -483,7 +568,41 @@ object AiArtistNativeToolExecutor {
             requestedExportFormat = ctx.requestedExportFormat,
             elementsAddedCount = ctx.elementsAdded,
             errors = ctx.errors,
+            schemaVersion = DRAWING_OP_SCHEMA_VERSION,
+            opResults = ctx.opResults,
+            createdLayerIds = ctx.createdLayerIds,
+            createdElementIds = ctx.createdElementIds,
+            affectedLayerIds = ctx.affectedLayerIds,
+            affectedFrameIndices = ctx.affectedFrameIndices,
         )
+    }
+
+    /**
+     * Expands large DRAW_ELEMENTS tool calls into single-element operations so live AI
+     * drawing streams stroke-by-stroke onto the canvas with pause/resume/cancel support.
+     */
+    fun expandProgressiveCalls(
+        calls: List<ArtistNativeToolCall>,
+        maxElementsPerBatch: Int = 1,
+    ): List<ArtistNativeToolCall> {
+        val chunk = maxElementsPerBatch.coerceAtLeast(1)
+        val out = mutableListOf<ArtistNativeToolCall>()
+        for (call in calls) {
+            if (call.tool == ArtistNativeToolKind.DRAW_ELEMENTS && call.elements.size > chunk) {
+                val baseOpId = call.operationId.ifBlank { UUID.randomUUID().toString() }
+                call.elements.chunked(chunk).forEachIndexed { idx, piece ->
+                    out.add(
+                        call.copy(
+                            elements = piece,
+                            operationId = "${baseOpId}_$idx",
+                        )
+                    )
+                }
+            } else {
+                out.add(call)
+            }
+        }
+        return out
     }
 
     /**
@@ -493,6 +612,8 @@ object AiArtistNativeToolExecutor {
      */
     fun toNativeStrokeElement(spec: ArtistElementSpec): StrokeElement? {
         if (spec.points.isEmpty()) return null
+        if (spec.points.any { !it.x.isFinite() || !it.y.isFinite() }) return null
+        if (!spec.opacity.isFinite()) return null
         val isEraser = spec.shape.uppercase() == "ERASER_PATH"
         val colorArgb = parseHexColor(spec.colorHex) ?: 0xFF16161DL
         val fillArgb = parseHexColor(spec.fillHex)
@@ -522,6 +643,10 @@ object AiArtistNativeToolExecutor {
                 textRotationDeg = spec.textRotationDeg.coerceIn(-180f, 180f),
                 label = spec.label.takeIf { it.isNotBlank() },
                 groupId = spec.groupTag.takeIf { it.isNotBlank() }?.let { "grp_${it.replace(" ", "_")}" },
+                characterId = spec.characterId.takeIf { it.isNotBlank() },
+                partId = spec.partId.takeIf { it.isNotBlank() },
+                correspondenceGroupId = spec.correspondenceGroupId.takeIf { it.isNotBlank() },
+                poseRole = spec.poseRole.takeIf { it.isNotBlank() },
             )
         }
 
@@ -575,6 +700,10 @@ object AiArtistNativeToolExecutor {
             blurStrength = spec.blurStrength.coerceIn(0f, 1f),
             groupId = spec.groupTag.takeIf { it.isNotBlank() }?.let { "grp_${it.replace(" ", "_")}" },
             label = spec.label.takeIf { it.isNotBlank() },
+            characterId = spec.characterId.takeIf { it.isNotBlank() },
+            partId = spec.partId.takeIf { it.isNotBlank() },
+            correspondenceGroupId = spec.correspondenceGroupId.takeIf { it.isNotBlank() },
+            poseRole = spec.poseRole.takeIf { it.isNotBlank() },
         )
     }
 

@@ -58,6 +58,11 @@ internal class ArtistExecContext(
     var requestedJumpToFrame: Int? = null,
     var requestedUndo: Boolean = false,
     var requestedExportFormat: String? = null,
+    val createdLayerIds: MutableSet<String> = mutableSetOf(),
+    val createdElementIds: MutableSet<String> = mutableSetOf(),
+    val affectedLayerIds: MutableSet<String> = mutableSetOf(),
+    val affectedFrameIndices: MutableSet<Int> = mutableSetOf(),
+    val opResults: MutableList<DrawingOpResult> = mutableListOf(),
 ) {
     fun resolveLayerIndex(name: String): Int =
         if (name.isNotBlank()) {
@@ -93,6 +98,8 @@ internal class ArtistExecContext(
             frames = List(project.frameCount.coerceAtLeast(1)) { FrameData() },
         )
         project = project.copy(layers = project.layers + created)
+        createdLayerIds.add(created.id)
+        affectedLayerIds.add(created.id)
         val reg = task.layerRegistry.toMutableMap()
         reg[clean] = created.id
         if (role.isNotBlank()) reg[role.uppercase()] = created.id
@@ -710,7 +717,7 @@ internal object AiArtistExtendedToolOps {
                 ctx.applied.add("Requested ${ctx.requestedExportFormat} export")
             }
 
-            else -> return true
+            else -> return AiArtistRoadmapToolOps.execute(ctx, call, fi, matchesTarget)
         }
         return true
     }

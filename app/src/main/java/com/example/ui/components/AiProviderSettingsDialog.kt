@@ -666,6 +666,18 @@ private fun ProviderListCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Text(
+                        text = if (provider.protocol == AiProviderProtocol.FIREBASE_GEMINI) {
+                            "Native Artist Tools · Vision · Image Gen"
+                        } else {
+                            "Native Artist Tools · No Direct Image Gen"
+                        },
+                        color = accent.copy(alpha = 0.85f),
+                        fontSize = 9.5.sp,
+                        fontFamily = MonoFontFamily,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 IconButton(
                     onClick = onConfigure,

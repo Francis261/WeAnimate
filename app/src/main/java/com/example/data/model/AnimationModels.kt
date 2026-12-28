@@ -417,6 +417,12 @@ data class StrokeElement(
     val label: String? = null,
     /** Invisible tracker tag ID stamped by a tagged brush/fill for cross-frame tracking in FX Studio. */
     val trackerTagId: String? = null,
+    /** Stable semantic correspondence metadata for tweening, rigging, and AI editing. */
+    val characterId: String? = null,
+    val partId: String? = null,
+    val correspondenceGroupId: String? = null,
+    val parentAttachmentId: String? = null,
+    val poseRole: String? = null,
 )
 
 data class BrushTuning(
@@ -951,6 +957,9 @@ data class ProjectData(
     val audioFadeOutMs: Long = 0L,
     val sfxMasterVolume: Float = 1f,
     val trackerTags: List<BrushTrackerTag> = emptyList(),
+    val annotations: List<CanvasAnnotation> = emptyList(),
+    val skeletons: List<SkeletonData> = emptyList(),
+    val animationClips: List<AnimationClip> = emptyList(),
     val updatedAt: Long = System.currentTimeMillis(),
     val createdAt: Long = System.currentTimeMillis(),
 ) {

@@ -150,6 +150,15 @@ object AnimationJsonSerializer {
             }
             root.put("trackerTags", tagsArr)
         }
+        if (project.annotations.isNotEmpty()) {
+            root.put("annotations", StudioRoadmapJsonSerializer.annotationsToJson(project.annotations))
+        }
+        if (project.skeletons.isNotEmpty()) {
+            root.put("skeletons", StudioRoadmapJsonSerializer.skeletonsToJson(project.skeletons))
+        }
+        if (project.animationClips.isNotEmpty()) {
+            root.put("animationClips", StudioRoadmapJsonSerializer.clipsToJson(project.animationClips))
+        }
 
         val normalizedScenes = project.normalizedScenes()
         root.put("activeSceneIndex", project.activeSceneIndex.coerceIn(0, (normalizedScenes.size - 1).coerceAtLeast(0)))
@@ -535,6 +544,9 @@ object AnimationJsonSerializer {
                     }
                 }
             } ?: emptyList(),
+            annotations = StudioRoadmapJsonSerializer.annotationsFromJson(root.optJSONArray("annotations")),
+            skeletons = StudioRoadmapJsonSerializer.skeletonsFromJson(root.optJSONArray("skeletons")),
+            animationClips = StudioRoadmapJsonSerializer.clipsFromJson(root.optJSONArray("animationClips")),
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis()),
             createdAt = root.optLong("createdAt", System.currentTimeMillis()),
         )
@@ -1046,6 +1058,11 @@ object AnimationJsonSerializer {
         if (el.isHidden) eObj.put("hdn", true)
         if (!el.label.isNullOrBlank()) eObj.put("lbl", el.label)
         if (!el.trackerTagId.isNullOrBlank()) eObj.put("tid", el.trackerTagId)
+        if (!el.characterId.isNullOrBlank()) eObj.put("chid", el.characterId)
+        if (!el.partId.isNullOrBlank()) eObj.put("ptid", el.partId)
+        if (!el.correspondenceGroupId.isNullOrBlank()) eObj.put("cgid", el.correspondenceGroupId)
+        if (!el.parentAttachmentId.isNullOrBlank()) eObj.put("paid", el.parentAttachmentId)
+        if (!el.poseRole.isNullOrBlank()) eObj.put("prl", el.poseRole)
         if (el.brushStyle == BrushStyle.BLUR_BRUSH || kotlin.math.abs(el.blurStrength - 0.65f) > 0.01f) {
             eObj.put("blr", round4(el.blurStrength.coerceIn(0.1f, 1f)))
         }
@@ -1144,6 +1161,11 @@ object AnimationJsonSerializer {
             isHidden = eObj.optBoolean("hdn", false),
             label = if (eObj.has("lbl")) eObj.optString("lbl").takeIf { it.isNotBlank() } else null,
             trackerTagId = if (eObj.has("tid")) eObj.optString("tid").takeIf { it.isNotBlank() } else null,
+            characterId = if (eObj.has("chid")) eObj.optString("chid").takeIf { it.isNotBlank() } else null,
+            partId = if (eObj.has("ptid")) eObj.optString("ptid").takeIf { it.isNotBlank() } else null,
+            correspondenceGroupId = if (eObj.has("cgid")) eObj.optString("cgid").takeIf { it.isNotBlank() } else null,
+            parentAttachmentId = if (eObj.has("paid")) eObj.optString("paid").takeIf { it.isNotBlank() } else null,
+            poseRole = if (eObj.has("prl")) eObj.optString("prl").takeIf { it.isNotBlank() } else null,
         )
     }
 

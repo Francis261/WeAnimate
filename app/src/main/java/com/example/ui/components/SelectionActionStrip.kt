@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
@@ -88,6 +89,7 @@ fun SelectionActionStrip(
     moveOnlyActive: Boolean = false,
     onToggleMoveOnly: () -> Unit = {},
     onOpenCreativeFx: () -> Unit = {},
+    onOpenAnimationLab: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showRecolorPicker by remember { mutableStateOf(false) }
@@ -184,6 +186,13 @@ fun SelectionActionStrip(
                     tint = TrimAccentAmber,
                     tag = "sel_creative_fx_btn",
                     onClick = onOpenCreativeFx,
+                )
+                StripChip(
+                    label = "Lab",
+                    icon = Icons.Rounded.AccessibilityNew,
+                    tint = Color(0xFF00E5A3),
+                    tag = "sel_animation_lab_btn",
+                    onClick = onOpenAnimationLab,
                 )
                 CustomColorPickerSwatchButton(
                     currentColorArgb = 0xFFFF1F71L,

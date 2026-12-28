@@ -38,6 +38,9 @@ data class StudioStateSnapshot(
     val cameraSummary: String = "",
     val directorSummary: String = "",
     val elementTagsSummary: String = "",
+    val activeAnnotations: List<String> = emptyList(),
+    val skeletonSummary: String = "",
+    val clipSummary: String = "",
 ) {
     fun toPromptText(): String = buildString {
         appendLine("STUDIO_STATE:")
@@ -49,6 +52,12 @@ data class StudioStateSnapshot(
         if (guidesSummary.isNotBlank()) appendLine("  guides: $guidesSummary")
         if (cameraSummary.isNotBlank()) appendLine("  camera: $cameraSummary")
         if (directorSummary.isNotBlank()) appendLine("  director: $directorSummary")
+        if (skeletonSummary.isNotBlank()) appendLine("  skeletons: $skeletonSummary")
+        if (clipSummary.isNotBlank()) appendLine("  clips: $clipSummary")
+        if (activeAnnotations.isNotEmpty()) {
+            appendLine("  ACTIVE_PINNED_NOTES (respect these constraints; resolved notes excluded):")
+            activeAnnotations.forEach { appendLine("    - $it") }
+        }
         appendLine("  layers (${layerSummaries.size}):")
         layerSummaries.forEach { appendLine("    - $it") }
         if (elementTagsSummary.isNotBlank()) {
@@ -114,6 +123,17 @@ object AiStudioInspector {
         val guidesSummary = "guide=${project.guideConfig.mode.name} modelSheet=${project.modelSheetPreset.name} symmetry=${project.symmetryMode.name} onionSkin=${project.onionSkin.enabled}"
         val cameraSummary = if (project.cameraKeyframes.isEmpty()) "static" else project.cameraKeyframes.joinToString { "F${it.frameIndex + 1}:z${"%.1f".format(it.zoom)}" }
         val directorSummary = "overlay=${project.screenOverlay.mode.name} letterbox=${project.letterboxPreset.name} safeZone=${project.safeZoneMode.name} trackerTags=${project.trackerTags.joinToString { it.name }}"
+        val activeAnnotations = project.annotations
+            .filter { !it.isResolved && (it.frameIndex == null || it.frameIndex == fi) }
+            .map { n ->
+                val target = listOfNotNull(
+                    n.targetLayerId?.let { lid -> project.layers.firstOrNull { it.id == lid }?.name?.let { "layer=\"$it\"" } },
+                    n.targetElementId?.let { "el=${it.take(8)}" },
+                ).joinToString(",")
+                "\"${n.text}\" @ (${"%.2f".format(n.x)},${"%.2f".format(n.y)})${if (target.isNotEmpty()) " [$target]" else ""}"
+            }
+        val skeletonSummary = project.skeletons.joinToString { "${it.name}(${it.bones.size}b,${it.ikTargets.size}ik)" }
+        val clipSummary = project.animationClips.joinToString { "${it.name}[${it.actionType.name}:F${it.startFrame + 1}-F${it.endFrame + 1}@${it.fps}fps]" }
 
         return StudioStateSnapshot(
             projectTitle = project.title,
@@ -139,6 +159,9 @@ object AiStudioInspector {
             cameraSummary = cameraSummary,
             directorSummary = directorSummary,
             elementTagsSummary = activeLabels.joinToString(", "),
+            activeAnnotations = activeAnnotations,
+            skeletonSummary = skeletonSummary,
+            clipSummary = clipSummary,
         )
     }
 
@@ -179,6 +202,93 @@ object AiStudioInspector {
                     includeGrid = false,
                     applyCamera = false,
                 )
+            }
+            ArtistViewportMode.SILHOUETTE -> {
+                val (w, h) = computeDims(ratio, FULL_MAX_DIM)
+                val base = CanvasRenderer.renderProjectFrameToBitmap(
+                    project = project.copy(backgroundColorArgb = 0xFFFFFFFFL),
+                    frameIndex = fi,
+                    width = w,
+                    height = h,
+                    includeOnionSkin = false,
+                    includeGrid = false,
+                    applyCamera = false,
+                )
+                val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val px = IntArray(w * h)
+                base.getPixels(px, 0, w, 0, 0, w, h)
+                for (i in px.indices) {
+                    val c = px[i]
+                    val lum = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000
+                    px[i] = if (lum < 238) Color.BLACK else Color.WHITE
+                }
+                out.setPixels(px, 0, w, 0, 0, w, h)
+                base.recycle()
+                out
+            }
+            ArtistViewportMode.MOTION_PATH -> {
+                val (w, h) = computeDims(ratio, FULL_MAX_DIM)
+                val bmp = CanvasRenderer.renderProjectFrameToBitmap(
+                    project = project,
+                    frameIndex = fi,
+                    width = w,
+                    height = h,
+                    includeOnionSkin = false,
+                    includeGrid = false,
+                    applyCamera = false,
+                )
+                val c = android.graphics.Canvas(bmp)
+                CanvasRenderer.drawMotionArcsOverlay(c, project, 0, fi, w.toFloat(), h.toFloat())
+                bmp
+            }
+            ArtistViewportMode.CONTACT_SHEET -> {
+                val total = project.frameCount.coerceAtLeast(1)
+                val sampleCount = min(4, total)
+                val indices = List(sampleCount) { i ->
+                    if (sampleCount == 1) 0 else (i * (total - 1)) / (sampleCount - 1)
+                }
+                val cellW = 240
+                val cellH = (240 / ratio).roundToInt().coerceIn(140, 280)
+                val sheet = Bitmap.createBitmap(cellW * 2, cellH * 2, Bitmap.Config.ARGB_8888)
+                val c = android.graphics.Canvas(sheet)
+                c.drawColor(Color.parseColor("#11131A"))
+                indices.forEachIndexed { slot, fIdx ->
+                    val cell = CanvasRenderer.renderProjectFrameToBitmap(
+                        project = project,
+                        frameIndex = fIdx,
+                        width = cellW - 8,
+                        height = cellH - 8,
+                        includeOnionSkin = false,
+                        includeGrid = false,
+                        applyCamera = false,
+                    )
+                    val col = slot % 2
+                    val row = slot / 2
+                    c.drawBitmap(cell, (col * cellW + 4).toFloat(), (row * cellH + 4).toFloat(), null)
+                    cell.recycle()
+                }
+                sheet
+            }
+            ArtistViewportMode.LOOP_SEAM -> {
+                val cellW = 256
+                val cellH = (256 / ratio).roundToInt().coerceIn(160, 320)
+                val seam = Bitmap.createBitmap(cellW * 2, cellH, Bitmap.Config.ARGB_8888)
+                val c = android.graphics.Canvas(seam)
+                val first = CanvasRenderer.renderProjectFrameToBitmap(
+                    project = project, frameIndex = 0, width = cellW - 4, height = cellH,
+                    includeOnionSkin = false, includeGrid = false, applyCamera = false,
+                )
+                val last = CanvasRenderer.renderProjectFrameToBitmap(
+                    project = project, frameIndex = (project.frameCount - 1).coerceAtLeast(0), width = cellW - 4, height = cellH,
+                    includeOnionSkin = false, includeGrid = false, applyCamera = false,
+                )
+                c.drawBitmap(first, 0f, 0f, null)
+                c.drawBitmap(last, (cellW + 4).toFloat(), 0f, null)
+                val divider = android.graphics.Paint().apply { color = Color.parseColor("#FF1F71"); strokeWidth = 4f }
+                c.drawLine(cellW.toFloat(), 0f, cellW.toFloat(), cellH.toFloat(), divider)
+                first.recycle()
+                last.recycle()
+                seam
             }
             ArtistViewportMode.ZOOM_REGION -> {
                 val l = request.left.coerceIn(0f, 0.9f)

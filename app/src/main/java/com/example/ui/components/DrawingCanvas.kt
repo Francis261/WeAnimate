@@ -1352,35 +1352,27 @@ fun InteractiveAnimationCanvas(
                             showElementSelectionOverlay = isPlaying || activeTool == DrawingTool.TEXT,
                         )
 
-                        // Motion-path arc preview connecting explicit FrameTag.KEY poses on the active layer
+                        // M6 Motion-path arcs, spacing dots, clip event markers & loop seam overlay
                         if (showMotionArc && !isPlaying) {
-                            val activeLayer = project.layers.getOrNull(activeLayerIndex)
-                            val keyPts = activeLayer?.frames?.mapIndexedNotNull { idx, f ->
-                                if (f.tag == FrameTag.KEY) {
-                                    Triple(idx, (0.5f + f.transform.offsetX) * size.width, (0.5f + f.transform.offsetY) * size.height)
-                                } else null
-                            }.orEmpty()
-                            if (keyPts.size >= 2) {
-                                val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                    color = android.graphics.Color.argb(190, 255, 209, 102)
-                                    style = Paint.Style.STROKE
-                                    strokeWidth = 3f
-                                    pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
-                                }
-                                val nodePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                    color = android.graphics.Color.rgb(255, 209, 102)
-                                    style = Paint.Style.FILL
-                                }
-                                val path = android.graphics.Path()
-                                path.moveTo(keyPts[0].second, keyPts[0].third)
-                                for (i in 1 until keyPts.size) {
-                                    path.lineTo(keyPts[i].second, keyPts[i].third)
-                                }
-                                nc.drawPath(path, arcPaint)
-                                keyPts.forEach { (fIdx, x, y) ->
-                                    nc.drawCircle(x, y, if (fIdx == currentFrameIndex) 9f else 6f, nodePaint)
-                                }
-                            }
+                            CanvasRenderer.drawMotionArcsOverlay(
+                                canvas = nc,
+                                project = project,
+                                activeLayerIndex = activeLayerIndex,
+                                currentFrameIndex = currentFrameIndex,
+                                width = size.width,
+                                height = size.height,
+                            )
+                        }
+
+                        // Human-visible pinned canvas notes (frame-scoped amber, global cyan; never exported)
+                        if (!isPlaying && project.annotations.isNotEmpty()) {
+                            CanvasRenderer.drawAnnotationsOverlay(
+                                canvas = nc,
+                                project = project,
+                                currentFrameIndex = currentFrameIndex,
+                                width = size.width,
+                                height = size.height,
+                            )
                         }
 
                         // Interactive parent-child puppet rig bone lines & draggable pivot handle

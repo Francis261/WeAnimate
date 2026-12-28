@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.AutoFixNormal
@@ -214,6 +215,7 @@ fun StudioBottomBar(
     onToggleRadialMenu: () -> Unit = {},
     onOpenParticles: () -> Unit = {},
     onOpenRig: () -> Unit = {},
+    onOpenAnimationLab: () -> Unit = {},
     onOpenBeats: () -> Unit = {},
     onOpenPalettes: () -> Unit = {},
     onOpenStats: () -> Unit = {},
@@ -432,6 +434,7 @@ fun StudioBottomBar(
                     onToggleRadialMenu = onToggleRadialMenu,
                     onOpenParticles = onOpenParticles,
                     onOpenRig = onOpenRig,
+                    onOpenAnimationLab = onOpenAnimationLab,
                     onOpenBeats = onOpenBeats,
                     onOpenPalettes = onOpenPalettes,
                     onOpenStats = onOpenStats,
@@ -539,6 +542,7 @@ private fun buildSubActions(
     onToggleRadialMenu: () -> Unit,
     onOpenParticles: () -> Unit,
     onOpenRig: () -> Unit,
+    onOpenAnimationLab: () -> Unit,
     onOpenBeats: () -> Unit,
     onOpenPalettes: () -> Unit,
     onOpenStats: () -> Unit,
@@ -759,6 +763,9 @@ private fun buildSubActions(
         },
         SubBarAction("stg_rig", "Rig", Icons.Rounded.Timeline, false) {
             onOpenRig()
+        },
+        SubBarAction("stg_anim_lab", "Anim Lab", Icons.Rounded.AccessibilityNew, false) {
+            onOpenAnimationLab()
         },
         SubBarAction("stg_onion", "Onion", ImageVector.vectorResource(R.drawable.ic_onion_skin), activeTool == DrawingTool.ONION) {
             onSelectTool(DrawingTool.ONION)

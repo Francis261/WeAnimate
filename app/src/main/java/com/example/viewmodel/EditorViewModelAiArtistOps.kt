@@ -27,7 +27,11 @@ import com.example.ai.artist.ArtistStageStatus
 import com.example.ai.artist.ArtistTaskState
 import com.example.ai.artist.ArtistViewportMode
 import com.example.ai.artist.CapabilityAwareArtistRouter
+import com.example.ai.artist.DrawingOpResult
+import com.example.ai.artist.DrawingTransaction
 import com.example.ai.artist.FirebaseAiArtistProvider
+import com.example.ai.artist.ProgressiveExecutionConfig
+import com.example.ai.artist.TransactionUndoHelper
 import com.example.data.model.FrameData
 import com.example.data.model.LayerData
 import com.example.data.model.ProjectData
@@ -51,6 +55,8 @@ private const val MAX_CONSECUTIVE_FAILURES = 3
 internal object AiArtistRuntime {
     var activeJob: Job? = null
     val checkpoints = ArrayDeque<ProjectData>()
+    val transactions = ArrayDeque<DrawingTransaction>()
+    var progressiveConfig = ProgressiveExecutionConfig(enabled = true, pacingDelayMs = 45L, maxElementsPerBatch = 1)
     var pendingConfirmedOnce: Boolean = false
     var provider: AiArtistProvider = FirebaseAiArtistProvider()
 }
@@ -99,12 +105,24 @@ fun EditorViewModel.dismissAiArtistPanel() {
     AiArtistRuntime.activeJob?.cancel()
     AiArtistRuntime.activeJob = null
     AiArtistRuntime.checkpoints.clear()
+    AiArtistRuntime.transactions.clear()
     val memDir = File(getApplication<Application>().filesDir, "ai_artist_memory")
     AiArtistWorkingMemory.clear(memDir)
     _uiState.update { it.copy(aiArtistState = AiArtistUiState(runMode = it.aiArtistState.runMode)) }
 }
 
 fun EditorViewModel.undoLastAiArtistStep() {
+    val tx = AiArtistRuntime.transactions.removeLastOrNull()
+    if (tx != null) {
+        AiArtistRuntime.checkpoints.removeLastOrNull()
+        val cur = _uiState.value.project
+        if (cur != null) {
+            val rolledBack = TransactionUndoHelper.rollbackPreservingLaterEdits(cur, tx)
+            commitMutation(recordUndo = true, historyLabel = "Undo AI: ${tx.name}") { rolledBack }
+            showStatus("Undid ${TransactionUndoHelper.formatSummary(tx)}")
+            return
+        }
+    }
     val snapshot = AiArtistRuntime.checkpoints.removeLastOrNull()
     if (snapshot != null) {
         commitMutation(recordUndo = true, historyLabel = "Undo AI Artist Step") { snapshot }
@@ -167,23 +185,50 @@ fun EditorViewModel.startAutonomousAiArtist(userRequest: String) {
     val cleanRequest = userRequest.trim()
     if (cleanRequest.isEmpty()) return
     val activeProvider = _uiState.value.aiProviderRegistry.activeProvider
-    if (activeProvider.protocol != com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
-        setAiChatMode(AiChatMode.DRAW)
-        sendAiChatMessage(cleanRequest, attachFrame = false)
-        return
-    }
     val initialProject = _uiState.value.project ?: return
     val runMode = _uiState.value.aiArtistState.runMode
     val selectedModel = _uiState.value.selectedAiModel
-    val curProvider = AiArtistRuntime.provider
-    val provider = if (curProvider is FirebaseAiArtistProvider && curProvider.selectedModelOption != selectedModel) {
-        FirebaseAiArtistProvider(selectedModelOption = selectedModel).also { AiArtistRuntime.provider = it }
+    val provider: AiArtistProvider = if (activeProvider.protocol == com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
+        val curProvider = AiArtistRuntime.provider
+        if (curProvider is FirebaseAiArtistProvider && curProvider.selectedModelOption != selectedModel) {
+            FirebaseAiArtistProvider(selectedModelOption = selectedModel).also { AiArtistRuntime.provider = it }
+        } else {
+            curProvider
+        }
     } else {
-        curProvider
+        val keyStore = com.example.ai.AiProviderStore(getApplication())
+        val apiKey = keyStore.getApiKey(activeProvider.id)
+        val readinessError = com.example.ai.artist.ExternalToolCallingArtistProvider.validateProviderReady(activeProvider, apiKey)
+        if (readinessError != null) {
+            _uiState.update {
+                it.copy(
+                    aiChatMessages = it.aiChatMessages + AiChatMessage(
+                        role = AiChatRole.ASSISTANT,
+                        text = readinessError,
+                        mode = AiChatMode.DRAW,
+                        isError = true,
+                        modelLabel = activeProvider.name,
+                    ),
+                    aiArtistState = it.aiArtistState.copy(
+                        isRunning = false,
+                        logFeed = (it.aiArtistState.logFeed + readinessError).takeLast(20),
+                    ),
+                )
+            }
+            showStatus(readinessError)
+            return
+        }
+        val activeModelId = activeProvider.models.firstOrNull()?.id ?: ""
+        com.example.ai.artist.ExternalToolCallingArtistProvider(
+            config = activeProvider,
+            modelId = activeModelId,
+            apiKey = apiKey,
+        ).also { AiArtistRuntime.provider = it }
     }
 
     AiArtistRuntime.activeJob?.cancel()
     AiArtistRuntime.checkpoints.clear()
+    AiArtistRuntime.transactions.clear()
     AiArtistRuntime.pendingConfirmedOnce = false
 
     val seedTask = ArtistTaskState(
@@ -458,6 +503,10 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             ArtistViewportMode.ZOOM_REGION -> "Zoom"
             ArtistViewportMode.SINGLE_LAYER -> nextInspect.layerName.take(8).ifBlank { "Layer" }
             ArtistViewportMode.FULL_CANVAS -> "Full"
+            ArtistViewportMode.SILHOUETTE -> "Silhouette"
+            ArtistViewportMode.MOTION_PATH -> "Motion"
+            ArtistViewportMode.CONTACT_SHEET -> "Sheet"
+            ArtistViewportMode.LOOP_SEAM -> "Seam"
         }
 
         // 3. Observe current live canvas
@@ -528,7 +577,7 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
         }
         consecutiveFailures = 0
 
-        // Checkpoint before executing mutations on the real document.
+        // Checkpoint before executing mutations on the real document (named reversible transaction).
         val latestProj = _uiState.value.project ?: projBefore
         if (AiArtistRuntime.checkpoints.size >= 16) AiArtistRuntime.checkpoints.removeFirst()
         AiArtistRuntime.checkpoints.addLast(latestProj)
@@ -536,30 +585,144 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
         val confirmApproved = AiArtistRuntime.pendingConfirmedOnce
         AiArtistRuntime.pendingConfirmedOnce = false
 
-        val exec = withContext(Dispatchers.Default) {
-            AiArtistNativeToolExecutor.executeBatch(
-                initialProject = latestProj,
-                initialTask = task,
-                frameIndex = frameIdx,
-                initialActiveLayerIndex = _uiState.value.activeLayerIndex,
-                calls = stepResp.toolCalls,
-                userConfirmedDestructive = confirmApproved,
-                availableSymbols = _uiState.value.symbols,
+        val progressiveCfg = AiArtistRuntime.progressiveConfig
+        val expandedCalls = if (progressiveCfg.enabled) {
+            AiArtistNativeToolExecutor.expandProgressiveCalls(stepResp.toolCalls, progressiveCfg.maxElementsPerBatch)
+        } else {
+            stepResp.toolCalls
+        }
+
+        var workingProj = latestProj
+        var workingTask = task
+        var workingActiveLayer = _uiState.value.activeLayerIndex
+        var totalElementsAdded = 0
+        var totalSkipped = 0
+        val aggApplied = mutableListOf<String>()
+        val aggErrors = mutableListOf<String>()
+        val aggNewSymbols = mutableListOf<com.example.data.model.SymbolItem>()
+        val aggOpResults = mutableListOf<DrawingOpResult>()
+        val aggCreatedLayers = mutableSetOf<String>()
+        val aggCreatedEls = mutableSetOf<String>()
+        val aggAffectedLayers = mutableSetOf<String>()
+        val aggAffectedFrames = mutableSetOf<Int>()
+        var aggPendingConfirm: ArtistPendingConfirmation? = null
+        var aggNewPalette: Pair<String, List<Long>>? = null
+        var aggNextInspect: ArtistInspectionRequest? = null
+        var aggJumpFrame: Int? = null
+        var aggUndo = false
+        var aggExport: String? = null
+
+        for ((callIdx, singleCall) in expandedCalls.withIndex()) {
+            // Honor pause/stop/takeover live between progressive strokes!
+            var curTaskCheck = _uiState.value.aiArtistState.task ?: break
+            while (curTaskCheck.isPaused && !curTaskCheck.isStopped) {
+                delay(180L)
+                curTaskCheck = _uiState.value.aiArtistState.task ?: break
+            }
+            if (curTaskCheck.isStopped) break
+
+            val stepExec = withContext(Dispatchers.Default) {
+                AiArtistNativeToolExecutor.executeBatch(
+                    initialProject = workingProj,
+                    initialTask = workingTask,
+                    frameIndex = frameIdx,
+                    initialActiveLayerIndex = workingActiveLayer,
+                    calls = listOf(singleCall),
+                    userConfirmedDestructive = confirmApproved,
+                    availableSymbols = _uiState.value.symbols,
+                )
+            }
+            workingProj = stepExec.updatedProject
+            workingTask = stepExec.updatedTask
+            workingActiveLayer = stepExec.activeLayerIndex
+            totalElementsAdded += stepExec.elementsAddedCount
+            totalSkipped += stepExec.skippedDuplicates
+            aggApplied.addAll(stepExec.appliedOps)
+            aggErrors.addAll(stepExec.errors)
+            aggNewSymbols.addAll(stepExec.newSymbols)
+            aggOpResults.addAll(stepExec.opResults)
+            aggCreatedLayers.addAll(stepExec.createdLayerIds)
+            aggCreatedEls.addAll(stepExec.createdElementIds)
+            aggAffectedLayers.addAll(stepExec.affectedLayerIds)
+            aggAffectedFrames.addAll(stepExec.affectedFrameIndices)
+            if (stepExec.newPalette != null) aggNewPalette = stepExec.newPalette
+            if (stepExec.nextInspection != null) aggNextInspect = stepExec.nextInspection
+            if (stepExec.requestedJumpToFrame != null) aggJumpFrame = stepExec.requestedJumpToFrame
+            if (stepExec.requestedUndo) aggUndo = true
+            if (stepExec.requestedExportFormat != null) aggExport = stepExec.requestedExportFormat
+            if (stepExec.pendingConfirmation != null) {
+                aggPendingConfirm = stepExec.pendingConfirmation
+                break
+            }
+
+            // Stream each progressive stroke straight onto the live canvas!
+            if (expandedCalls.size > 1 && !stepExec.requestedUndo && stepExec.elementsAddedCount > 0) {
+                val activeLayerName = workingProj.layers.getOrNull(workingActiveLayer)?.name ?: stage.targetLayerName
+                commitMutation(recordUndo = (callIdx == 0), historyLabel = "AI: ${stage.title}") { workingProj }
+                _uiState.update {
+                    it.copy(
+                        activeLayerIndex = workingActiveLayer.coerceIn(0, (workingProj.layers.size - 1).coerceAtLeast(0)),
+                        aiArtistState = it.aiArtistState.copy(
+                            task = workingTask.copy(
+                                lastOperation = "Drawing on \"$activeLayerName\" (${callIdx + 1}/${expandedCalls.size})…",
+                            ),
+                        ),
+                    )
+                }
+                if (progressiveCfg.pacingDelayMs > 0L) delay(progressiveCfg.pacingDelayMs)
+            }
+        }
+
+        val exec = com.example.ai.artist.NativeArtistExecOutcome(
+            updatedProject = workingProj,
+            updatedTask = workingTask,
+            activeLayerIndex = workingActiveLayer,
+            appliedOps = aggApplied,
+            skippedDuplicates = totalSkipped,
+            nextInspection = aggNextInspect,
+            pendingConfirmation = aggPendingConfirm,
+            newPalette = aggNewPalette,
+            newSymbols = aggNewSymbols,
+            requestedJumpToFrame = aggJumpFrame,
+            requestedUndo = aggUndo,
+            requestedExportFormat = aggExport,
+            elementsAddedCount = totalElementsAdded,
+            errors = aggErrors,
+            opResults = aggOpResults,
+            createdLayerIds = aggCreatedLayers,
+            createdElementIds = aggCreatedEls,
+            affectedLayerIds = aggAffectedLayers,
+            affectedFrameIndices = aggAffectedFrames,
+        )
+
+        val mutated = !exec.requestedUndo && exec.updatedProject != latestProj
+        if (mutated) {
+            if (AiArtistRuntime.transactions.size >= 16) AiArtistRuntime.transactions.removeFirst()
+            AiArtistRuntime.transactions.addLast(
+                DrawingTransaction(
+                    name = stage.title,
+                    beforeSnapshot = latestProj,
+                    affectedLayerIds = exec.affectedLayerIds,
+                    createdLayerIds = exec.createdLayerIds,
+                    createdElementIds = exec.createdElementIds,
+                    affectedFrameIndices = exec.affectedFrameIndices,
+                    opResults = exec.opResults,
+                )
             )
+            // Commit final snapshot if not already streamed as single-element commits
+            if (expandedCalls.size <= 1 || exec.elementsAddedCount == 0) {
+                commitMutation(recordUndo = true, historyLabel = "AI: ${stage.title}") { exec.updatedProject }
+            } else {
+                commitMutation(recordUndo = false, historyLabel = "AI: ${stage.title}") { exec.updatedProject }
+            }
+            _uiState.update {
+                it.copy(activeLayerIndex = exec.activeLayerIndex.coerceIn(0, (exec.updatedProject.layers.size - 1).coerceAtLeast(0)))
+            }
         }
 
         // Apply self-correction undo if the AI judged its prior step counterproductive.
         if (exec.requestedUndo) {
             undoLastAiArtistStep()
-        }
-
-        // Apply live document mutation so the user watches artwork evolve in real time!
-        val mutated = !exec.requestedUndo && exec.updatedProject != latestProj
-        if (mutated) {
-            commitMutation(recordUndo = true, historyLabel = "AI: ${stage.title}") { exec.updatedProject }
-            _uiState.update {
-                it.copy(activeLayerIndex = exec.activeLayerIndex.coerceIn(0, (exec.updatedProject.layers.size - 1).coerceAtLeast(0)))
-            }
         }
         exec.requestedJumpToFrame?.let { jf ->
             selectFrame(jf.coerceIn(0, (exec.updatedProject.frameCount - 1).coerceAtLeast(0)))
@@ -606,7 +769,12 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
         val curStage = updatedStages[curIdx]
         val nextAttempts = curStage.attempts + 1
 
-        val canAdvanceStage = (stepResp.stageComplete && (mutated || curStage.verified || nextAttempts >= 1)) ||
+        // M7 verification gate: run structured animation QC before silently advancing stage
+        val qcReport = com.example.engine.AnimationQcEngine.evaluateProject(exec.updatedProject, frameIdx)
+        val qcBlockers = qcReport.findings.filter { it.severity == com.example.engine.QcSeverity.BLOCKER }
+        val qcMessages = qcReport.findings.take(4).map { "[QC ${it.category.label}] ${it.message}" }
+
+        val canAdvanceStage = (stepResp.stageComplete && qcBlockers.isEmpty() && (mutated || curStage.verified || nextAttempts >= 1)) ||
             nextAttempts >= curStage.maxAttempts
 
         var nextStageIdx = curIdx
@@ -615,8 +783,8 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             updatedStages[curIdx] = curStage.copy(
                 status = ArtistStageStatus.COMPLETED,
                 attempts = nextAttempts,
-                verified = changeRatio > 0.002f || curStage.verified || exec.elementsAddedCount > 0,
-                notes = stepResp.correctionsNote.ifBlank { stepResp.observation.take(64) },
+                verified = qcReport.passedGate && (changeRatio > 0.002f || curStage.verified || exec.elementsAddedCount > 0),
+                notes = stepResp.correctionsNote.ifBlank { "QC ${qcReport.score}/100 · ${stepResp.observation.take(52)}" },
             )
             if (curIdx < updatedStages.lastIndex) {
                 nextStageIdx = curIdx + 1
@@ -626,9 +794,13 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             }
         } else {
             updatedStages[curIdx] = curStage.copy(
-                status = if (stepResp.detectedIssues.isNotEmpty()) ArtistStageStatus.NEEDS_REVISION else ArtistStageStatus.IN_PROGRESS,
+                status = if (stepResp.detectedIssues.isNotEmpty() || qcBlockers.isNotEmpty()) {
+                    ArtistStageStatus.NEEDS_REVISION
+                } else {
+                    ArtistStageStatus.IN_PROGRESS
+                },
                 attempts = nextAttempts,
-                notes = stepResp.critique.take(64),
+                notes = qcBlockers.firstOrNull()?.message?.take(64) ?: stepResp.critique.take(64),
             )
         }
 
@@ -649,7 +821,10 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             lastError = exec.errors.firstOrNull(),
             pendingUserNotes = emptyList(), // consumed in this step
             decisions = (nextTask.decisions + listOfNotNull(stepResp.decisionNote.takeIf { it.isNotBlank() })).takeLast(12),
-            identifiedIssues = if (stepResp.detectedIssues.isNotEmpty()) stepResp.detectedIssues.takeLast(8) else nextTask.identifiedIssues,
+            identifiedIssues = (if (stepResp.detectedIssues.isNotEmpty()) stepResp.detectedIssues else nextTask.identifiedIssues)
+                .plus(qcMessages)
+                .distinct()
+                .takeLast(8),
             correctionsApplied = (nextTask.correctionsApplied + listOfNotNull(stepResp.correctionsNote.takeIf { it.isNotBlank() })).takeLast(12),
             awaitingConfirmation = pendingConfirm,
             isCompleted = finished,

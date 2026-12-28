@@ -50,6 +50,10 @@ enum class ArtistViewportMode {
     FULL_CANVAS,
     ZOOM_REGION,
     SINGLE_LAYER,
+    SILHOUETTE,
+    MOTION_PATH,
+    CONTACT_SHEET,
+    LOOP_SEAM,
 }
 
 data class ArtistInspectionRequest(
@@ -192,6 +196,13 @@ enum class ArtistNativeToolKind {
     UPDATE_STAGE,
     EXPORT_PROJECT,
     FINISH_TASK,
+    // Path Editing, Canvas Notes, Skeletal IK, Clips & Motion QC (M2-M6)
+    EDIT_PATH_POINTS,
+    ADD_ANNOTATION,
+    RESOLVE_ANNOTATION,
+    SOLVE_IK,
+    CREATE_ANIMATION_CLIP,
+    ANALYZE_MOTION,
 }
 
 data class ArtistPoint(val x: Float, val y: Float)
@@ -223,6 +234,10 @@ data class ArtistElementSpec(
     val label: String = "",
     val groupTag: String = "",
     val trackerTagName: String = "",
+    val characterId: String = "",
+    val partId: String = "",
+    val correspondenceGroupId: String = "",
+    val poseRole: String = "",
 )
 
 data class ArtistFxSpec(
@@ -349,6 +364,20 @@ data class ArtistNativeToolCall(
     val inspectionMode: String = "FULL_CANVAS", // FULL_CANVAS | ZOOM_REGION | SINGLE_LAYER
     val reason: String = "",
     val confirmed: Boolean = false,
+    val operationId: String = "",
+    // Path editing, annotations, skeleton IK, animation clips & motion analysis (M2-M6)
+    val pathEditMode: String = "", // MOVE | INSERT | DELETE | SMOOTH | SIMPLIFY | TAPER | TRANSFORM_SEGMENT
+    val pointIndex: Int = -1,
+    val endPointIndex: Int = -1,
+    val targetX: Float = 0.5f,
+    val targetY: Float = 0.5f,
+    val tolerance: Float = 0.004f,
+    val annotationText: String = "",
+    val annotationId: String = "",
+    val skeletonName: String = "",
+    val ikTargetName: String = "",
+    val clipName: String = "",
+    val clipActionType: String = "WALK",
 )
 
 data class ArtistPlanResponse(

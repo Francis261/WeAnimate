@@ -236,6 +236,57 @@ object ExternalAiChatClient {
         parseFlexibleTurnResponse(rawText = rawResult.text, modelLabel = modelLabel, chatMode = chatMode)
     }
 
+    /**
+     * Executes a single structured-JSON prompt against an OpenAI-compatible or Anthropic provider
+     * for the unified native AI Artist contract, reusing existing HTTPS/SSRF guards and key handling.
+     */
+    suspend fun executeArtistJsonPrompt(
+        provider: AiProviderConfig,
+        modelId: String,
+        apiKey: String,
+        systemPrompt: String,
+        userPrompt: String,
+        canvasBitmap: Bitmap?,
+        maxTokens: Int = 4096,
+    ): String = withContext(Dispatchers.IO) {
+        val baseUrl = provider.baseUrl.trimEnd('/')
+        require(baseUrl.isNotBlank()) { "${provider.name} base URL is empty." }
+        if (provider.requiresApiKey && apiKey.isBlank()) {
+            throw IllegalStateException("API key is missing for ${provider.name}. Add it in AI Provider Settings.")
+        }
+        val imageB64 = if (canvasBitmap != null && provider.supportsVision) {
+            encodeBitmapJpegBase64(canvasBitmap)
+        } else null
+
+        val completion = when (provider.protocol) {
+            AiProviderProtocol.OPENAI_COMPATIBLE -> callOpenAiCompatible(
+                baseUrl = baseUrl,
+                modelId = modelId,
+                apiKey = apiKey,
+                systemPrompt = systemPrompt,
+                recentHistory = emptyList(),
+                userPayload = userPrompt,
+                imageBase64 = imageB64,
+                maxTokens = maxTokens,
+                useJsonMode = true,
+            )
+            AiProviderProtocol.ANTHROPIC -> callAnthropicMessages(
+                baseUrl = baseUrl,
+                modelId = modelId,
+                apiKey = apiKey,
+                systemPrompt = systemPrompt,
+                recentHistory = emptyList(),
+                userPayload = userPrompt,
+                imageBase64 = imageB64,
+                maxTokens = maxTokens,
+            )
+            AiProviderProtocol.FIREBASE_GEMINI -> throw IllegalArgumentException(
+                "Use FirebaseAiArtistProvider for built-in Firebase Gemini."
+            )
+        }
+        extractFirstJsonObject(completion.text) ?: completion.text.trim()
+    }
+
     suspend fun fetchModels(
         provider: AiProviderConfig,
         apiKey: String,

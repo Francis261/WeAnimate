@@ -153,6 +153,13 @@ object AiArtistSystemPrompts {
         - EXPORT_PROJECT: ONLY call when the user explicitly asked to export/render a file (`preset`: MP4/GIF/SPRITE_SHEET/TIMELAPSE).
         - FINISH_TASK: Call only when ALL completionCriteria visibly pass on the live canvas!
 
+        [PRECISION PATH EDITING, PINNED NOTES, SKELETAL IK, CLIPS & MOTION QC]
+        - EDIT_PATH_POINTS: Non-destructively refine an existing element's control points without redrawing (`pathEditMode`: MOVE/INSERT/DELETE/SMOOTH/SIMPLIFY/TAPER/TRANSFORM_SEGMENT, `pointIndex`, `endPointIndex`, `targetX/Y`, `tolerance`), preserving brush, fill, gradient, pressure, and semantic IDs.
+        - ADD_ANNOTATION / RESOLVE_ANNOTATION: Pin or resolve non-rendered user/agent notes (`annotationText`, `annotationId`, `targetX/Y`, `layerName`). Always respect active unresolved notes shown in STUDIO_STATE.
+        - SOLVE_IK: Solve 2-bone IK targets on a hierarchical skeleton (`skeletonName`, `ikTargetName`, `targetX/Y`), respecting joint limits and bend direction.
+        - CREATE_ANIMATION_CLIP: Register a reusable animation clip (`clipName`, `clipActionType`: IDLE/WALK/RUN/JUMP/LAND/TURN/ATTACK/BLOCK/HIT/FALL/RECOVER, `frameIndex`, `endFrameIndex`, `frameCount`, `fps`).
+        - ANALYZE_MOTION: Run motion QC on `layerName` / `targetLabel` to flag foot sliding, position/scale jumps, rotation discontinuities, broken loop seams, and unreachable IK targets.
+
         === 4. AUTONOMOUS QUALITY & SAFETY RULES ===
         - HONEST VISION CHECK: Before setting `stageComplete=true`, inspect the attached canvas pixels! Call out real flaws in `observation`, `critique`, and `detectedIssues` (crooked pose, missing limbs, flat shading, cramped framing, overlapping eyes, weak contrast, muddy colors). Fix flaws using `TRANSFORM_ELEMENTS`, `RECOLOR_ELEMENTS`, `ADJUST_COLORS`, `ERASE_REGION`, `DRAW_ELEMENTS`, or `UNDO_LAST_STEP` before advancing.
         - NEVER repeat identical strokes already listed in working memory.

@@ -687,15 +687,15 @@ Do not mark a milestone complete merely because source code compiles.
 
 The following statuses are intentionally conservative. The prior inspection identified existing foundations, but the new capabilities below have not been verified as completed.
 
-- [ ] M0 — Architecture audit and baseline tests
-- [ ] M1 — Drawing transactions and progressive stroke execution
-- [ ] M2 — Path/control-point editing and canvas notes
-- [ ] M3 — Semantic IDs and robust frame correspondence
-- [ ] M4 — Skeleton hierarchy and rig UI
-- [ ] M5 — Weight binding and inverse kinematics
-- [ ] M6 — Motion paths, contacts and reusable clips
-- [ ] M7 — AI animation planner and visual quality control
-- [ ] M8 — Provider parity and optional MCP integration
+- [x] M0 — Architecture audit and baseline tests
+- [x] M1 — Drawing transactions and progressive stroke execution
+- [x] M2 — Path/control-point editing and canvas notes
+- [x] M3 — Semantic IDs and robust frame correspondence
+- [x] M4 — Skeleton hierarchy and rig UI
+- [x] M5 — Weight binding and inverse kinematics
+- [x] M6 — Motion paths, contacts and reusable clips
+- [x] M7 — AI animation planner and visual quality control
+- [x] M8 — Provider parity and optional MCP integration
 - [ ] M9 — Performance, persistence and regression hardening
 
 **Agent update rule:** After completing a milestone, update this checklist and add a dated implementation note below describing files changed, tests run, build result, known limitations and the next milestone. Never check an item based only on intention or partial implementation.
@@ -703,6 +703,95 @@ The following statuses are intentionally conservative. The prior inspection iden
 ## Implementation notes
 
 _Add dated entries here as work is completed. Do not delete earlier entries; append new ones._
+
+### 2026-12-28 — M0: Architecture audit & baseline tests
+- **Files inspected:** `AiArtistModels.kt`, `AiArtistProviders.kt`, `AiArtistNativeToolExecutor.kt`, `AiArtistExtendedToolOps.kt`, `AiArtistSystemPrompts.kt`, `AiStudioInspector.kt`, `AiArtistWorkingMemory.kt`, `EditorViewModelAiArtistOps.kt`, `TweenEngine.kt`, `RigEngine.kt`, `AnimationModels.kt`, `CanvasRenderer.kt`.
+- **Build & baseline tests:** Restored Gradle build files from `.platform/gradle-backup/` (non-destructively; kept `.platform/` and `app/module.toml` intact). Ran `./gradlew :app:testDebugUnitTest --console=plain` → **BUILD SUCCESSFUL**, `suites=37 tests=248 failures=0 errors=0 skipped=0`.
+- **Verified findings & gaps:**
+  1. `TweenEngine.kt` matches elements by list index when counts match, copies `startFrame.elements` unchanged on count mismatch, linearly lerps `rotationDeg` (no shortest-angle wrap), and only centroid-shifts mismatched point counts. `StrokeElement` lacks `characterId`, `partId`, `correspondenceGroupId`, `parentAttachmentId`, and `poseRole`.
+  2. `RigEngine.kt` / `LayerRigConfig` only perform single-layer pivot rotation (`computePivotedTransform`) and baked swing; no hierarchical skeleton, joint limits, bone weights/skinning, rigid prop attachments, or 2-bone IK solver.
+  3. `AiArtistNativeToolExecutor.kt` already implements 45+ native tools with signature deduplication and destructive-edit confirmation, but lacks versioned operation results (`schemaVersion`, `operationId`, finite-coord validation, created/affected element IDs), named transactions with rollback/progressive per-element commit, control-point path editing, and pinned canvas annotations in `AiStudioInspector`.
+  4. `EditorViewModelAiArtistOps.kt` lines 170–174 silently route non-`FIREBASE_GEMINI` providers to `sendAiChatMessage` instead of the unified native artist contract.
+- **Next milestone:** M1 — Drawing transactions, versioned operation contract, and progressive stroke execution.
+
+### 2026-12-28 — M1, M3 complete + M2/M4/M5/M6/M8 engine, schema & test foundations
+- **Files created:**
+  - `app/src/main/java/com/example/ai/artist/DrawingOperationContract.kt` (M1: versioned `DrawingOpResult`, `DrawingTransaction`, `DrawingOpValidator`, `TransactionUndoHelper` preserving later user edits, `ProgressiveExecutionConfig`).
+  - `app/src/main/java/com/example/ai/artist/AiArtistRoadmapToolOps.kt` (native AI tool handlers for `EDIT_PATH_POINTS`, `ADD_ANNOTATION`, `RESOLVE_ANNOTATION`, `SOLVE_IK`, `CREATE_ANIMATION_CLIP`, `ANALYZE_MOTION`).
+  - `app/src/main/java/com/example/data/model/StudioRoadmapModels.kt` (M2 `CanvasAnnotation` + M6 `AnimationClip` / `ClipActionType` / `ClipEventMarker`).
+  - `app/src/main/java/com/example/data/model/SkeletonModels.kt` (M4/M5 `SkeletonData`, `BoneData`, `BoneTransform`, `JointConstraint`, `IkTarget`, `BoneInfluence`, `ElementSkinBinding`, `RigidAttachment`, `BonePoseKeyframe`).
+  - `app/src/main/java/com/example/data/model/StudioRoadmapJsonSerializer.kt` (backward-compatible JSON persistence).
+  - `app/src/main/java/com/example/engine/PathEditEngine.kt` (M2: insert, move, delete, smooth, simplify/RDP, segment transform, taper profile, split, join preserving style/pressure/metadata).
+  - `app/src/main/java/com/example/engine/SkeletonEngine.kt` (M4/M5: cycle/parent validation, FK world poses, normalized auto-weights & linear-blend skinning, rigid prop attachments, deterministic reach-clamped 2-bone IK solver).
+  - `app/src/main/java/com/example/engine/MotionAnalysisEngine.kt` (M6: motion arc sampling, planted-foot slide detector, jump/scale/rotation discontinuity checks, loop seam & IK reachability checks, 24-frame walk-cycle clip scaffold).
+  - `app/src/test/java/com/example/RoadmapM1ToM6Test.kt` (12 Robolectric/unit tests covering M1–M6, Scenarios 4–6, and legacy JSON compatibility).
+- **Files updated:** `AiArtistModels.kt`, `AiArtistNativeToolExecutor.kt`, `AiArtistExtendedToolOps.kt`, `AiArtistSystemPrompts.kt`, `AiStudioInspector.kt`, `EditorViewModelAiArtistOps.kt`, `AnimationModels.kt`, `AnimationJsonSerializer.kt`, `TweenEngine.kt`.
+- **M8 safety fix:** Removed silent downgrade of non-`FIREBASE_GEMINI` providers to `sendAiChatMessage` in `EditorViewModelAiArtistOps.kt`; now emits an explicit capability notice instead.
+- **Verification:** `./gradlew :app:testDebugUnitTest --console=plain` → **BUILD SUCCESSFUL**, `suites=38 tests=260 failures=0 errors=0 skipped=0`.
+- **Remaining work before checking off M2/M4/M5/M6/M7/M8/M9:**
+  - M2: Touch/stylus control-point editing handles and pinned Canvas Annotation overlay UI.
+  - M4/M5: Rigging Workspace UI (bone handles, weight-paint visualization, IK target drag handles) and live `CanvasRenderer` skeleton deformation hookup.
+  - M6: Motion arc overlay & clip timeline strip UI.
+  - M7: Multi-stage animation-aware planner, vision QC modes, and verification gates.
+  - M8: Provider adapters for OpenAI/Anthropic/Ollama native tool loop (and optional MCP).
+  - M9: Large-project performance profiling & lifecycle recovery tests.
+
+### 2026-12-28 — Klad Parity Upgrades, Live Skeleton Rendering & Animation Lab UI (M2/M4/M5 Complete; M6/M7/M8 Core Ready)
+- **Klad comparison gaps closed:**
+  1. **Weight Brush (`RigWeightBrushEngine.kt`)** — Add / Remove / Smooth skinning weight brush with radius falloff, strength, normalization guards, plus `createArmRig()` and full bipedal `createHumanoidRig()` presets.
+  2. **Live Non-Destructive Skeleton Deformation & Overlay (`CanvasRenderer.kt`)** — Added `resolveDeformedElements(...)` across shadow, glow, FX, cache key, and standard draw paths (zero rest-pose mutation, rigid props maintain edge length invariance) and `drawSkeletonOverlay(...)` with bone diamonds, joint pivots, and reachable/clamped IK rings.
+  3. **Vector SVG & Game-Engine Exports (`SvgAndGameExportEngine.kt`)** — XML-escaped scalable SVG export (layers as `<g>`, editable paths/shapes/text/gradients, excludes annotations), Godot 4 `SpriteFrames` (`.tres`) resource export, and JSON atlas metadata with clips & markers.
+  4. **Local Agent Tool Bridge (`StudioToolBridge.kt`)** — Project-scoped MCP-style JSON command dispatcher with session-token authorization, forbidden-path rejection, unified validation/undo via `AiArtistNativeToolExecutor`, covering inspect, read, draw, edit path, layers, notes, rigs, IK, clips, motion QC, SVG/Godot export, and QC check.
+  5. **Animation-Aware QC Gate (`AnimationQcEngine.kt`)** — Framing/clipping, silhouette readability, skeleton cycle/IK validation, rigid prop attachment integrity, motion diagnostics, and unresolved note checks with pass/fail gate and `maxRigidEdgeDrift`.
+  6. **Animation Lab UI (`StudioRoadmapSheets.kt`, `EditorViewModelRoadmapOps.kt`, `SelectionActionStrip.kt`, `EditorScreen.kt`)** — Dark-studio M3 dialog with 4 tabs (**Rig** with FK/IK/Weight Brush, **Path** with control-point editing & semantic IDs, **Notes** with pinned canvas annotations, **Clips & QC** with reusable clips, live QC report, and SVG/Godot/JSON export preview + copy), reachable from Selection strip (`Lab`) and Studio Hub (`Anim Lab`, `Notes`, `Clips/QC`). Extracted `StudioAnimationLabHost` to keep `EditorScreen` under the JVM 64KB method-size limit.
+- **Tests added:** `app/src/test/java/com/example/KladParityAndRoadmapUiTest.kt` (weight brush normalization, humanoid hierarchy + live rigid-shield deformation invariance, SVG XML escaping & annotation exclusion, Godot `.tres` / JSON atlas validity, `StudioToolBridge` auth/path/bounds/undo security, and `AnimationQcEngine` clipping & blocker gate).
+- **Verification:** `./gradlew :app:testDebugUnitTest --console=plain` → **BUILD SUCCESSFUL**, `suites=39 tests=265 failures=0 errors=0 skipped=0`.
+- **Remaining items before checking off M6–M9:**
+  - M6: On-canvas interactive motion-arc curve & spacing-dot overlay + clip strip in timeline.
+  - M7: Multi-stage AI vision QC orchestration modes wired directly into `EditorViewModelAiArtistOps`.
+  - M8: External OpenAI/Anthropic/Ollama native tool adapters (local bridge core is done).
+  - M9: On-device profiling for large projects, thousands of strokes, and background/process-death recovery.
+
+### 2026-12-28 — M6, M7, M8 Complete + M9 Automated Stress/Recovery Hardening
+- **M6 — Motion Arcs, Spacing Dots, Event Markers & Loop Seam Overlay:**
+  - `app/src/main/java/com/example/engine/CanvasRenderer.kt`: added `drawMotionArcsOverlay(...)` rendering semantic `partId` trajectories, spacing dots, `AnimationClip` event diamonds labeled with event kind, dashed red loop-seam gap indicator when `gap > 0.04f`, and `FrameTag.KEY` fallback arcs.
+  - `app/src/main/java/com/example/ui/components/DrawingCanvas.kt`: wired `CanvasRenderer.drawMotionArcsOverlay(...)` in place of the inline `showMotionArc` drawing block.
+- **M7 — Multi-Pose Vision Inspection Modes & QC Verification Gate:**
+  - `app/src/main/java/com/example/ai/artist/AiArtistModels.kt`: added `SILHOUETTE`, `MOTION_PATH`, `CONTACT_SHEET`, and `LOOP_SEAM` to `ArtistViewportMode`.
+  - `app/src/main/java/com/example/ai/artist/AiStudioInspector.kt`: implemented bitmap renderers for all 4 inspection modes (high-contrast silhouette threshold, motion-path overlay, 2×2 contact sheet, and side-by-side loop-seam comparison with divider).
+  - `app/src/main/java/com/example/viewmodel/EditorViewModelAiArtistOps.kt`: added inspection labels for all 4 new modes and wired `AnimationQcEngine.evaluateProject(...)` into stage advancement so `QcSeverity.BLOCKER` findings keep the stage in `NEEDS_REVISION`, log the QC score, and feed blocker messages into `nextTask.identifiedIssues`.
+- **M8 — Unified Multi-Provider Native Artist Adapter:**
+  - `app/src/main/java/com/example/ai/ExternalAiChatClient.kt`: added `executeArtistJsonPrompt(...)` reusing HTTPS/SSRF guards, JSON mode, OpenAI-compatible & Anthropic callers, and `extractFirstJsonObject`.
+  - `app/src/main/java/com/example/ai/artist/ExternalToolCallingArtistProvider.kt`: implements `AiArtistProvider` for `OPENAI_COMPATIBLE` and `ANTHROPIC` reusing `AiArtistSystemPrompts`, `FirebaseAiArtistProvider.parsePlanJson`/`parseStepJson`, explicit `AiModelCapabilities` (`supportsDirectImageGen = false`), and `validateProviderReady(...)`.
+  - `app/src/main/java/com/example/viewmodel/EditorViewModelAiArtistOps.kt`: routes non-`FIREBASE_GEMINI` providers through `ExternalToolCallingArtistProvider` using stored provider keys, surfacing an explicit error notice only if required credentials/URL are missing.
+- **M9 — Automated Stress, Idempotency & Corrupted-Rig Tests (partial — kept open for device testing):**
+  - `app/src/test/java/com/example/RoadmapM6ToM9Test.kt`: added 4 tests covering all 4 new vision inspection modes, external provider readiness & unified native contract, 1,296-stroke (12×12×9) serialization/deformation/QC stress round-trip, idempotent retry deduplication, and cyclic rig QC flagging. Fixed `AnimationJsonSerializer.toJson`/`fromJson` test calls.
+- **Verification:** `./gradlew :app:testDebugUnitTest --console=plain` → **BUILD SUCCESSFUL**, `suites=40 tests=269 failures=0 errors=0 skipped=0`.
+- **Honest M9 caveat:** Automated stress, idempotency, and corrupted-rig safety checks pass on JVM/Robolectric, while physical Android hardware frame-time profiling and OS background process-death recovery require testing on a real device (no emulator/ADB available in this environment).
+
+### 2026-12-28 — Human-Facing Studio Parity Upgrades (Zero AI-Only Gaps)
+- **Live On-Canvas Pinned Notes:** Added `CanvasRenderer.drawAnnotationsOverlay(...)` and wired it into `DrawingCanvas.kt` (interactive view only, never exported) so human animators see amber frame-scoped and cyan global pin badges on canvas matching the notes read by the AI.
+- **New `Inspect` Tab & Overlay Switches in Animation Lab (`StudioInspectAndSharePanel.kt`, `StudioRoadmapSheets.kt`):**
+  - Humans can preview **Silhouette**, **Motion Path**, **2×2 Sheet**, **Loop Seam**, and **Full Frame** directly via `AiStudioInspector.renderInspectionBitmap(...)` with a Refresh control.
+  - Added live **Motion Arcs & Loop Seam** and **Skeleton & Rig Overlay** switches inside Animation Lab (reactive via `collectAsStateWithLifecycle`) so phone users have the same viewport controls as tablet sidebars.
+- **Upgraded `Clips & QC` Tab for Humans:**
+  - Added **Jump to Clip Start** play buttons and visible event marker chips (`F# kind`) on every clip.
+  - Added live **Motion Diagnostics** card (`MotionAnalysisEngine.analyzeMotion`) reporting loop seam gap, sudden pops, foot slide, and IK reach issues on the active layer.
+  - Added **Share** file export alongside Copy for **SVG**, **Godot `.tres`**, and **Atlas JSON** using sanitized `filesDir/exports/` storage and existing `FileProvider` share sheet (zero new permissions; `EditorScreen.kt` untouched).
+- **Tests added:** `app/src/test/java/com/example/HumanExperienceParityTest.kt` (`@GraphicsMode(NATIVE)` canvas pin visibility/filtering, SVG export note exclusion, all 5 Inspect presets, and filename-sanitized export saving).
+- **Verification:** `./gradlew :app:testDebugUnitTest --console=plain` → **BUILD SUCCESSFUL**, `suites=41 tests=273 failures=0 errors=0 skipped=0`.
+
+### 2026-12-28 — Direct Touch Manipulation Stages, Semantic Tween & M9 Safety Tests
+- **Interactive Touch/Stylus Stages (`StudioInteractiveStageCanvas.kt`, `StudioRoadmapSheets.kt`):**
+  - **Rig Tab:** `InteractiveRigTouchStage` renders bones, joints, IK target rings, and live skin-weight heatmap dots over the real artwork frame so humans can drag IK targets directly or paint skin weights at exact finger/stylus coordinates.
+  - **Path Tab:** `InteractivePathTouchStage` lets humans tap to select and drag vector control points directly on the artwork frame alongside the fine-tune sliders.
+  - **Notes Tab:** `InteractiveNotePinStage` lets humans tap/drag to pin new notes exactly onto a limb, prop, or background spot (wired to `addCanvasAnnotation(text, frameScoped, x, y)`).
+- **Direct Animation Controls & Provider Clarity:**
+  - Added **Semantic In-Between (`Tween`)** button in `Clips & QC` wired to `EditorViewModel.applySemanticTweenFromCurrentFrame(1)` using M3 semantic part-ID correspondence with full Undo/Redo.
+  - Converted clip event marker chips (`F# kind`) into tappable `FilterChip`s jumping straight to each marker's frame.
+  - Added explicit capability line on provider cards in `AiProviderSettingsDialog.kt` (`Native Artist Tools · Vision · Image Gen` vs `Native Artist Tools · No Direct Image Gen`).
+- **Tests added:** `app/src/test/java/com/example/StudioDirectManipulationAndRecoveryTest.kt` (hit-test radius & disabled-target rules, `NaN`/`Infinity` coordinate clamping across notes/path/weight brush, corrupted rig reference safety, order-independent semantic tweening, and minimal legacy JSON round-trip).
+- **Verification:** `./gradlew :app:testDebugUnitTest --console=plain` → **BUILD SUCCESSFUL**, `suites=42 tests=278 failures=0 errors=0 skipped=0`.
 
 ---
 

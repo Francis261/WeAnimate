@@ -465,6 +465,8 @@ fun EditorScreen(
     var copyMoveInitialMove by remember { mutableStateOf(false) }
     var showCreativeFxDialog by remember { mutableStateOf(false) }
     var creativeFxInitialTab by remember { mutableStateOf(CreativeFxTab.ADJUST) }
+    var showAnimationLabDialog by remember { mutableStateOf(false) }
+    var animationLabInitialTab by remember { mutableStateOf(com.example.ui.components.StudioRoadmapTab.RIG) }
     var quickTagTarget by remember { mutableStateOf<QuickTagTarget?>(null) }
 
     val vdcManager = remember(context) { DrawingControllerManager(context) }
@@ -887,6 +889,10 @@ fun EditorScreen(
                         creativeFxInitialTab = CreativeFxTab.ADJUST
                         showCreativeFxDialog = true
                     },
+                    onOpenAnimationLab = {
+                        animationLabInitialTab = com.example.ui.components.StudioRoadmapTab.PATH
+                        showAnimationLabDialog = true
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -1306,6 +1312,18 @@ fun EditorScreen(
                                             actions = listOf(
                                                 StudioHubAction("Particles", Icons.Rounded.LocalFireDepartment, BrandPink, testTag = "hub_particles") { viewModel.setShowParticleDialog(true) },
                                                 StudioHubAction("Rig/Parallax", Icons.Rounded.AccountTree, OnionPrevBlue, testTag = "hub_rig") { viewModel.setShowRigDialog(true) },
+                                                StudioHubAction("Anim Lab", Icons.Rounded.Animation, Color(0xFF00E5A3), testTag = "hub_animation_lab") {
+                                                    animationLabInitialTab = com.example.ui.components.StudioRoadmapTab.RIG
+                                                    showAnimationLabDialog = true
+                                                },
+                                                StudioHubAction("Notes", Icons.Rounded.Flag, Color(0xFFFFD166), testTag = "hub_pinned_notes") {
+                                                    animationLabInitialTab = com.example.ui.components.StudioRoadmapTab.NOTES
+                                                    showAnimationLabDialog = true
+                                                },
+                                                StudioHubAction("Clips/QC", Icons.Rounded.MovieFilter, BrandPink, testTag = "hub_clips_qc") {
+                                                    animationLabInitialTab = com.example.ui.components.StudioRoadmapTab.CLIPS
+                                                    showAnimationLabDialog = true
+                                                },
                                                 StudioHubAction("Cycle Guide", Icons.Rounded.DirectionsRun, OnionPrevBlue, testTag = "hub_cycle") { viewModel.setShowCycleGuideDialog(true) },
                                                 StudioHubAction("Squash", Icons.Rounded.Animation, BrandPink, testTag = "hub_squash") { viewModel.setShowSquashDialog(true) },
                                                 StudioHubAction("Burst FX", Icons.Rounded.Bolt, Color(0xFFFFD166), testTag = "hub_burst") { viewModel.setShowActionBurstDialog(true) },
@@ -1689,6 +1707,10 @@ fun EditorScreen(
                     onToggleRadialMenu = viewModel::toggleRadialMenu,
                     onOpenParticles = { viewModel.setShowParticleDialog(true) },
                     onOpenRig = { viewModel.setShowRigDialog(true) },
+                    onOpenAnimationLab = {
+                        animationLabInitialTab = com.example.ui.components.StudioRoadmapTab.RIG
+                        showAnimationLabDialog = true
+                    },
                     onOpenBeats = { viewModel.setShowBeatSyncDialog(true) },
                     onOpenPalettes = { viewModel.setShowPaletteSetsDialog(true) },
                     onOpenStats = { viewModel.setShowStatsDialog(true) },
@@ -3031,6 +3053,18 @@ fun EditorScreen(
         }
     }
 
+    if (showAnimationLabDialog && project != null) {
+        com.example.ui.components.StudioAnimationLabHost(
+            viewModel = viewModel,
+            project = project,
+            currentFrameIndex = state.currentFrameIndex,
+            activeLayerIndex = state.activeLayerIndex,
+            selectedElementId = state.selectedElementId ?: state.selectedElementIds.firstOrNull(),
+            initialTab = animationLabInitialTab,
+            onDismiss = { showAnimationLabDialog = false },
+        )
+    }
+
     if (showToolSearchDialog) {
         val currentProject = project
         ToolSearchDialog(
@@ -3128,6 +3162,10 @@ fun EditorScreen(
                     "stg_guides" -> viewModel.selectTool(DrawingTool.GUIDES)
                     "stg_cam" -> viewModel.selectTool(DrawingTool.CAMERA)
                     "stg_rig" -> viewModel.setShowRigDialog(true)
+                    "stg_anim_lab" -> {
+                        animationLabInitialTab = com.example.ui.components.StudioRoadmapTab.RIG
+                        showAnimationLabDialog = true
+                    }
                     "stg_particles" -> viewModel.setShowParticleDialog(true)
                     "stg_heatmap" -> viewModel.toggleMotionHeatmap()
                     "stg_mini" -> viewModel.toggleMiniPreview()

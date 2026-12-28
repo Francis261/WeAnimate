@@ -41,6 +41,7 @@ import com.example.data.model.SafeZoneMode
 import com.example.data.model.ScreenOverlayConfig
 import com.example.data.model.ScreenOverlayMode
 import com.example.data.model.ShapeKind
+import com.example.data.model.SkeletonData
 import com.example.data.model.StrokeElement
 import com.example.data.model.SymmetryMode
 import com.example.data.model.TextStylePreset
@@ -585,6 +586,7 @@ object CanvasRenderer {
                 } else emptySet(),
                 maskSourceLayer = maskLayer,
                 overrideTransform = resolvedTransform,
+                skeletons = project.skeletons,
             )
 
             if (includeOnionSkin && project.onionSkin.enabled && project.onionSkin.drawOnTop && isOnionTarget) {
@@ -728,6 +730,9 @@ object CanvasRenderer {
             val activeLayer = project.layers.getOrNull(safeActiveIdx)
             if (activeLayer != null && activeLayer.rigConfig.enabled) {
                 drawRigOverlay(canvas, activeLayer.rigConfig, width, height)
+            }
+            if (project.skeletons.isNotEmpty()) {
+                drawSkeletonOverlay(canvas, project.skeletons, width, height)
             }
         }
 
@@ -1673,12 +1678,18 @@ object CanvasRenderer {
         selectedElementIds: Set<String> = emptySet(),
         maskSourceLayer: LayerData? = null,
         overrideTransform: com.example.data.model.LayerTransform? = null,
+        skeletons: List<SkeletonData> = emptyList(),
     ) {
         val frame: FrameData = layer.frames.getOrNull(frameIndex) ?: FrameData()
         val hasGradient = layer.backgroundGradientTopArgb != null && layer.backgroundGradientBottomArgb != null
         val hasStaticImg = layer.staticImagePath != null
         val hasFrameImg = frame.backgroundImagePath != null
         if (!hasGradient && !hasStaticImg && !hasFrameImg && frame.elements.isEmpty() && activeStrokes.isEmpty()) return
+        val renderedElements = if (skeletons.isNotEmpty()) {
+            resolveDeformedElements(frame.elements, skeletons)
+        } else {
+            frame.elements
+        }
 
         val alphaInt = (alphaMultiplier.coerceIn(0f, 1f) * 255f).toInt()
         val activeFx = CreativeEffectsEngine.resolveLayerEffectsAtFrame(layer, frameIndex)
@@ -1784,7 +1795,7 @@ object CanvasRenderer {
                     canvas.scale(t.scale * t.scaleX, t.scale * t.scaleY)
                     canvas.translate(-width / 2f, -height / 2f)
                 }
-                for (el in frame.elements) {
+                for (el in renderedElements) {
                     if (!el.isHidden && !el.isEraser && el.fillColorArgb == null && el.fillBitmapPath == null) {
                         drawElement(canvas, el, width, height, baseScale, true)
                     }
@@ -1812,7 +1823,7 @@ object CanvasRenderer {
                     canvas.scale(t.scale * t.scaleX, t.scale * t.scaleY)
                     canvas.translate(-width / 2f, -height / 2f)
                 }
-                for (el in frame.elements) {
+                for (el in renderedElements) {
                     if (!el.isHidden && !el.isEraser && el.fillColorArgb == null && el.fillBitmapPath == null) {
                         drawElement(canvas, el, width, height, baseScale, true)
                     }
@@ -1859,16 +1870,16 @@ object CanvasRenderer {
                         .associate { it.tagId to it.effects }
                 } else emptyMap()
                 try {
-                    if (activeTagFxMap.isNotEmpty() && frame.elements.any { it.trackerTagId in activeTagFxMap }) {
+                    if (activeTagFxMap.isNotEmpty() && renderedElements.any { it.trackerTagId in activeTagFxMap }) {
                         drawElementsWithTagFx(
                             targetCanvas = workCanvas,
-                            elements = frame.elements,
+                            elements = renderedElements,
                             activeTagFx = activeTagFxMap,
                             width = width,
                             height = height,
                             baseScale = baseScale,
                         )
-                        for (el in frame.elements) {
+                        for (el in renderedElements) {
                             if (!el.isHidden && !el.isEraser) {
                                 computeElementBounds(el)?.let { b ->
                                     elementsBoundsNorm = if (elementsBoundsNorm == null) RectF(b) else elementsBoundsNorm!!.also { it.union(b) }
@@ -1885,7 +1896,7 @@ object CanvasRenderer {
                             }
                         }
                     } else {
-                        for (el in frame.elements) {
+                        for (el in renderedElements) {
                             if (!el.isHidden) {
                                 when {
                                     el.brushStyle == BrushStyle.BLUR_BRUSH && !el.isEraser && el.points.isNotEmpty() ->
@@ -1954,10 +1965,10 @@ object CanvasRenderer {
                 val bmpH = height.toInt().coerceIn(4, 1440)
                 val scaleX = bmpW.toFloat() / width
                 val scaleY = bmpH.toFloat() / height
-                val cacheKey = computeFrameElementsKey(layer.id, frameIndex, bmpW, bmpH, frame.elements)
+                val cacheKey = computeFrameElementsKey(layer.id, frameIndex, bmpW, bmpH, renderedElements)
 
                 // Collect selection bounds separately so selecting elements never invalidates the FX cache
-                for (el in frame.elements) {
+                for (el in renderedElements) {
                     if (el.id in selectedElementIds) {
                         selectedCount++
                         if (el.isLocked) anySelectedLocked = true
@@ -1977,7 +1988,7 @@ object CanvasRenderer {
                     baseCanvas.save()
                     baseCanvas.scale(scaleX, scaleY)
                     try {
-                        for (el in frame.elements) {
+                        for (el in renderedElements) {
                             if (el.isHidden) continue
                             when {
                                 el.brushStyle == BrushStyle.BLUR_BRUSH && !el.isEraser && el.points.isNotEmpty() ->
@@ -2024,16 +2035,16 @@ object CanvasRenderer {
                         .filter { it.frameIndex == frameIndex && !it.effects.isDefault }
                         .associate { it.tagId to it.effects }
                 } else emptyMap()
-                if (activeTagFxMap.isNotEmpty() && frame.elements.any { it.trackerTagId in activeTagFxMap }) {
+                if (activeTagFxMap.isNotEmpty() && renderedElements.any { it.trackerTagId in activeTagFxMap }) {
                     drawElementsWithTagFx(
                         targetCanvas = canvas,
-                        elements = frame.elements,
+                        elements = renderedElements,
                         activeTagFx = activeTagFxMap,
                         width = width,
                         height = height,
                         baseScale = baseScale,
                     )
-                    for (el in frame.elements) {
+                    for (el in renderedElements) {
                         if (el.id in selectedElementIds) {
                             selectedCount++
                             if (el.isLocked) anySelectedLocked = true
@@ -2045,7 +2056,7 @@ object CanvasRenderer {
                         }
                     }
                 } else {
-                    for (el in frame.elements) {
+                    for (el in renderedElements) {
                         drawElement(canvas, el, width, height, baseScale, tintColorArgb != null)
                         if (el.id in selectedElementIds) {
                             selectedCount++
@@ -2992,4 +3003,339 @@ object CanvasRenderer {
             runBmp.recycle()
         }
     }
+
+    /**
+     * Applies active skeleton skin bindings and rigid prop attachments non-destructively
+     * without mutating rest-pose source elements.
+     */
+    fun resolveDeformedElements(
+        elements: List<StrokeElement>,
+        skeletons: List<SkeletonData>,
+    ): List<StrokeElement> {
+        if (elements.isEmpty() || skeletons.isEmpty()) return elements
+        val hasAnyBinding = skeletons.any { it.skinBindings.isNotEmpty() || it.rigidAttachments.isNotEmpty() }
+        if (!hasAnyBinding) return elements
+
+        return elements.map { el ->
+            var current = el
+            for (sk in skeletons) {
+                val rigid = sk.rigidAttachments.firstOrNull {
+                    (it.elementId != null && it.elementId == el.id) ||
+                        (!it.partId.isNullOrBlank() && it.partId.equals(el.partId, ignoreCase = true))
+                }
+                if (rigid != null) {
+                    current = SkeletonEngine.applyRigidAttachment(current, rigid, sk)
+                    break
+                }
+                val binding = sk.skinBindings.firstOrNull { it.elementId == el.id }
+                if (binding != null) {
+                    current = SkeletonEngine.deformElement(current, sk, binding)
+                    break
+                }
+            }
+            current
+        }
+    }
+
+    /**
+     * Draws Klad-style skeletal bone diamonds, joint pivots, and 2-bone IK target rings
+     * (amber when reachable, red ring when out of reach/clamped).
+     */
+    fun drawSkeletonOverlay(
+        canvas: Canvas,
+        skeletons: List<SkeletonData>,
+        width: Float,
+        height: Float,
+        selectedBoneId: String? = null,
+    ) {
+        val boneFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val boneStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.2f
+        }
+        val jointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val ikPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.8f
+        }
+
+        skeletons.filter { it.isVisible }.forEach { sk ->
+            val poses = SkeletonEngine.evaluateWorldPoses(sk, useRestPose = false)
+            val (_, reachability) = SkeletonEngine.applyIkTargets(sk)
+
+            sk.bones.filter { it.isVisible }.forEach { bone ->
+                val p = poses[bone.id] ?: return@forEach
+                val sx = p.startX * width
+                val sy = p.startY * height
+                val ex = p.endX * width
+                val ey = p.endY * height
+                val dx = ex - sx
+                val dy = ey - sy
+                val len = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
+                val nx = -dy / len
+                val ny = dx / len
+                val midX = sx + dx * 0.25f
+                val midY = sy + dy * 0.25f
+                val halfW = (len * 0.14f).coerceIn(5f, 16f)
+
+                val diamond = Path().apply {
+                    moveTo(sx, sy)
+                    lineTo(midX + nx * halfW, midY + ny * halfW)
+                    lineTo(ex, ey)
+                    lineTo(midX - nx * halfW, midY - ny * halfW)
+                    close()
+                }
+                val isSelected = bone.id == selectedBoneId
+                val baseColor = bone.colorArgb.toInt()
+                boneFill.color = Color.argb(if (isSelected) 125 else 72, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
+                boneStroke.color = if (isSelected) Color.WHITE else baseColor
+                boneStroke.strokeWidth = if (isSelected) 3.2f else 2f
+                canvas.drawPath(diamond, boneFill)
+                canvas.drawPath(diamond, boneStroke)
+
+                jointPaint.color = if (isSelected) Color.parseColor("#FF1F71") else Color.WHITE
+                canvas.drawCircle(sx, sy, if (isSelected) 6.5f else 4.5f, jointPaint)
+                jointPaint.color = baseColor
+                canvas.drawCircle(ex, ey, 3.2f, jointPaint)
+            }
+
+            sk.ikTargets.filter { it.enabled }.forEach { target ->
+                val tx = target.targetX * width
+                val ty = target.targetY * height
+                val ok = reachability[target.id] ?: true
+                ikPaint.color = if (ok) Color.parseColor("#FFB800") else Color.parseColor("#FF4D6D")
+                canvas.drawCircle(tx, ty, 11f, ikPaint)
+                canvas.drawLine(tx - 15f, ty, tx + 15f, ty, ikPaint)
+                canvas.drawLine(tx, ty - 15f, tx, ty + 15f, ikPaint)
+            }
+        }
+    }
+
+    /**
+     * Draws M6 motion-arc trajectories, spacing dots, Contact/Passing/Release event markers,
+     * and loop-seam gap indicators for semantic parts on [activeLayerIndex].
+     * Falls back to FrameTag.KEY transform arc when no semantic partId spans >= 2 frames.
+     */
+    fun drawMotionArcsOverlay(
+        canvas: Canvas,
+        project: ProjectData,
+        activeLayerIndex: Int,
+        currentFrameIndex: Int,
+        width: Float,
+        height: Float,
+    ) {
+        val layer = project.layers.getOrNull(activeLayerIndex) ?: return
+        val partIds = layer.frames.flatMap { f -> f.elements.mapNotNull { it.partId?.takeIf { id -> id.isNotBlank() } } }
+            .distinct()
+            .take(6)
+
+        val arcPalette = intArrayOf(
+            Color.parseColor("#00E5A3"),
+            Color.parseColor("#3E95FF"),
+            Color.parseColor("#FFB800"),
+            Color.parseColor("#FF66A1"),
+            Color.parseColor("#B388FF"),
+            Color.parseColor("#7AD7F0"),
+        )
+
+        val activeClip = project.animationClips.firstOrNull { currentFrameIndex in it.startFrame..it.endFrame }
+            ?: project.animationClips.firstOrNull()
+        val eventByFrame = activeClip?.events?.associateBy { activeClip.startFrame + it.frameOffset }.orEmpty()
+
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = (min(width, height) * 0.022f).coerceIn(14f, 24f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+        val seamPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FF4D6D")
+            style = Paint.Style.STROKE
+            strokeWidth = 2.6f
+            pathEffect = DashPathEffect(floatArrayOf(9f, 7f), 0f)
+        }
+
+        var drewSemantic = false
+        partIds.forEachIndexed { pIdx, partId ->
+            val samples = MotionAnalysisEngine.samplePartMotionPath(layer.frames, partId)
+            if (samples.size < 2) return@forEachIndexed
+            drewSemantic = true
+            val color = arcPalette[pIdx % arcPalette.size]
+            val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = Color.argb(205, Color.red(color), Color.green(color), Color.blue(color))
+                style = Paint.Style.STROKE
+                strokeWidth = 3f
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+                style = Paint.Style.FILL
+            }
+            val path = Path()
+            samples.forEachIndexed { idx, s ->
+                val sx = s.x * width
+                val sy = s.y * height
+                if (idx == 0) path.moveTo(sx, sy) else path.lineTo(sx, sy)
+            }
+            canvas.drawPath(path, linePaint)
+
+            samples.forEach { s ->
+                val sx = s.x * width
+                val sy = s.y * height
+                val ev = eventByFrame[s.frameIndex]
+                val isCur = s.frameIndex == currentFrameIndex
+                when {
+                    ev != null -> {
+                        val r = if (isCur) 10f else 7.5f
+                        val diamond = Path().apply {
+                            moveTo(sx, sy - r)
+                            lineTo(sx + r, sy)
+                            lineTo(sx, sy + r)
+                            lineTo(sx - r, sy)
+                            close()
+                        }
+                        dotPaint.color = if (ev.kind == "CONTACT") Color.parseColor("#FFB800") else Color.parseColor("#00E5A3")
+                        canvas.drawPath(diamond, dotPaint)
+                        canvas.drawText(ev.kind.take(4), sx + r + 4f, sy + 5f, labelPaint)
+                        dotPaint.color = color
+                    }
+                    else -> {
+                        canvas.drawCircle(sx, sy, if (isCur) 8f else 4.5f, dotPaint)
+                    }
+                }
+            }
+
+            // Loop seam indicator when looping and gap exceeds threshold
+            if (activeClip?.loop != false) {
+                val first = samples.first()
+                val last = samples.last()
+                val gap = hypot((last.x - first.x).toDouble(), (last.y - first.y).toDouble()).toFloat()
+                if (gap > 0.04f) {
+                    canvas.drawLine(last.x * width, last.y * height, first.x * width, first.y * height, seamPaint)
+                }
+            }
+        }
+
+        if (!drewSemantic) {
+            val keyPts = layer.frames.mapIndexedNotNull { idx, f ->
+                if (f.tag == com.example.data.model.FrameTag.KEY) {
+                    Triple(idx, (0.5f + f.transform.offsetX) * width, (0.5f + f.transform.offsetY) * height)
+                } else null
+            }
+            if (keyPts.size >= 2) {
+                val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(190, 255, 209, 102)
+                    style = Paint.Style.STROKE
+                    strokeWidth = 3f
+                    pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
+                }
+                val nodePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.rgb(255, 209, 102)
+                    style = Paint.Style.FILL
+                }
+                val path = Path()
+                path.moveTo(keyPts[0].second, keyPts[0].third)
+                for (i in 1 until keyPts.size) path.lineTo(keyPts[i].second, keyPts[i].third)
+                canvas.drawPath(path, arcPaint)
+                keyPts.forEach { (fIdx, x, y) ->
+                    canvas.drawCircle(x, y, if (fIdx == currentFrameIndex) 9f else 6f, nodePaint)
+                }
+            }
+        }
+    }
+
+    /**
+     * Renders unresolved pinned canvas annotations directly on the editor viewport so human
+     * animators can see the exact same frame-scoped and global notes that the AI inspects.
+     * Intentionally called only in interactive canvas view — never included in exports.
+     */
+    fun drawAnnotationsOverlay(
+        canvas: Canvas,
+        project: ProjectData,
+        currentFrameIndex: Int,
+        width: Float,
+        height: Float,
+    ) {
+        if (width <= 1f || height <= 1f || project.annotations.isEmpty()) return
+        val visible = project.annotations.filter {
+            !it.isResolved && (it.frameIndex == null || it.frameIndex == currentFrameIndex)
+        }
+        if (visible.isEmpty()) return
+
+        val pinRadius = (minOf(width, height) * 0.018f).coerceIn(10f, 18f)
+        val textSize = (minOf(width, height) * 0.022f).coerceIn(18f, 28f)
+        val pillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(225, 22, 24, 34)
+            style = Paint.Style.FILL
+        }
+        val frameBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(255, 184, 0)
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f
+        }
+        val globalBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(0, 212, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f
+        }
+        val pinFillFrame = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(255, 184, 0)
+            style = Paint.Style.FILL
+        }
+        val pinFillGlobal = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(0, 212, 255)
+            style = Paint.Style.FILL
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            this.textSize = textSize
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(18, 20, 28)
+            this.textSize = pinRadius * 1.15f
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+
+        val usedOffsets = mutableMapOf<Int, Int>()
+        visible.forEachIndexed { idx, note ->
+            val rawX = (note.x.takeIf { it.isFinite() } ?: 0.5f).coerceIn(0.06f, 0.94f) * width
+            val rawY = (note.y.takeIf { it.isFinite() } ?: 0.5f).coerceIn(0.06f, 0.94f) * height
+            // Stagger overlapping pins placed at the same default location
+            val bucketKey = ((rawX / 40f).toInt() * 1000) + (rawY / 40f).toInt()
+            val stackIdx = usedOffsets.getOrDefault(bucketKey, 0)
+            usedOffsets[bucketKey] = stackIdx + 1
+            val cx = rawX.coerceIn(pinRadius + 6f, width - pinRadius - 6f)
+            val cy = (rawY + stackIdx * (pinRadius * 2.8f + 10f))
+                .coerceIn(pinRadius + 6f, height - pinRadius - 6f)
+
+            val isFrameScoped = note.frameIndex != null
+            val pinPaint = if (isFrameScoped) pinFillFrame else pinFillGlobal
+            val borderPaint = if (isFrameScoped) frameBorder else globalBorder
+
+            val label = note.text.trim().replace('\n', ' ').let {
+                if (it.length > 26) it.take(25) + "…" else it
+            }
+            val textW = textPaint.measureText(label)
+            val padH = 12f
+            val pillH = maxOf(pinRadius * 2f + 4f, textSize + 14f)
+            val pillW = textW + padH * 2f
+            val placeLeft = cx + pinRadius + 8f + pillW > width - 8f
+            val pillLeft = if (placeLeft) (cx - pinRadius - 8f - pillW).coerceAtLeast(8f) else cx + pinRadius + 8f
+            val pillTop = (cy - pillH / 2f).coerceIn(6f, (height - pillH - 6f).coerceAtLeast(6f))
+            val pillRect = RectF(pillLeft, pillTop, pillLeft + pillW, pillTop + pillH)
+
+            canvas.drawRoundRect(pillRect, pillH * 0.45f, pillH * 0.45f, pillBg)
+            canvas.drawRoundRect(pillRect, pillH * 0.45f, pillH * 0.45f, borderPaint)
+            val fm = textPaint.fontMetrics
+            val baseline = pillRect.centerY() - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(label, pillRect.left + padH, baseline, textPaint)
+
+            canvas.drawCircle(cx, cy, pinRadius, pinPaint)
+            val nfm = numPaint.fontMetrics
+            canvas.drawText("${idx + 1}", cx, cy - (nfm.ascent + nfm.descent) / 2f, numPaint)
+        }
+    }
 }
+
