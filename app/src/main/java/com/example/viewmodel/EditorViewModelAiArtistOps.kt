@@ -479,18 +479,22 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
         }
 
         if (task.iterationCount >= task.maxIterations) {
-            val doneTask = task.copy(
-                isCompleted = true,
-                lastOperation = "Reached iteration limit — artwork saved!",
+            val haltedTask = task.copy(
+                isCompleted = false,
+                isPaused = true,
+                lastOperation = "Manual review required — reached iteration limit with unfinished stages.",
                 stages = task.stages.map {
-                    if (it.status == ArtistStageStatus.IN_PROGRESS || it.status == ArtistStageStatus.PENDING) {
-                        it.copy(status = ArtistStageStatus.COMPLETED, notes = it.notes.ifBlank { "Auto-finalized" })
+                    if (it.status == ArtistStageStatus.IN_PROGRESS || it.status == ArtistStageStatus.PENDING || it.status == ArtistStageStatus.NEEDS_REVISION) {
+                        it.copy(
+                            status = ArtistStageStatus.NEEDS_MANUAL_REVIEW,
+                            notes = it.notes.ifBlank { "Stopped at iteration limit (${task.maxIterations}) — review required." },
+                        )
                     } else it
                 },
             )
-            persistArtistTask(doneTask)
-            _uiState.update { it.copy(aiArtistState = it.aiArtistState.copy(isRunning = false, task = doneTask)) }
-            showStatus("AI Artist finished! All layers are editable.")
+            persistArtistTask(haltedTask)
+            _uiState.update { it.copy(aiArtistState = it.aiArtistState.copy(isRunning = false, task = haltedTask)) }
+            showStatus("AI Artist paused for manual review (iteration limit reached before all stages passed QC).")
             break
         }
 
@@ -769,17 +773,25 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
         val curStage = updatedStages[curIdx]
         val nextAttempts = curStage.attempts + 1
 
-        // M7 verification gate: run structured animation QC before silently advancing stage
+        // P0.5 unbypassable verification gate: fresh QC run tied to current document revision
+        val currentDocRevision = _uiState.value.revision.toLong()
         val qcReport = com.example.engine.AnimationQcEngine.evaluateProject(exec.updatedProject, frameIdx)
-        val qcBlockers = qcReport.findings.filter { it.severity == com.example.engine.QcSeverity.BLOCKER }
         val qcMessages = qcReport.findings.take(4).map { "[QC ${it.category.label}] ${it.message}" }
 
-        val canAdvanceStage = (stepResp.stageComplete && qcBlockers.isEmpty() && (mutated || curStage.verified || nextAttempts >= 1)) ||
-            nextAttempts >= curStage.maxAttempts
+        val gate = com.example.ai.artist.AiQcGatePolicy.evaluateStageGate(
+            stage = curStage,
+            nextAttempts = nextAttempts,
+            stageCompleteRequested = stepResp.stageComplete,
+            mutated = mutated,
+            qcReport = qcReport,
+            qcDocumentRevision = currentDocRevision,
+            currentDocumentRevision = currentDocRevision,
+        )
 
         var nextStageIdx = curIdx
         var finished = false
-        if (canAdvanceStage) {
+        var pauseForManualReview = false
+        if (gate.canAdvance) {
             updatedStages[curIdx] = curStage.copy(
                 status = ArtistStageStatus.COMPLETED,
                 attempts = nextAttempts,
@@ -789,23 +801,25 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             if (curIdx < updatedStages.lastIndex) {
                 nextStageIdx = curIdx + 1
                 updatedStages[nextStageIdx] = updatedStages[nextStageIdx].copy(status = ArtistStageStatus.IN_PROGRESS)
-            } else if (stepResp.taskFinished || nextStageIdx == updatedStages.lastIndex) {
+            } else if (com.example.ai.artist.AiQcGatePolicy.canFinalizeTask(updatedStages, qcReport, currentDocRevision, currentDocRevision)) {
                 finished = true
             }
         } else {
             updatedStages[curIdx] = curStage.copy(
-                status = if (stepResp.detectedIssues.isNotEmpty() || qcBlockers.isNotEmpty()) {
-                    ArtistStageStatus.NEEDS_REVISION
-                } else {
-                    ArtistStageStatus.IN_PROGRESS
-                },
+                status = gate.nextStatus,
                 attempts = nextAttempts,
-                notes = qcBlockers.firstOrNull()?.message?.take(64) ?: stepResp.critique.take(64),
+                verified = false,
+                notes = gate.reason.take(96),
             )
+            if (gate.requireManualReview) {
+                pauseForManualReview = true
+            }
         }
+        val canAdvanceStage = gate.canAdvance
 
         val pendingConfirm: ArtistPendingConfirmation? = exec.pendingConfirmation
         val opSummary = when {
+            pauseForManualReview -> "Manual review required: ${gate.reason}"
             pendingConfirm != null -> "Awaiting approval: ${pendingConfirm.title}"
             exec.appliedOps.isNotEmpty() -> exec.appliedOps.joinToString(" · ")
             else -> stepResp.observation.take(80).ifBlank { "Evaluating canvas…" }
@@ -818,7 +832,7 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             activeModelLabel = stepResp.modelLabel.ifBlank { nextTask.activeModelLabel },
             lastOperation = opSummary,
             lastCritique = stepResp.critique,
-            lastError = exec.errors.firstOrNull(),
+            lastError = if (pauseForManualReview) gate.reason else exec.errors.firstOrNull(),
             pendingUserNotes = emptyList(), // consumed in this step
             decisions = (nextTask.decisions + listOfNotNull(stepResp.decisionNote.takeIf { it.isNotBlank() })).takeLast(12),
             identifiedIssues = (if (stepResp.detectedIssues.isNotEmpty()) stepResp.detectedIssues else nextTask.identifiedIssues)
@@ -826,7 +840,9 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                 .distinct()
                 .takeLast(8),
             correctionsApplied = (nextTask.correctionsApplied + listOfNotNull(stepResp.correctionsNote.takeIf { it.isNotBlank() })).takeLast(12),
+            lastQcDocumentRevision = currentDocRevision,
             awaitingConfirmation = pendingConfirm,
+            isPaused = pauseForManualReview || nextTask.isPaused,
             isCompleted = finished,
         )
 

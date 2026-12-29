@@ -46,7 +46,7 @@ object SvgAndGameExportEngine {
         project.layers.forEach { layer ->
             if (!layer.isVisible || !layer.isFrameInTrimRange(fi, project.frameCount)) return@forEach
             val frame = layer.frames.getOrNull(fi) ?: return@forEach
-            val deformed = CanvasRenderer.resolveDeformedElements(frame.elements, project.skeletons)
+            val deformed = CanvasRenderer.resolveDeformedElements(frame.elements, project.skeletons, fi)
             val safeName = escapeXml(layer.name)
             val opAttr = if (layer.opacity < 0.999f) " opacity=\"${fmt(layer.opacity)}\"" else ""
             body.append("  <g id=\"layer_${escapeXml(layer.id)}\" data-name=\"$safeName\"$opAttr>\n")

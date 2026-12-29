@@ -47,6 +47,9 @@ enum class AiToolKind(val label: String) {
     COPY_PASTE_ELEMENTS("Copy / Paste"),
     ADD_TEXT("Text Studio"),
     PLAYBACK_CONTROL("Playback / Run"),
+    TRANSFORM_LAYER_FRAMES("Align Layer Frames"),
+    PLACE_STUDIO_PROP("Studio Prop"),
+    PLACE_ASSET_SYMBOL("Place Asset"),
 }
 
 data class AiToolExecutionBadge(
@@ -62,15 +65,16 @@ data class AiToolExecutionBadge(
         displayTitle = title.ifBlank { kind.label },
         category = when (kind) {
             AiToolKind.DRAW_ARTWORK, AiToolKind.CREATE_PRODUCTION, AiToolKind.PAINT_ANIME_BACKDROP,
-            AiToolKind.SET_BRUSH, AiToolKind.FLOOD_FILL, AiToolKind.ADD_TEXT -> "Draw"
-            AiToolKind.CREATE_SYMBOL_ASSET -> "Asset"
+            AiToolKind.SET_BRUSH, AiToolKind.FLOOD_FILL, AiToolKind.ADD_TEXT,
+            AiToolKind.PLACE_STUDIO_PROP -> "Draw"
+            AiToolKind.CREATE_SYMBOL_ASSET, AiToolKind.PLACE_ASSET_SYMBOL -> "Asset"
             AiToolKind.GENERATE_IMAGE_ASSET -> "Media"
             AiToolKind.SET_PALETTE, AiToolKind.ADD_CEL_SHADE, AiToolKind.SET_DIRECTOR_STYLE,
             AiToolKind.SET_LAYER_PROPERTIES, AiToolKind.APPLY_LAYER_EFFECT, AiToolKind.SET_COLOR -> "Style"
             AiToolKind.ADD_PARTICLES, AiToolKind.ADD_ACTION_BURST, AiToolKind.ADD_TRANSITION -> "FX"
             AiToolKind.ADD_CYCLE_GUIDE, AiToolKind.APPLY_SQUASH_STRETCH, AiToolKind.ADD_KEYFRAME,
             AiToolKind.BRIDGE_LOOP, AiToolKind.COPY_FRAME_TO_ALL, AiToolKind.DUPLICATE_FRAME,
-            AiToolKind.PLAYBACK_CONTROL -> "Motion"
+            AiToolKind.PLAYBACK_CONTROL, AiToolKind.TRANSFORM_LAYER_FRAMES -> "Motion"
             AiToolKind.ADD_CAMERA_KEYFRAME -> "Camera"
             AiToolKind.ADD_SCENE, AiToolKind.SWITCH_SCENE, AiToolKind.SET_STORYBOARD_MARKERS,
             AiToolKind.RESIZE_TIMELINE -> "Scene"
@@ -266,6 +270,9 @@ data class AiToolCall(
     val textAnimation: String = "",
     val textLetterSpacing: Float = 0f,
     val playbackAction: String = "",   // PLAY|PAUSE|STOP|JUMP_FRAME|TOGGLE_LOOP|SET_FPS|TOGGLE_ONION|TOGGLE_CAMERA_PREVIEW
+    val endFrame: Int = -1,            // 0-based inclusive end frame for TRANSFORM_LAYER_FRAMES
+    val targetSurfaceY: Float? = null, // Normalized Y (0.1..0.96) to seat lowest frame contact point onto
+    val alignLayerName: String = "",   // Optional existing layer to seat onto a newly placed PLACE_STUDIO_PROP surface
 )
 
 /**

@@ -114,6 +114,7 @@ object AiAnimeBackdropEngine {
     private fun rectGrad(
         x1: Float, y1: Float, x2: Float, y2: Float,
         top: Long, bottom: Long, opacity: Float = 1f,
+        brush: BrushStyle = BrushStyle.DIGITAL_PEN,
     ) = StrokeElement(
         points = listOf(NormalizedPoint(x1, y1), NormalizedPoint(x2, y2)),
         colorArgb = top,
@@ -123,13 +124,13 @@ object AiAnimeBackdropEngine {
         shapeFilled = true,
         opacity = opacity.coerceIn(0.05f, 1f),
         strokeWidthNorm = 0.006f,
-        brushStyle = BrushStyle.AIRBRUSH_SOFT,
+        brushStyle = brush,
     )
 
     private fun ovalFill(
         x1: Float, y1: Float, x2: Float, y2: Float,
         color: Long, endColor: Long? = null, opacity: Float = 1f,
-        brush: BrushStyle = BrushStyle.AIRBRUSH_SOFT,
+        brush: BrushStyle = BrushStyle.DIGITAL_PEN,
     ) = StrokeElement(
         points = listOf(NormalizedPoint(x1, y1), NormalizedPoint(x2, y2)),
         colorArgb = color,
@@ -200,10 +201,10 @@ object AiAnimeBackdropEngine {
 
     private fun buildCloudPuff(cx: Float, cy: Float, w: Float, h: Float, topColor: Long, shadeColor: Long): List<StrokeElement> =
         listOf(
-            ovalFill(cx - w * 0.5f, cy - h * 0.1f, cx + w * 0.5f, cy + h * 0.45f, shadeColor, opacity = 0.78f),
-            ovalFill(cx - w * 0.42f, cy - h * 0.35f, cx - w * 0.02f, cy + h * 0.28f, topColor, opacity = 0.92f),
-            ovalFill(cx - w * 0.16f, cy - h * 0.58f, cx + w * 0.24f, cy + h * 0.24f, topColor, opacity = 0.95f),
-            ovalFill(cx + w * 0.08f, cy - h * 0.32f, cx + w * 0.46f, cy + h * 0.26f, topColor, opacity = 0.90f),
+            ovalFill(cx - w * 0.5f, cy - h * 0.1f, cx + w * 0.5f, cy + h * 0.45f, shadeColor, opacity = 0.85f, brush = BrushStyle.DIGITAL_PEN),
+            ovalFill(cx - w * 0.42f, cy - h * 0.35f, cx - w * 0.02f, cy + h * 0.28f, topColor, opacity = 0.94f, brush = BrushStyle.DIGITAL_PEN),
+            ovalFill(cx - w * 0.16f, cy - h * 0.58f, cx + w * 0.24f, cy + h * 0.24f, topColor, opacity = 0.96f, brush = BrushStyle.DIGITAL_PEN),
+            ovalFill(cx + w * 0.08f, cy - h * 0.32f, cx + w * 0.46f, cy + h * 0.26f, topColor, opacity = 0.92f, brush = BrushStyle.DIGITAL_PEN),
         )
 
     private fun buildOceanFjord(skyTop: Long, skyBottom: Long, sunColor: Long, rng: Random): List<StrokeElement> {
@@ -376,25 +377,59 @@ object AiAnimeBackdropEngine {
 
     private fun buildDojoInterior(wallTop: Long, woodColor: Long, glow: Long): List<StrokeElement> {
         val out = mutableListOf<StrokeElement>()
-        out.add(rectGrad(0.0f, 0.0f, 1.0f, 0.72f, wallTop, blendColor(wallTop, glow, 0.18f)))
-        // Shoji screen sliding panels
-        listOf(0.14f to 0.42f, 0.58f to 0.86f).forEach { (x1, x2) ->
-            out.add(rectGrad(x1, 0.14f, x2, 0.68f, glow, blendColor(glow, 0xFFD1A462L, 0.35f), opacity = 0.88f))
-            out.add(lineStroke(x1, 0.32f, x2, 0.32f, woodColor, width = 0.009f, opacity = 0.95f))
-            out.add(lineStroke(x1, 0.50f, x2, 0.50f, woodColor, width = 0.009f, opacity = 0.95f))
-            val mid = (x1 + x2) * 0.5f
-            out.add(lineStroke(mid, 0.14f, mid, 0.68f, woodColor, width = 0.009f, opacity = 0.95f))
+        val warmWall = blendColor(wallTop, glow, 0.22f)
+        val darkBeam = blendColor(woodColor, 0xFF140B08L, 0.55f)
+        val floorLight = blendColor(woodColor, 0xFFB07D52L, 0.32f)
+        val floorDark = blendColor(woodColor, 0xFF2B180EL, 0.58f)
+        // Rich plaster wall base
+        out.add(rectGrad(0.0f, 0.0f, 1.0f, 0.72f, wallTop, warmWall))
+        // Recessed timber framing behind shoji screens
+        listOf(0.11f to 0.45f, 0.55f to 0.89f).forEach { (x1, x2) ->
+            out.add(rectGrad(x1, 0.12f, x2, 0.69f, darkBeam, woodColor))
+            // Soft outer glow wash from backlit shoji paper
+            out.add(ovalFill(x1 - 0.04f, 0.10f, x2 + 0.04f, 0.72f, glow, opacity = 0.20f, brush = BrushStyle.AIRBRUSH_SOFT))
+            // Crisp backlit rice-paper sliding screens with warm top-to-bottom tint
+            val px1 = x1 + 0.02f
+            val px2 = x2 - 0.02f
+            out.add(rectGrad(px1, 0.14f, px2, 0.67f, blendColor(glow, 0xFFFFFFFFL, 0.26f), blendColor(glow, 0xFFD9A35FL, 0.38f)))
+            // Shoji lattice mullions (horizontal + vertical)
+            listOf(0.27f, 0.40f, 0.53f).forEach { my ->
+                out.add(lineStroke(px1, my, px2, my, woodColor, width = 0.007f, opacity = 0.92f, brush = BrushStyle.DIGITAL_PEN))
+            }
+            val mid = (px1 + px2) * 0.5f
+            val q1 = (px1 + mid) * 0.5f
+            val q3 = (mid + px2) * 0.5f
+            listOf(q1, mid, q3).forEach { mx ->
+                out.add(lineStroke(mx, 0.14f, mx, 0.67f, woodColor, width = if (mx == mid) 0.010f else 0.006f, opacity = 0.92f, brush = BrushStyle.DIGITAL_PEN))
+            }
+            // Lower kick panel
+            out.add(rectGrad(px1, 0.58f, px2, 0.67f, blendColor(woodColor, 0xFF281810L, 0.28f), darkBeam))
         }
-        // Dark timber pillars & ceiling beam
-        out.add(rectGrad(0.0f, 0.0f, 1.0f, 0.12f, 0xFF1F1411L, woodColor))
-        listOf(0.0f to 0.12f, 0.44f to 0.56f, 0.88f to 1.0f).forEach { (x1, x2) ->
-            out.add(rectGrad(x1, 0.08f, x2, 0.72f, 0xFF2B1B15L, woodColor))
+        // Overhead timber ceiling lintel & highlight lip
+        out.add(rectGrad(0.0f, 0.0f, 1.0f, 0.12f, darkBeam, woodColor))
+        out.add(lineStroke(0.0f, 0.12f, 1.0f, 0.12f, blendColor(woodColor, glow, 0.32f), width = 0.005f, opacity = 0.72f, brush = BrushStyle.DIGITAL_PEN))
+        // Vertical structural timber pillars with side shading
+        listOf(0.0f to 0.11f, 0.45f to 0.55f, 0.89f to 1.0f).forEach { (x1, x2) ->
+            out.add(rectGrad(x1, 0.08f, x2, 0.72f, darkBeam, woodColor))
+            out.add(lineStroke(x1 + 0.015f, 0.11f, x1 + 0.015f, 0.70f, blendColor(woodColor, glow, 0.28f), width = 0.004f, opacity = 0.45f, brush = BrushStyle.DIGITAL_PEN))
         }
-        // Perspective wooden dojo floor
-        out.add(rectGrad(0.0f, 0.70f, 1.0f, 1.0f, 0xFF754E34L, 0xFF3E2618L))
-        listOf(0.15f, 0.32f, 0.50f, 0.68f, 0.85f).forEach { fx ->
-            val targetX = 0.5f + (fx - 0.5f) * 1.45f
-            out.add(lineStroke(fx, 0.71f, targetX.coerceIn(0.02f, 0.98f), 0.99f, 0xFF2B180EL, width = 0.006f, opacity = 0.55f))
+        // Warm wooden baseboard molding along wall-floor junction
+        out.add(rectGrad(0.0f, 0.67f, 1.0f, 0.72f, woodColor, darkBeam))
+        // Rich perspective wooden floor with vertical depth gradient
+        out.add(rectGrad(0.0f, 0.72f, 1.0f, 1.0f, floorLight, floorDark))
+        // Soft sunlit floor bounce pools beneath both shoji windows
+        out.add(ovalFill(0.10f, 0.72f, 0.46f, 0.90f, glow, opacity = 0.18f, brush = BrushStyle.AIRBRUSH_SOFT))
+        out.add(ovalFill(0.54f, 0.72f, 0.90f, 0.90f, glow, opacity = 0.18f, brush = BrushStyle.AIRBRUSH_SOFT))
+        // Subtle ambient occlusion strip where wall meets floor
+        out.add(rectGrad(0.0f, 0.72f, 1.0f, 0.77f, 0xFF1A0F09L, 0xFF1A0F09L, opacity = 0.45f, brush = BrushStyle.AIRBRUSH_SOFT))
+        // Perspective floor plank seams
+        listOf(0.12f, 0.26f, 0.40f, 0.50f, 0.60f, 0.74f, 0.88f).forEach { fx ->
+            val targetX = 0.5f + (fx - 0.5f) * 1.55f
+            out.add(lineStroke(fx, 0.725f, targetX.coerceIn(0.01f, 0.99f), 0.995f, darkBeam, width = 0.005f, opacity = 0.52f, brush = BrushStyle.DIGITAL_PEN))
+        }
+        // Cross plank joints for realism
+        listOf(0.80f, 0.90f).forEach { jy ->
+            out.add(lineStroke(0.01f, jy, 0.99f, jy, darkBeam, width = 0.003f, opacity = 0.26f, brush = BrushStyle.DIGITAL_PEN))
         }
         return out
     }

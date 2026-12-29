@@ -382,6 +382,7 @@ data class NormalizedPoint(
     val x: Float,
     val y: Float,
     val pressure: Float = 1f,
+    val pointId: String = "",
 )
 
 data class StrokeElement(

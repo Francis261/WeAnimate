@@ -126,12 +126,19 @@ internal object AiArtistRoadmapToolOps {
             ArtistNativeToolKind.CREATE_ANIMATION_CLIP -> {
                 val action = runCatching { ClipActionType.valueOf(call.clipActionType.uppercase()) }
                     .getOrDefault(ClipActionType.CUSTOM)
+                val sk = ctx.project.skeletons.firstOrNull()
+                val clipDur = if (action == ClipActionType.WALK) {
+                    if (call.frameCount in 8..60) call.frameCount else ctx.project.frameCount.coerceIn(12, 24)
+                } else {
+                    ((if (call.endFrameIndex >= fi) call.endFrameIndex else ctx.project.frameCount - 1) - fi + 1).coerceAtLeast(1)
+                }
                 val clip = if (action == ClipActionType.WALK) {
                     MotionAnalysisEngine.createWalkCycleClip(
                         name = call.clipName.ifBlank { "Walk Cycle" }.take(32),
                         startFrame = fi,
-                        frameCount = if (call.frameCount in 8..60) call.frameCount else ctx.project.frameCount,
+                        frameCount = clipDur,
                         fps = if (call.fps in 4..30) call.fps else ctx.project.fps,
+                        skeletonId = sk?.id,
                     )
                 } else {
                     val endF = (if (call.endFrameIndex >= fi) call.endFrameIndex else ctx.project.frameCount - 1)
@@ -143,10 +150,42 @@ internal object AiArtistRoadmapToolOps {
                         endFrame = endF,
                         fps = if (call.fps in 4..30) call.fps else ctx.project.fps,
                         loop = action in setOf(ClipActionType.IDLE, ClipActionType.WALK, ClipActionType.RUN),
+                        skeletonId = sk?.id,
                     )
                 }
-                ctx.project = ctx.project.copy(animationClips = ctx.project.animationClips + clip)
-                ctx.applied.add("Created clip \"${clip.name}\" (F${clip.startFrame + 1}–F${clip.endFrame + 1})")
+                val neededFrames = (clip.endFrame + 1).coerceAtLeast(ctx.project.frameCount)
+                val expandedLayers = if (neededFrames > ctx.project.frameCount) {
+                    ctx.project.layers.map { layer ->
+                        if (layer.frames.size >= neededFrames) layer
+                        else layer.copy(
+                            frames = layer.frames + List(neededFrames - layer.frames.size) { com.example.data.model.FrameData() }
+                        )
+                    }
+                } else {
+                    ctx.project.layers
+                }
+                var poseCount = 0
+                val updatedSkeletons = if (action == ClipActionType.WALK && sk != null) {
+                    val walkKeys = MotionAnalysisEngine.generateWalkCyclePoseKeyframes(sk, clip.startFrame, clipDur)
+                    poseCount = walkKeys.size
+                    val walkFrames = walkKeys.map { it.frameIndex }.toSet()
+                    val merged = (sk.poseKeyframes.filterNot { it.frameIndex in walkFrames } + walkKeys).sortedBy { it.frameIndex }
+                    val posed = SkeletonEngine.evaluateSkeletonAtFrame(sk.copy(poseKeyframes = merged), fi)
+                    ctx.project.skeletons.mapIndexed { idx, s -> if (idx == 0) posed else s }
+                } else {
+                    ctx.project.skeletons
+                }
+                ctx.project = ctx.project.copy(
+                    frameCount = neededFrames,
+                    layers = expandedLayers,
+                    skeletons = updatedSkeletons,
+                    animationClips = ctx.project.animationClips + clip,
+                )
+                val poseNote = if (action == ClipActionType.WALK) {
+                    if (poseCount > 0) " with $poseCount pose keyframes & foot contacts"
+                    else " (markers only — add a rig for auto-animated poses)"
+                } else ""
+                ctx.applied.add("Created clip \"${clip.name}\" (F${clip.startFrame + 1}–F${clip.endFrame + 1})$poseNote")
             }
 
             ArtistNativeToolKind.ANALYZE_MOTION -> {

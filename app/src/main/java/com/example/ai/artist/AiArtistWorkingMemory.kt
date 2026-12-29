@@ -110,6 +110,7 @@ object AiArtistWorkingMemory {
         if (state.fallbackNotice != null) o.put("fallbackNotice", state.fallbackNotice)
         o.put("lastInspectionMode", state.lastInspectionMode.name)
         o.put("lastInspectionLabel", state.lastInspectionLabel)
+        o.put("lastQcDocumentRevision", state.lastQcDocumentRevision)
         o.put("isPaused", state.isPaused)
         o.put("isStopped", state.isStopped)
         o.put("isCompleted", state.isCompleted)
@@ -206,6 +207,7 @@ object AiArtistWorkingMemory {
             fallbackNotice = o.optString("fallbackNotice", "").takeIf { it.isNotBlank() },
             lastInspectionMode = runCatching { ArtistViewportMode.valueOf(o.optString("lastInspectionMode")) }.getOrDefault(ArtistViewportMode.FULL_CANVAS),
             lastInspectionLabel = o.optString("lastInspectionLabel", "Full Canvas"),
+            lastQcDocumentRevision = o.optLong("lastQcDocumentRevision", -1L),
             isPaused = o.optBoolean("isPaused", false),
             isStopped = o.optBoolean("isStopped", false),
             isCompleted = o.optBoolean("isCompleted", false),

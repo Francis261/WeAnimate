@@ -231,7 +231,7 @@ object RigWeightBrushEngine {
         )
 
         val bones = listOf(
-            bone("root_hips", "Hips", null, listOf("spine", "l_thigh", "r_thigh"), hipX, hipY, -90f, 0.05f, -45f, 45f, 0xFFFF1F71L),
+            bone("root_hips", "Hips", null, listOf("spine", "l_thigh", "r_thigh"), hipX, hipY, -90f, 0.05f, -135f, -45f, 0xFFFF1F71L),
             bone("spine", "Spine", "root_hips", listOf("chest"), rot = 0f, len = 0.08f, minR = -40f, maxR = 40f, color = 0xFFFF66A1L),
             bone("chest", "Chest", "spine", listOf("neck", "l_upper_arm", "r_upper_arm"), rot = 0f, len = 0.08f, minR = -35f, maxR = 35f, color = 0xFF3E95FFL),
             bone("neck", "Neck", "chest", listOf("head"), rot = 0f, len = 0.035f, minR = -45f, maxR = 45f, color = 0xFF7AD7F0L),
@@ -259,10 +259,10 @@ object RigWeightBrushEngine {
         )
 
         val ikTargets = listOf(
-            IkTarget(id = "ik_l_hand", name = "L Hand IK", endBoneId = "l_forearm", targetX = hipX - 0.14f, targetY = hipY - 0.02f, bendClockwise = false, enabled = false),
-            IkTarget(id = "ik_r_hand", name = "R Hand IK", endBoneId = "r_forearm", targetX = hipX + 0.14f, targetY = hipY - 0.02f, bendClockwise = true, enabled = false),
-            IkTarget(id = "ik_l_foot", name = "L Foot IK", endBoneId = "l_shin", targetX = hipX - 0.05f, targetY = (hipY + 0.24f).coerceAtMost(0.95f), bendClockwise = true, enabled = false, planted = true),
-            IkTarget(id = "ik_r_foot", name = "R Foot IK", endBoneId = "r_shin", targetX = hipX + 0.05f, targetY = (hipY + 0.24f).coerceAtMost(0.95f), bendClockwise = false, enabled = false, planted = true),
+            IkTarget(id = "ik_l_hand", name = "L Hand IK", endBoneId = "l_forearm", targetX = hipX - 0.14f, targetY = hipY - 0.02f, poleX = hipX - 0.24f, poleY = hipY - 0.10f, bendClockwise = false, enabled = false),
+            IkTarget(id = "ik_r_hand", name = "R Hand IK", endBoneId = "r_forearm", targetX = hipX + 0.14f, targetY = hipY - 0.02f, poleX = hipX + 0.24f, poleY = hipY - 0.10f, bendClockwise = true, enabled = false),
+            IkTarget(id = "ik_l_foot", name = "L Foot IK", endBoneId = "l_shin", targetX = hipX - 0.05f, targetY = (hipY + 0.24f).coerceAtMost(0.95f), poleX = hipX + 0.14f, poleY = hipY + 0.12f, bendClockwise = true, enabled = false, planted = true),
+            IkTarget(id = "ik_r_foot", name = "R Foot IK", endBoneId = "r_shin", targetX = hipX + 0.05f, targetY = (hipY + 0.24f).coerceAtMost(0.95f), poleX = hipX - 0.14f, poleY = hipY + 0.12f, bendClockwise = false, enabled = false, planted = true),
         )
 
         return SkeletonData(

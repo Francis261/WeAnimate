@@ -7,8 +7,8 @@ import com.example.ai.ExternalAiChatClient
 import kotlinx.coroutines.CancellationException
 
 /**
- * Unified native AI Artist adapter for OpenAI-compatible providers (OpenAI, Ollama,
- * NVIDIA NIM, Grok, OpenRouter, custom HTTPS endpoints) and Anthropic Claude (M8 / Phase E1).
+ * Unified native AI Artist adapter for OpenAI-compatible HTTPS endpoints (OpenAI,
+ * NVIDIA NIM, Grok, OpenRouter, custom OpenAI-compatible servers) and Anthropic Claude (M8 / Phase E1).
  *
  * Guarantees provider parity:
  * - Uses the exact same [AiArtistSystemPrompts], [ArtistPlanResponse], [ArtistStepResponse],
@@ -52,7 +52,8 @@ class ExternalToolCallingArtistProvider(
             appendLine()
             appendLine(studioSnapshot)
             appendLine()
-            appendLine("Return ONLY a valid JSON object matching the planner schema (no markdown fences).")
+            appendLine("Return ONLY a valid JSON object matching this exact schema (no markdown fences):")
+            appendLine("""{"mainObjective":"...","styleNotes":"...","paletteHexes":["#16161D"],"completionCriteria":["..."],"summary":"...","stages":[{"title":"...","layerRole":"BACKGROUND|SKETCH|LINE_ART|BASE_COLOR|SHADING|HIGHLIGHTS|DETAILS|FX|POLISH","targetLayerName":"...","goal":"..."}]}""")
         }
         val vision = if (config.supportsVision) canvasBitmap else null
         val raw = try {
@@ -79,7 +80,8 @@ class ExternalToolCallingArtistProvider(
             if (!config.supportsVision) {
                 appendLine("NOTE: Vision is disabled for this model; rely strictly on STUDIO_STATE coordinates and structured feedback.")
             }
-            appendLine("Return ONLY a valid JSON object matching the step tool schema (no markdown fences).")
+            appendLine("Return ONLY a valid JSON object matching this exact schema (no markdown fences). Put ALL tool invocations in the \"tools\" array:")
+            appendLine("""{"observation":"...","critique":"...","detectedIssues":[],"correctionsNote":"","decisionNote":"","stageComplete":false,"taskFinished":false,"tools":[{"tool":"DRAW_ELEMENTS","layerName":"Hero","elements":[{"shape":"PATH","colorHex":"#16161D","brushStyle":"G_PEN","filled":false,"strokeWidth":0.012,"points":[{"x":0.3,"y":0.4},{"x":0.5,"y":0.6}]}]}]}""")
         }
         val vision = if (config.supportsVision) canvasBitmap else null
         val raw = try {

@@ -64,6 +64,8 @@ fun EditorViewModel.updateIkTargetAndSolve(
     targetY: Float? = null,
     bendClockwise: Boolean? = null,
     enabled: Boolean? = null,
+    poleX: Float? = null,
+    poleY: Float? = null,
 ) {
     commitMutation(recordUndo = false, historyLabel = "Solve IK") { project ->
         project.copy(
@@ -77,6 +79,8 @@ fun EditorViewModel.updateIkTargetAndSolve(
                             targetY = targetY?.takeIf { it.isFinite() }?.coerceIn(0.02f, 0.98f) ?: t.targetY,
                             bendClockwise = bendClockwise ?: t.bendClockwise,
                             enabled = enabled ?: t.enabled,
+                            poleX = poleX?.takeIf { it.isFinite() }?.coerceIn(0.02f, 0.98f) ?: t.poleX,
+                            poleY = poleY?.takeIf { it.isFinite() }?.coerceIn(0.02f, 0.98f) ?: t.poleY,
                         )
                     }
                     SkeletonEngine.applyIkTargets(sk.copy(ikTargets = nextTargets)).first
@@ -276,15 +280,23 @@ fun EditorViewModel.updateSelectedElementSemantics(
 
 fun EditorViewModel.createClipPreset(actionType: ClipActionType) {
     val fi = uiState.value.currentFrameIndex
+    var generatedPoseCount = 0
+    var hasSkeleton = false
     commitMutation(historyLabel = "Create ${actionType.label} clip") { project ->
-        val skId = project.skeletons.firstOrNull()?.id
+        val sk = project.skeletons.firstOrNull()
+        hasSkeleton = sk != null
+        val clipDuration = if (actionType == ClipActionType.WALK) {
+            project.frameCount.coerceIn(12, 24)
+        } else {
+            (project.frameCount - fi).coerceAtLeast(1)
+        }
         val clip = if (actionType == ClipActionType.WALK) {
             MotionAnalysisEngine.createWalkCycleClip(
                 name = "Walk Cycle ${project.animationClips.size + 1}",
                 startFrame = fi,
-                frameCount = project.frameCount.coerceIn(8, 24),
+                frameCount = clipDuration,
                 fps = project.fps,
-                skeletonId = skId,
+                skeletonId = sk?.id,
             )
         } else {
             AnimationClip(
@@ -294,10 +306,48 @@ fun EditorViewModel.createClipPreset(actionType: ClipActionType) {
                 endFrame = (project.frameCount - 1).coerceAtLeast(fi),
                 fps = project.fps,
                 loop = actionType in setOf(ClipActionType.IDLE, ClipActionType.RUN),
-                skeletonId = skId,
+                skeletonId = sk?.id,
             )
         }
-        project.copy(animationClips = project.animationClips + clip)
+        val neededFrames = (clip.endFrame + 1).coerceAtLeast(project.frameCount)
+        val expandedLayers = if (neededFrames > project.frameCount) {
+            project.layers.map { layer ->
+                if (layer.frames.size >= neededFrames) layer
+                else layer.copy(
+                    frames = layer.frames + List(neededFrames - layer.frames.size) { com.example.data.model.FrameData() }
+                )
+            }
+        } else {
+            project.layers
+        }
+        val updatedSkeletons = if (actionType == ClipActionType.WALK && sk != null) {
+            val walkKeys = MotionAnalysisEngine.generateWalkCyclePoseKeyframes(
+                skeleton = sk,
+                startFrame = clip.startFrame,
+                frameCount = clipDuration,
+            )
+            generatedPoseCount = walkKeys.size
+            val walkFrames = walkKeys.map { it.frameIndex }.toSet()
+            val mergedKeys = (sk.poseKeyframes.filterNot { it.frameIndex in walkFrames } + walkKeys)
+                .sortedBy { it.frameIndex }
+            val updatedSk = SkeletonEngine.evaluateSkeletonAtFrame(sk.copy(poseKeyframes = mergedKeys), fi)
+            project.skeletons.mapIndexed { idx, s -> if (idx == 0) updatedSk else s }
+        } else {
+            project.skeletons
+        }
+        project.copy(
+            frameCount = neededFrames,
+            layers = expandedLayers,
+            skeletons = updatedSkeletons,
+            animationClips = project.animationClips + clip,
+        )
+    }
+    if (actionType == ClipActionType.WALK) {
+        if (hasSkeleton && generatedPoseCount > 0) {
+            showStatus("Walk cycle created with $generatedPoseCount real pose keyframes & foot contacts.")
+        } else {
+            showStatus("Walk markers created only (no rig). Add a Humanoid rig to auto-animate poses.")
+        }
     }
 }
 
@@ -358,4 +408,68 @@ private fun findElementInCurrentFrame(
     return project.layers.firstNotNullOfOrNull { layer ->
         layer.frames.getOrNull(frameIdx)?.elements?.firstOrNull { it.id == elementId }
     }
+}
+
+/**
+ * In-process session holder for the authenticated project-scoped [com.example.ai.artist.StudioToolBridge].
+ * Zero unauthenticated network listeners are opened.
+ */
+object StudioBridgeRuntime {
+    @Volatile
+    var activeSession: com.example.ai.artist.StudioBridgeSession? = null
+}
+
+fun EditorViewModel.createLocalBridgeSession(): com.example.ai.artist.StudioBridgeSession? {
+    val proj = uiState.value.project ?: return null
+    val session = com.example.ai.artist.StudioToolBridge.createSession(projectId = proj.id)
+    StudioBridgeRuntime.activeSession = session
+    showStatus("Local agent bridge session active for \"${proj.title}\" (30m TTL).")
+    return session
+}
+
+fun EditorViewModel.revokeLocalBridgeSession() {
+    StudioBridgeRuntime.activeSession = StudioBridgeRuntime.activeSession?.let {
+        com.example.ai.artist.StudioToolBridge.revokeSession(it)
+    }
+    showStatus("Local agent bridge session revoked.")
+}
+
+fun EditorViewModel.cancelLocalBridgeSession() {
+    StudioBridgeRuntime.activeSession = StudioBridgeRuntime.activeSession?.let {
+        com.example.ai.artist.StudioToolBridge.cancelSession(it)
+    }
+    showStatus("Local agent bridge session cancelled.")
+}
+
+/**
+ * Production entry point connecting callers to [com.example.ai.artist.StudioToolBridge.dispatchWithSession].
+ * Every accepted mutation flows through [commitMutation] so full Undo/Redo and autosave apply identically.
+ */
+fun EditorViewModel.dispatchBridgeCommand(
+    request: com.example.ai.artist.StudioBridgeRequest,
+    sessionOverride: com.example.ai.artist.StudioBridgeSession? = null,
+    bridgeEnabled: Boolean = true,
+    nowMs: Long = System.currentTimeMillis(),
+): com.example.ai.artist.StudioBridgeResponse {
+    val st = uiState.value
+    val project = st.project ?: return com.example.ai.artist.StudioBridgeResponse(
+        ok = false,
+        command = request.command,
+        message = "No active project open.",
+    )
+    val session = sessionOverride ?: StudioBridgeRuntime.activeSession
+    val resp = com.example.ai.artist.StudioToolBridge.dispatchWithSession(
+        project = project,
+        request = request,
+        session = session,
+        bridgeEnabled = bridgeEnabled,
+        activeFrameIndex = st.currentFrameIndex,
+        activeLayerIndex = st.activeLayerIndex,
+        nowMs = nowMs,
+    )
+    val updated = resp.updatedProject
+    if (resp.ok && updated != null && updated != project) {
+        commitMutation(recordUndo = true, historyLabel = "Bridge: ${resp.command}") { updated }
+    }
+    return resp
 }

@@ -74,6 +74,19 @@ fun findNearestIkTargetId(
     .minByOrNull { it.second }
     ?.first
 
+/** Pure hit-test helper: returns nearest IK pole-vector handle target ID within normalized radius, or null. */
+fun findNearestPoleTargetId(
+    skeleton: SkeletonData,
+    normX: Float,
+    normY: Float,
+    maxDistNorm: Float = 0.11f,
+): String? = skeleton.ikTargets
+    .filter { it.enabled }
+    .map { it.id to hypot(it.poleX - normX, it.poleY - normY) }
+    .filter { it.second <= maxDistNorm }
+    .minByOrNull { it.second }
+    ?.first
+
 /** Pure hit-test helper: returns nearest control-point index within normalized radius, or null. */
 fun findNearestControlPointIndex(
     element: StrokeElement,
@@ -125,6 +138,7 @@ internal fun InteractiveRigTouchStage(
     brushMode: WeightBrushMode,
     brushStrength: Float,
     onDragIkTarget: (targetId: String, x: Float, y: Float) -> Unit,
+    onDragPoleVector: (targetId: String, poleX: Float, poleY: Float) -> Unit = { _, _, _ -> },
     onPaintWeightAt: (centerX: Float, centerY: Float) -> Unit,
 ) {
     val backdrop = rememberFrameBackdropBitmap(project, currentFrameIndex)
@@ -132,6 +146,7 @@ internal fun InteractiveRigTouchStage(
     val (_, ikReach) = remember(skeleton) { SkeletonEngine.applyIkTargets(skeleton) }
     var touchMode by remember { mutableStateOf(RigTouchMode.POSE_IK) }
     var activeIkId by remember(skeleton.id) { mutableStateOf<String?>(null) }
+    var draggingPole by remember(skeleton.id) { mutableStateOf(false) }
     var lastBrushPos by remember { mutableStateOf<Offset?>(null) }
     val weightBinding = remember(skeleton, selectedElement?.id) {
         selectedElement?.let { el -> skeleton.skinBindings.firstOrNull { it.elementId == el.id } }
@@ -154,7 +169,7 @@ internal fun InteractiveRigTouchStage(
                 )
             }
             Text(
-                text = if (touchMode == RigTouchMode.POSE_IK) "Drag cyan ring" else "Tap/drag artwork",
+                text = if (touchMode == RigTouchMode.POSE_IK) "Drag cyan ring / yellow pole" else "Tap/drag artwork",
                 color = TextSecondary,
                 fontSize = 10.sp,
                 fontFamily = MonoFontFamily,
@@ -176,10 +191,18 @@ internal fun InteractiveRigTouchStage(
                             lastBrushPos = Offset(nx, ny)
                             onPaintWeightAt(nx, ny)
                         } else if (touchMode == RigTouchMode.POSE_IK) {
-                            val hit = findNearestIkTargetId(skeleton, nx, ny)
-                            if (hit != null) {
-                                activeIkId = hit
-                                onDragIkTarget(hit, nx, ny)
+                            val poleHit = findNearestPoleTargetId(skeleton, nx, ny, maxDistNorm = 0.09f)
+                            if (poleHit != null) {
+                                activeIkId = poleHit
+                                draggingPole = true
+                                onDragPoleVector(poleHit, nx, ny)
+                            } else {
+                                val hit = findNearestIkTargetId(skeleton, nx, ny)
+                                if (hit != null) {
+                                    activeIkId = hit
+                                    draggingPole = false
+                                    onDragIkTarget(hit, nx, ny)
+                                }
                             }
                         }
                     }
@@ -190,21 +213,38 @@ internal fun InteractiveRigTouchStage(
                             val nx = (start.x / size.width.coerceAtLeast(1)).coerceIn(0.02f, 0.98f)
                             val ny = (start.y / size.height.coerceAtLeast(1)).coerceIn(0.02f, 0.98f)
                             if (touchMode == RigTouchMode.POSE_IK) {
-                                activeIkId = findNearestIkTargetId(skeleton, nx, ny, maxDistNorm = 0.2f)
+                                val poleHit = findNearestPoleTargetId(skeleton, nx, ny, maxDistNorm = 0.11f)
+                                if (poleHit != null) {
+                                    activeIkId = poleHit
+                                    draggingPole = true
+                                } else {
+                                    activeIkId = findNearestIkTargetId(skeleton, nx, ny, maxDistNorm = 0.2f)
+                                    draggingPole = false
+                                }
                             } else if (selectedElement != null && selectedBoneId.isNotBlank()) {
                                 lastBrushPos = Offset(nx, ny)
                                 onPaintWeightAt(nx, ny)
                             }
                         },
-                        onDragEnd = { activeIkId = null },
-                        onDragCancel = { activeIkId = null },
+                        onDragEnd = {
+                            activeIkId = null
+                            draggingPole = false
+                        },
+                        onDragCancel = {
+                            activeIkId = null
+                            draggingPole = false
+                        },
                         onDrag = { change, _ ->
                             change.consume()
                             val nx = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0.02f, 0.98f)
                             val ny = (change.position.y / size.height.coerceAtLeast(1)).coerceIn(0.02f, 0.98f)
                             if (touchMode == RigTouchMode.POSE_IK) {
                                 val targetId = activeIkId ?: return@detectDragGestures
-                                onDragIkTarget(targetId, nx, ny)
+                                if (draggingPole) {
+                                    onDragPoleVector(targetId, nx, ny)
+                                } else {
+                                    onDragIkTarget(targetId, nx, ny)
+                                }
                             } else if (selectedElement != null && selectedBoneId.isNotBlank()) {
                                 lastBrushPos = Offset(nx, ny)
                                 onPaintWeightAt(nx, ny)
@@ -260,11 +300,35 @@ internal fun InteractiveRigTouchStage(
                     )
                 }
 
-                // IK target rings
+                // IK target rings + pole-vector diamond handles
                 skeleton.ikTargets.filter { it.enabled }.forEach { target ->
                     val center = Offset(target.targetX * w, target.targetY * h)
+                    val pole = Offset(target.poleX * w, target.poleY * h)
+                    val endPose = worldPoses[target.endBoneId]
+                    val midJoint = endPose?.let { Offset(it.startX * w, it.startY * h) } ?: center
                     val reachable = ikReach[target.id] ?: true
                     val ringColor = if (reachable) Color(0xFF00E5A3) else StudioError
+
+                    // Pole connector & yellow diamond handle
+                    val poleColor = Color(0xFFFFD166)
+                    drawLine(
+                        color = poleColor.copy(alpha = 0.5f),
+                        start = midJoint,
+                        end = pole,
+                        strokeWidth = 2f,
+                    )
+                    val d = 11f
+                    val diamond = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(pole.x, pole.y - d)
+                        lineTo(pole.x + d, pole.y)
+                        lineTo(pole.x, pole.y + d)
+                        lineTo(pole.x - d, pole.y)
+                        close()
+                    }
+                    drawPath(path = diamond, color = poleColor.copy(alpha = 0.85f))
+                    drawPath(path = diamond, color = Color(0xFF12141C), style = Stroke(width = 2f))
+
+                    // End-effector IK ring
                     drawCircle(color = ringColor.copy(alpha = 0.25f), radius = 22f, center = center)
                     drawCircle(color = ringColor, radius = 16f, center = center, style = Stroke(width = 3.5f))
                 }

@@ -2,9 +2,11 @@ package com.example.engine
 
 import com.example.data.model.BoneData
 import com.example.data.model.BoneInfluence
+import com.example.data.model.BonePoseKeyframe
 import com.example.data.model.BoneTransform
 import com.example.data.model.ElementSkinBinding
 import com.example.data.model.IkTarget
+import com.example.data.model.KeyframeEasing
 import com.example.data.model.NormalizedPoint
 import com.example.data.model.RigidAttachment
 import com.example.data.model.SkeletonData
@@ -33,6 +35,9 @@ data class TwoBoneIkResult(
     val endY: Float,
     val isReachable: Boolean,
     val clampedDistance: Float,
+    val usedPoleVector: Boolean = false,
+    val wasJointClamped: Boolean = false,
+    val chosenBendClockwise: Boolean = true,
 )
 
 data class SkeletonValidationResult(
@@ -256,37 +261,63 @@ object SkeletonEngine {
         upperMaxDeg: Float = 180f,
         lowerMinDeg: Float = -180f,
         lowerMaxDeg: Float = 180f,
+        poleX: Float? = null,
+        poleY: Float? = null,
     ): TwoBoneIkResult {
-        val l1 = upperLength.coerceAtLeast(0.001f)
-        val l2 = lowerLength.coerceAtLeast(0.001f)
-        val dx = targetX - rootX
-        val dy = targetY - rootY
+        val l1 = upperLength.takeIf { it.isFinite() }?.coerceAtLeast(0.001f) ?: 0.001f
+        val l2 = lowerLength.takeIf { it.isFinite() }?.coerceAtLeast(0.001f) ?: 0.001f
+        val safeRootX = rootX.takeIf { it.isFinite() } ?: 0.5f
+        val safeRootY = rootY.takeIf { it.isFinite() } ?: 0.5f
+        val safeTargetX = targetX.takeIf { it.isFinite() } ?: (safeRootX + l1)
+        val safeTargetY = targetY.takeIf { it.isFinite() } ?: safeRootY
+        val dx = safeTargetX - safeRootX
+        val dy = safeTargetY - safeRootY
         val rawDist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
         val maxReach = l1 + l2 - 0.0005f
         val minReach = kotlin.math.abs(l1 - l2) + 0.0005f
         val isReachable = rawDist in minReach..maxReach
         val d = rawDist.coerceIn(minReach, maxReach)
 
-        val dirAngle = atan2(dy.toDouble(), dx.toDouble()).toFloat()
+        val dirAngle = if (rawDist > 1e-6f) atan2(dy.toDouble(), dx.toDouble()).toFloat() else 0f
         val cosA = (((l1 * l1) + (d * d) - (l2 * l2)) / (2f * l1 * d)).coerceIn(-1f, 1f)
         val cosB = (((l1 * l1) + (l2 * l2) - (d * d)) / (2f * l1 * l2)).coerceIn(-1f, 1f)
         val angleA = acos(cosA)
         val angleB = acos(cosB)
 
-        val sign = if (bendClockwise) 1f else -1f
+        // P0.1: Select bend side using pole vector when valid and off-axis; fall back to bendClockwise.
+        var usedPole = false
+        var chosenCw = bendClockwise
+        if (poleX != null && poleY != null && poleX.isFinite() && poleY.isFinite()) {
+            val midCwAngle = dirAngle - angleA
+            val midCcwAngle = dirAngle + angleA
+            val midCwX = safeRootX + cos(midCwAngle) * l1
+            val midCwY = safeRootY + sin(midCwAngle) * l1
+            val midCcwX = safeRootX + cos(midCcwAngle) * l1
+            val midCcwY = safeRootY + sin(midCcwAngle) * l1
+            val distCw = hypot((poleX - midCwX).toDouble(), (poleY - midCwY).toDouble())
+            val distCcw = hypot((poleX - midCcwX).toDouble(), (poleY - midCcwY).toDouble())
+            if (kotlin.math.abs(distCw - distCcw) > 1e-4) {
+                chosenCw = distCw < distCcw
+                usedPole = true
+            }
+        }
+
+        val sign = if (chosenCw) 1f else -1f
         val upperWorldRad = dirAngle - sign * angleA
         val lowerRelRad = sign * (PI.toFloat() - angleB)
 
-        val upperLocalRaw = (upperWorldRad * (180f / PI.toFloat())) - parentWorldRotDeg
-        val lowerLocalRaw = lowerRelRad * (180f / PI.toFloat())
+        val upperLocalRaw = normalizeSignedDeg((upperWorldRad * (180f / PI.toFloat())) - parentWorldRotDeg)
+        val lowerLocalRaw = normalizeSignedDeg(lowerRelRad * (180f / PI.toFloat()))
 
-        val upperLocal = normalizeSignedDeg(upperLocalRaw).coerceIn(upperMinDeg, upperMaxDeg)
-        val lowerLocal = normalizeSignedDeg(lowerLocalRaw).coerceIn(lowerMinDeg, lowerMaxDeg)
+        val upperLocal = wrapIntoConstraintRange(upperLocalRaw, upperMinDeg, upperMaxDeg)
+        val lowerLocal = wrapIntoConstraintRange(lowerLocalRaw, lowerMinDeg, lowerMaxDeg)
+        val wasJointClamped = kotlin.math.abs(normalizeSignedDeg(upperLocal - upperLocalRaw)) > 0.05f ||
+            kotlin.math.abs(normalizeSignedDeg(lowerLocal - lowerLocalRaw)) > 0.05f
 
         val finalUpperWorld = (parentWorldRotDeg + upperLocal) * (PI.toFloat() / 180f)
         val finalLowerWorld = (parentWorldRotDeg + upperLocal + lowerLocal) * (PI.toFloat() / 180f)
-        val endX = rootX + cos(finalUpperWorld) * l1 + cos(finalLowerWorld) * l2
-        val endY = rootY + sin(finalUpperWorld) * l1 + sin(finalLowerWorld) * l2
+        val endX = safeRootX + cos(finalUpperWorld) * l1 + cos(finalLowerWorld) * l2
+        val endY = safeRootY + sin(finalUpperWorld) * l1 + sin(finalLowerWorld) * l2
 
         return TwoBoneIkResult(
             upperLocalRotationDeg = upperLocal,
@@ -295,6 +326,9 @@ object SkeletonEngine {
             endY = endY,
             isReachable = isReachable,
             clampedDistance = d,
+            usedPoleVector = usedPole,
+            wasJointClamped = wasJointClamped,
+            chosenBendClockwise = chosenCw,
         )
     }
 
@@ -318,6 +352,9 @@ object SkeletonEngine {
             val upperPose = poses[upper.id] ?: continue
             val parentWorldRot = upper.parentBoneId?.let { poses[it]?.worldRotationDeg } ?: 0f
 
+            // Detect whether pole vector is meaningfully placed (ignore uninitialized exact center if bend differs)
+            val hasExplicitPole = target.poleX.isFinite() && target.poleY.isFinite() &&
+                !(target.poleX == 0.5f && target.poleY == 0.5f)
             val solved = solveTwoBoneIk(
                 rootX = upperPose.startX,
                 rootY = upperPose.startY,
@@ -331,6 +368,8 @@ object SkeletonEngine {
                 upperMaxDeg = upper.constraint.maxRotationDeg,
                 lowerMinDeg = lower.constraint.minRotationDeg,
                 lowerMaxDeg = lower.constraint.maxRotationDeg,
+                poleX = if (hasExplicitPole) target.poleX else null,
+                poleY = if (hasExplicitPole) target.poleY else null,
             )
             reachability[target.id] = solved.isReachable
             bones[upperIdx] = upper.copy(poseTransform = upper.poseTransform.copy(localRotationDeg = solved.upperLocalRotationDeg))
@@ -338,6 +377,97 @@ object SkeletonEngine {
         }
 
         return skeleton.copy(bones = bones) to reachability
+    }
+
+    /**
+     * P0.2: Evaluates a [SkeletonData] at [frameIndex] by interpolating `poseKeyframes`
+     * with shortest-angle rotation wrapping, easing (`LINEAR`, `SMOOTH`, `BOUNCE`, `HOLD`),
+     * graceful missing-channel fallback, and optional active IK solving.
+     */
+    fun evaluateSkeletonAtFrame(
+        skeleton: SkeletonData,
+        frameIndex: Int,
+        applyActiveIk: Boolean = true,
+    ): SkeletonData {
+        if (skeleton.poseKeyframes.isEmpty()) {
+            return if (applyActiveIk && skeleton.ikTargets.any { it.enabled }) {
+                applyIkTargets(skeleton).first
+            } else skeleton
+        }
+        val sorted = skeleton.poseKeyframes.sortedBy { it.frameIndex }
+        val prevKey = sorted.lastOrNull { it.frameIndex <= frameIndex } ?: sorted.first()
+        val nextKey = sorted.firstOrNull { it.frameIndex >= frameIndex } ?: sorted.last()
+
+        val t = when {
+            prevKey.frameIndex == nextKey.frameIndex -> 0f
+            frameIndex <= prevKey.frameIndex -> 0f
+            frameIndex >= nextKey.frameIndex -> 1f
+            prevKey.easing == KeyframeEasing.HOLD -> 0f
+            else -> {
+                val raw = ((frameIndex - prevKey.frameIndex).toFloat() /
+                    (nextKey.frameIndex - prevKey.frameIndex).toFloat()).coerceIn(0f, 1f)
+                when (prevKey.easing) {
+                    KeyframeEasing.LINEAR -> raw
+                    KeyframeEasing.SMOOTH -> raw * raw * (3f - 2f * raw)
+                    KeyframeEasing.BOUNCE -> evaluateBounceEase(raw)
+                    KeyframeEasing.HOLD -> 0f
+                }
+            }
+        }
+
+        val updatedBones = skeleton.bones.map { bone ->
+            val a = prevKey.boneTransforms[bone.id] ?: bone.poseTransform
+            val b = nextKey.boneTransforms[bone.id] ?: a
+            val interp = BoneTransform(
+                localX = lerp(a.localX, b.localX, t),
+                localY = lerp(a.localY, b.localY, t),
+                localRotationDeg = wrapIntoConstraintRange(
+                    lerpAngleShortestDeg(a.localRotationDeg, b.localRotationDeg, t),
+                    bone.constraint.minRotationDeg,
+                    bone.constraint.maxRotationDeg,
+                ),
+                scaleX = lerp(a.scaleX, b.scaleX, t).coerceIn(0.1f, 4f),
+                scaleY = lerp(a.scaleY, b.scaleY, t).coerceIn(0.1f, 4f),
+            )
+            bone.copy(poseTransform = interp)
+        }
+
+        val updatedIks = skeleton.ikTargets.map { ik ->
+            val a = prevKey.ikTargets[ik.id]
+            val b = nextKey.ikTargets[ik.id] ?: a
+            if (a != null && b != null) {
+                ik.copy(
+                    targetX = lerp(a.first, b.first, t).coerceIn(0.01f, 0.99f),
+                    targetY = lerp(a.second, b.second, t).coerceIn(0.01f, 0.99f),
+                )
+            } else ik
+        }
+
+        val posed = skeleton.copy(bones = updatedBones, ikTargets = updatedIks)
+        return if (applyActiveIk && posed.ikTargets.any { it.enabled }) {
+            applyIkTargets(posed).first
+        } else posed
+    }
+
+    /** Shortest-angle interpolation (e.g. 359° → 1° passes through 0°). */
+    fun lerpAngleShortestDeg(startDeg: Float, endDeg: Float, t: Float): Float {
+        val delta = normalizeSignedDeg(endDeg - startDeg)
+        return startDeg + delta * t
+    }
+
+    private fun lerp(a: Float, b: Float, t: Float): Float =
+        if (a.isFinite() && b.isFinite()) a + (b - a) * t else a
+
+    private fun evaluateBounceEase(t: Float): Float {
+        val n1 = 7.5625f
+        val d1 = 2.75f
+        var x = t.coerceIn(0f, 1f)
+        return when {
+            x < 1f / d1 -> n1 * x * x
+            x < 2f / d1 -> { x -= 1.5f / d1; n1 * x * x + 0.75f }
+            x < 2.5f / d1 -> { x -= 2.25f / d1; n1 * x * x + 0.9375f }
+            else -> { x -= 2.625f / d1; n1 * x * x + 0.984375f }
+        }
     }
 
     /**
@@ -361,6 +491,7 @@ object SkeletonEngine {
             x = posed.startX + dx * c - dy * s,
             y = posed.startY + dx * s + dy * c,
             pressure = pt.pressure,
+            pointId = pt.pointId,
         )
     }
 
@@ -373,7 +504,28 @@ object SkeletonEngine {
         return hypot((px - (ax + dx * t)).toDouble(), (py - (ay + dy * t)).toDouble()).toFloat()
     }
 
-    private fun normalizeSignedDeg(deg: Float): Float {
+    internal fun wrapIntoConstraintRange(deg: Float, minDeg: Float, maxDeg: Float): Float {
+        if (!deg.isFinite()) return 0f.coerceIn(minDeg, maxDeg)
+        val norm = normalizeSignedDeg(deg)
+        val candidates = floatArrayOf(norm, norm + 360f, norm - 360f)
+        val inside = candidates.filter { it in minDeg..maxDeg }
+        if (inside.isNotEmpty()) {
+            return inside.minByOrNull { kotlin.math.abs(it - deg) } ?: inside.first()
+        }
+        var best = norm.coerceIn(minDeg, maxDeg)
+        var bestDist = kotlin.math.abs(norm - best)
+        for (c in candidates) {
+            val clamped = c.coerceIn(minDeg, maxDeg)
+            val dist = kotlin.math.abs(c - clamped)
+            if (dist < bestDist) {
+                bestDist = dist
+                best = clamped
+            }
+        }
+        return best
+    }
+
+    internal fun normalizeSignedDeg(deg: Float): Float {
         var d = deg % 360f
         if (d > 180f) d -= 360f
         if (d < -180f) d += 360f

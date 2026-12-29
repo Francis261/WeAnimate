@@ -1088,14 +1088,21 @@ object AnimationJsonSerializer {
             if (hasPressure) ptsArr.put(round4(pt.pressure))
         }
         eObj.put("p", ptsArr)
+        if (el.points.any { it.pointId.isNotBlank() }) {
+            val pids = JSONArray()
+            el.points.forEach { pids.put(it.pointId) }
+            eObj.put("pids", pids)
+        }
         return eObj
     }
 
     private fun strokeFromJson(eObj: JSONObject): StrokeElement {
         val pts = mutableListOf<NormalizedPoint>()
         val ptsArr = eObj.optJSONArray("p") ?: JSONArray()
+        val pidsArr = eObj.optJSONArray("pids")
         val hasPressure = eObj.optBoolean("hp", false)
         var idx = 0
+        var ptOrdinal = 0
         val step = if (hasPressure) 3 else 2
         while (idx + 1 < ptsArr.length()) {
             pts.add(
@@ -1105,9 +1112,11 @@ object AnimationJsonSerializer {
                     pressure = if (hasPressure && idx + 2 < ptsArr.length()) {
                         ptsArr.optDouble(idx + 2, 1.0).toFloat()
                     } else 1f,
+                    pointId = pidsArr?.optString(ptOrdinal, "").orEmpty(),
                 )
             )
             idx += step
+            ptOrdinal++
         }
         val shapeStr = if (eObj.has("sk")) eObj.optString("sk") else null
         val bsStr = eObj.optString("bs", BrushStyle.PEN.name)

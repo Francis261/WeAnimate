@@ -85,6 +85,18 @@ object StudioRoadmapJsonSerializer {
                     }
                     put("ev", evArr)
                 }
+                if (c.footContacts.isNotEmpty()) {
+                    val fcArr = JSONArray()
+                    for (fc in c.footContacts) {
+                        fcArr.put(JSONObject().apply {
+                            put("fid", fc.footId)
+                            put("sf", fc.startFrame)
+                            put("ef", fc.endFrame)
+                            put("tol", r4(fc.toleranceNorm))
+                        })
+                    }
+                    put("fc", fcArr)
+                }
             })
         }
         return arr
@@ -133,6 +145,24 @@ object StudioRoadmapJsonSerializer {
                         skeletonId = o.optString("skid", "").takeIf { it.isNotBlank() },
                         characterId = o.optString("cid", "").takeIf { it.isNotBlank() },
                         events = evs,
+                        footContacts = o.optJSONArray("fc")?.let { fcArr ->
+                            buildList {
+                                for (j in 0 until fcArr.length()) {
+                                    val f = fcArr.optJSONObject(j) ?: continue
+                                    val fid = f.optString("fid").trim()
+                                    if (fid.isNotEmpty()) {
+                                        add(
+                                            FootContactInterval(
+                                                footId = fid,
+                                                startFrame = f.optInt("sf", 0),
+                                                endFrame = f.optInt("ef", 0),
+                                                toleranceNorm = f.optDouble("tol", 0.02).toFloat().coerceIn(0.002f, 0.25f),
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        } ?: emptyList(),
                     )
                 )
             }

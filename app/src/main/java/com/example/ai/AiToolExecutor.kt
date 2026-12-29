@@ -119,11 +119,8 @@ object AiToolExecutor {
                         val layerName = call.layerName.ifBlank { "AI Art" }
                         val targetIdx = currentFrameIndex.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
                         val blend = parseBlendMode(call.blendMode)
-                        val spanAll = call.applyToAllFrames ||
-                            layerName.contains("background", ignoreCase = true) ||
-                            layerName.contains("bg ", ignoreCase = true) ||
-                            layerName.equals("bg", ignoreCase = true) ||
-                            layerName.contains("sky", ignoreCase = true)
+                        val isStaticProp = AiAgentQualityPolicy.isStaticPropOrBackdropLayer(layerName)
+                        val spanAll = call.applyToAllFrames || isStaticProp
                         val frames = List(project.frameCount) { fIdx ->
                             if (spanAll || fIdx == targetIdx) {
                                 FrameData(elements = elements.map { it.copy(id = java.util.UUID.randomUUID().toString()) })
@@ -138,14 +135,19 @@ object AiToolExecutor {
                             blendMode = blend,
                             clipToLayerBelow = call.clipToBelow,
                         )
-                        val insertBottom = call.insertAtBottom ||
-                            layerName.contains("background", ignoreCase = true) ||
-                            layerName.contains("bg ", ignoreCase = true) ||
-                            layerName.equals("bg", ignoreCase = true) ||
-                            layerName.contains("sky", ignoreCase = true)
-                        val nextLayers = if (insertBottom) listOf(newLayer) + project.layers else project.layers + newLayer
+                        val shouldInsertBehind = call.insertAtBottom || isStaticProp
+                        val insertIdx = when {
+                            isStaticProp -> AiAgentQualityPolicy.findInsertIndexForStaticLayer(project.layers, layerName)
+                            call.insertAtBottom -> 0
+                            else -> project.layers.size
+                        }.coerceIn(0, project.layers.size)
+                        val nextLayers = if (shouldInsertBehind) {
+                            project.layers.toMutableList().apply { add(insertIdx, newLayer) }
+                        } else {
+                            project.layers + newLayer
+                        }
                         project = project.copy(layers = nextLayers)
-                        layerHint = if (insertBottom) 0 else nextLayers.lastIndex
+                        layerHint = insertIdx
                         val spanLabel = if (spanAll) "all ${project.frameCount}F" else "F${targetIdx + 1}"
                         val blendLabel = if (blend != LayerBlendMode.NORMAL) " · ${blend.label}" else ""
                         badges.add(
@@ -222,17 +224,40 @@ object AiToolExecutor {
                 }
 
                 AiToolKind.CREATE_SYMBOL_ASSET -> {
-                    val elements = call.elements.mapNotNull(AiAnimationAgent::toStrokeElement)
-                    if (elements.isEmpty()) {
-                        badges.add(AiToolExecutionBadge(kind = call.tool, title = "Asset skipped", detail = "No elements returned", succeeded = false))
+                    val explicitEls = call.elements.mapNotNull(AiAnimationAgent::toStrokeElement)
+                    val capturedPair: Pair<String, List<StrokeElement>> = if (explicitEls.isNotEmpty()) {
+                        "AI spec" to explicitEls
                     } else {
-                        val name = call.assetName.ifBlank { call.layerName.ifBlank { "AI Asset" } }.take(24)
+                        val selIds = interactiveState.selectedIds
+                        val frameIdx = currentFrameIndex.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
+                        val fromSelection = if (selIds.isNotEmpty()) {
+                            project.layers.flatMap { l ->
+                                l.frames.getOrNull(frameIdx)?.elements?.filter { it.id in selIds }.orEmpty()
+                            }
+                        } else emptyList()
+                        if (fromSelection.isNotEmpty()) {
+                            "selection" to fromSelection.map { it.copy(id = java.util.UUID.randomUUID().toString()) }
+                        } else {
+                            val srcIdx = resolveLayerIndex(project, call.layerName, layerHint ?: activeLayerIndex)
+                            val srcLayer = project.layers.getOrNull(srcIdx)
+                            val srcFrame = srcLayer?.frames?.getOrNull(frameIdx)?.takeIf { it.elements.isNotEmpty() }
+                                ?: srcLayer?.frames?.firstOrNull { it.elements.isNotEmpty() }
+                            val els = srcFrame?.elements?.filter { !it.isHidden && !it.isEraser }.orEmpty()
+                                .map { it.copy(id = java.util.UUID.randomUUID().toString()) }
+                            "layer \"${srcLayer?.name.orEmpty()}\"" to els
+                        }
+                    }
+                    val (sourceLabel, elements) = capturedPair
+                    if (elements.isEmpty()) {
+                        badges.add(AiToolExecutionBadge(kind = call.tool, title = "Asset skipped", detail = "No elements found to save (draw, select, or name a layer)", succeeded = false))
+                    } else {
+                        val name = call.assetName.ifBlank { call.layerName.ifBlank { "Saved Asset" } }.take(24)
                         newSymbols.add(SymbolItem(name = name, elements = elements))
                         badges.add(
                             AiToolExecutionBadge(
                                 kind = call.tool,
                                 title = "Saved Asset \"$name\"",
-                                detail = "${elements.size} shapes added to Symbol Library",
+                                detail = "${elements.size} shapes captured from $sourceLabel into Asset Library",
                             )
                         )
                     }
@@ -347,9 +372,12 @@ object AiToolExecutor {
 
                 AiToolKind.ADD_CEL_SHADE -> {
                     val mode = runCatching { CelShadeMode.valueOf(call.preset) }.getOrDefault(CelShadeMode.DUAL_TONE)
-                    val layerIdx = (layerHint ?: activeLayerIndex).coerceIn(0, (project.layers.size - 1).coerceAtLeast(0))
+                    val layerIdx = resolveLayerIndex(project, call.layerName, layerHint ?: activeLayerIndex)
                     val src = project.layers.getOrNull(layerIdx)
-                    if (src != null) {
+                    val hasDrawableStrokes = src?.frames?.any { f ->
+                        f.elements.any { !it.isEraser && !it.isHidden && it.textContent == null && it.fillColorArgb == null }
+                    } == true
+                    if (src != null && hasDrawableStrokes && !AiAgentQualityPolicy.isBackdropLayerName(src.name)) {
                         val shadow = AiAnimationAgent.parseHexColor(call.colorHex) ?: 0xFF282048L
                         val rim = AiAnimationAgent.parseHexColor(call.secondaryHex) ?: 0xFFFFF5B8L
                         val cel = CelShadeEngine.generateCelPassLayer(src, mode, shadowColorArgb = shadow, rimColorArgb = rim, passOpacity = call.intensity.coerceIn(0.25f, 0.85f))
@@ -357,6 +385,15 @@ object AiToolExecutor {
                         updated.add((layerIdx + 1).coerceAtMost(updated.size), cel)
                         project = project.copy(layers = updated)
                         badges.add(AiToolExecutionBadge(kind = call.tool, title = "Added ${mode.label}", detail = "Clipped over \"${src.name}\""))
+                    } else {
+                        badges.add(
+                            AiToolExecutionBadge(
+                                kind = call.tool,
+                                title = "Cel Shade skipped",
+                                detail = if (src == null) "Layer not found" else "Skipped on empty/backdrop layer \"${src.name}\"",
+                                succeeded = false,
+                            )
+                        )
                     }
                 }
 
@@ -829,6 +866,190 @@ object AiToolExecutor {
                         )
                     )
                 }
+
+                AiToolKind.PLACE_STUDIO_PROP -> {
+                    val rawPreset = call.preset.ifBlank { call.layerName.ifBlank { "WOODEN_TABLE" } }
+                    val targetSy = call.targetSurfaceY ?: if (call.centerY != 0.5f) call.centerY else 0.66f
+                    val propWidth = if (call.scaleX != 1f) call.scaleX else 0.58f
+                    val prop = AiStudioPropEngine.generateProp(
+                        preset = rawPreset,
+                        centerX = call.centerX,
+                        surfaceY = targetSy,
+                        widthNorm = propWidth,
+                        primaryHex = call.colorHex,
+                        secondaryHex = call.secondaryHex,
+                    )
+                    val layerName = call.layerName.ifBlank { prop.displayName }.take(28)
+                    val frames = List(project.frameCount) {
+                        FrameData(elements = prop.elements.map { it.copy(id = java.util.UUID.randomUUID().toString()) })
+                    }
+                    val propLayer = LayerData(
+                        name = layerName,
+                        frames = frames,
+                        opacity = if (call.hasOpacity) call.opacity.coerceIn(0.05f, 1f) else 1f,
+                        blendMode = parseBlendMode(call.blendMode),
+                    )
+                    val insertIdx = AiAgentQualityPolicy.findInsertIndexForStaticLayer(project.layers, layerName)
+                    val nextLayers = project.layers.toMutableList().apply { add(insertIdx, propLayer) }
+                    project = project.copy(layers = nextLayers)
+                    layerHint = insertIdx
+                    val alignNotes = mutableListOf<String>()
+                    if (call.alignLayerName.isNotBlank()) {
+                        val targetIdx = nextLayers.indexOfFirst { it.name.equals(call.alignLayerName.trim(), ignoreCase = true) }
+                            .takeIf { it >= 0 }
+                            ?: nextLayers.indexOfFirst { it.name.contains(call.alignLayerName.trim(), ignoreCase = true) }
+                        val targetLayer = nextLayers.getOrNull(targetIdx)
+                        if (targetLayer != null && !targetLayer.isLocked && targetIdx != insertIdx) {
+                            val (alignedLayer, note) = alignLayerFramesToSurface(
+                                layer = targetLayer,
+                                fromF = 0,
+                                toF = (targetLayer.frames.size - 1).coerceAtLeast(0),
+                                surfaceY = prop.surfaceY,
+                                targetCenterX = prop.centerX,
+                                offsetX = 0f,
+                                offsetY = 0f,
+                                scaleX = 1f,
+                                scaleY = 1f,
+                                rotationDeg = 0f,
+                            )
+                            val updatedLayers = project.layers.toMutableList()
+                            updatedLayers[targetIdx] = alignedLayer
+                            project = project.copy(layers = updatedLayers)
+                            alignNotes.add("aligned \"${targetLayer.name}\" ($note)")
+                        }
+                    }
+                    val extra = if (alignNotes.isNotEmpty()) " · ${alignNotes.joinToString(", ")}" else ""
+                    badges.add(
+                        AiToolExecutionBadge(
+                            kind = call.tool,
+                            title = "Placed \"$layerName\"",
+                            detail = "${prop.preset} (${prop.elements.size} layered parts, surfaceY=${"%.2f".format(prop.surfaceY)}, centerX=${"%.2f".format(prop.centerX)}, all ${project.frameCount}F)$extra",
+                        )
+                    )
+                }
+
+                AiToolKind.PLACE_ASSET_SYMBOL -> {
+                    val query = call.assetName.ifBlank { call.prompt }.trim()
+                    val sym = (editorContext.availableSymbols + newSymbols).firstOrNull {
+                        it.name.equals(query, ignoreCase = true)
+                    } ?: (editorContext.availableSymbols + newSymbols).firstOrNull {
+                        query.isNotEmpty() && it.name.contains(query, ignoreCase = true)
+                    }
+                    if (sym == null || sym.elements.isEmpty()) {
+                        badges.add(
+                            AiToolExecutionBadge(
+                                kind = call.tool,
+                                title = "Asset not found",
+                                detail = "No saved asset matching \"$query\"",
+                                succeeded = false,
+                            )
+                        )
+                    } else {
+                        val sx = call.scaleX.coerceIn(0.2f, 2.5f)
+                        val sy = call.scaleY.coerceIn(0.2f, 2.5f)
+                        val targetCx = if (call.centerX != 0.5f || call.offsetX == 0f) call.centerX + (if (call.centerX != 0.5f) call.offsetX else 0f) else 0.5f + call.offsetX
+                        val targetCy = if (call.centerY != 0.5f || call.offsetY == 0f) call.centerY + (if (call.centerY != 0.5f) call.offsetY else 0f) else 0.5f + call.offsetY
+                        // Measure original centroid so asset stamps cleanly centered at (targetCx, targetCy)
+                        var sumX = 0f; var sumY = 0f; var count = 0
+                        sym.elements.forEach { el -> el.points.forEach { p -> sumX += p.x; sumY += p.y; count++ } }
+                        val origCx = if (count > 0) sumX / count else 0.5f
+                        val origCy = if (count > 0) sumY / count else 0.5f
+                        val placedEls = sym.elements.map { el ->
+                            el.copy(
+                                id = java.util.UUID.randomUUID().toString(),
+                                points = el.points.map { p ->
+                                    NormalizedPoint(
+                                        x = (targetCx + (p.x - origCx) * sx).coerceIn(0.01f, 0.99f),
+                                        y = (targetCy + (p.y - origCy) * sy).coerceIn(0.01f, 0.99f),
+                                        pressure = p.pressure,
+                                    )
+                                },
+                            )
+                        }
+                        val dstName = call.layerName.ifBlank { sym.name }.take(28)
+                        val existingIdx = project.layers.indexOfFirst { it.name.equals(dstName, ignoreCase = true) }
+                        val frameIdx = if (call.startFrame >= 0) call.startFrame.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0)) else currentFrameIndex.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
+                        val layers = project.layers.toMutableList()
+                        if (existingIdx >= 0) {
+                            val l = layers[existingIdx]
+                            val fl = l.frames.toMutableList()
+                            while (fl.size < project.frameCount) fl.add(FrameData())
+                            val targetFrames = if (call.applyToAllFrames) fl.indices.toList() else listOf(frameIdx)
+                            targetFrames.forEach { fi ->
+                                fl[fi] = fl[fi].copy(elements = fl[fi].elements + placedEls.map { it.copy(id = java.util.UUID.randomUUID().toString()) })
+                            }
+                            layers[existingIdx] = l.copy(frames = fl)
+                            layerHint = existingIdx
+                        } else {
+                            val fl = List(project.frameCount) { fi ->
+                                if (call.applyToAllFrames || fi == frameIdx) {
+                                    FrameData(elements = placedEls.map { it.copy(id = java.util.UUID.randomUUID().toString()) })
+                                } else FrameData()
+                            }
+                            layers.add(LayerData(name = dstName, frames = fl))
+                            layerHint = layers.lastIndex
+                        }
+                        project = project.copy(layers = layers)
+                        badges.add(
+                            AiToolExecutionBadge(
+                                kind = call.tool,
+                                title = "Placed Asset \"${sym.name}\"",
+                                detail = "${placedEls.size} shapes on \"$dstName\" at (${"%.2f".format(targetCx)}, ${"%.2f".format(targetCy)})",
+                            )
+                        )
+                    }
+                }
+
+                AiToolKind.TRANSFORM_LAYER_FRAMES -> {
+                    val idx = resolveLayerIndex(project, call.layerName, layerHint ?: activeLayerIndex)
+                    val targetLayer = project.layers.getOrNull(idx)
+                    if (targetLayer == null) {
+                        badges.add(
+                            AiToolExecutionBadge(
+                                kind = call.tool,
+                                title = "Align skipped",
+                                detail = "No matching layer found",
+                                succeeded = false,
+                            )
+                        )
+                    } else if (targetLayer.isLocked) {
+                        badges.add(
+                            AiToolExecutionBadge(
+                                kind = call.tool,
+                                title = "Align skipped",
+                                detail = "\"${targetLayer.name}\" is locked",
+                                succeeded = false,
+                            )
+                        )
+                    } else {
+                        val maxFrameIdx = (targetLayer.frames.size - 1).coerceAtLeast(0)
+                        val fromF = if (call.startFrame >= 0) call.startFrame.coerceIn(0, maxFrameIdx) else 0
+                        val toF = if (call.endFrame >= 0) call.endFrame.coerceIn(fromF, maxFrameIdx) else maxFrameIdx
+                        val (alignedLayer, note) = alignLayerFramesToSurface(
+                            layer = targetLayer,
+                            fromF = fromF,
+                            toF = toF,
+                            surfaceY = call.targetSurfaceY?.coerceIn(0.10f, 0.96f),
+                            targetCenterX = null,
+                            offsetX = call.offsetX,
+                            offsetY = call.offsetY,
+                            scaleX = call.scaleX,
+                            scaleY = call.scaleY,
+                            rotationDeg = call.rotationDeg,
+                        )
+                        val layers = project.layers.toMutableList()
+                        layers[idx] = alignedLayer
+                        project = project.copy(layers = layers)
+                        layerHint = idx
+                        badges.add(
+                            AiToolExecutionBadge(
+                                kind = call.tool,
+                                title = "Aligned \"${targetLayer.name}\"",
+                                detail = "F${fromF + 1}..F${toF + 1} · $note",
+                            )
+                        )
+                    }
+                }
                 else -> Unit
             }
         }
@@ -851,6 +1072,92 @@ object AiToolExecutor {
             colorUpdate = interactiveState.colorUpdate,
             playbackCommand = interactiveState.playbackCommand,
         )
+    }
+
+    /**
+     * Deterministically shifts/seats an animated layer's frames onto an optional contact [surfaceY]
+     * and optional [targetCenterX], preserving round shapes (adjusting arc travel rather than
+     * squashing individual frames) and keeping bounce peaks inside a clean top headroom margin.
+     */
+    internal fun alignLayerFramesToSurface(
+        layer: LayerData,
+        fromF: Int,
+        toF: Int,
+        surfaceY: Float?,
+        targetCenterX: Float?,
+        offsetX: Float,
+        offsetY: Float,
+        scaleX: Float,
+        scaleY: Float,
+        rotationDeg: Float,
+    ): Pair<LayerData, String> {
+        val nextFrames = layer.frames.toMutableList()
+        if (nextFrames.isEmpty()) return layer to "no frames"
+        val safeFrom = fromF.coerceIn(0, nextFrames.lastIndex)
+        val safeTo = toF.coerceIn(safeFrom, nextFrames.lastIndex)
+        val frameBounds = (safeFrom..safeTo).mapNotNull { fi ->
+            nextFrames.getOrNull(fi)?.let(AiAgentQualityPolicy::computeFrameWorldBounds)?.let { fi to it }
+        }
+        val surfaceNote: String
+        var updatedCount = 0
+
+        if (surfaceY != null && frameBounds.isNotEmpty()) {
+            val globalMaxY = frameBounds.maxOf { it.second.maxY }
+            val globalMinY = frameBounds.minOf { it.second.minY }
+            val maxObjHeight = frameBounds.maxOf { it.second.height }
+            val avgCenterX = frameBounds.map { it.second.centerX }.average().toFloat()
+            val cxShift = if (targetCenterX != null) targetCenterX - avgCenterX else 0f
+            val rawDeltaY = surfaceY - globalMaxY
+            val topMargin = 0.06f
+            val arcScale = if (globalMinY + rawDeltaY < topMargin && (globalMaxY - globalMinY) > maxObjHeight + 0.01f) {
+                val availableTravel = (surfaceY - topMargin - maxObjHeight).coerceAtLeast(0f)
+                val currentTravel = (globalMaxY - globalMinY - maxObjHeight).coerceAtLeast(0.01f)
+                (availableTravel / currentTravel).coerceIn(0f, 1f)
+            } else 1f
+
+            val boundsByFrame = frameBounds.toMap()
+            for (fi in safeFrom..safeTo) {
+                val f = nextFrames[fi]
+                val b = boundsByFrame[fi] ?: continue
+                val desiredBottom = if (arcScale < 0.999f) {
+                    surfaceY - (globalMaxY - b.maxY) * arcScale
+                } else {
+                    b.maxY + rawDeltaY
+                }
+                val dy = desiredBottom - b.maxY
+                nextFrames[fi] = f.copy(
+                    transform = f.transform.copy(
+                        offsetX = f.transform.offsetX + cxShift + offsetX,
+                        offsetY = f.transform.offsetY + dy + offsetY,
+                        scaleX = (f.transform.scaleX * scaleX).coerceIn(0.25f, 3.0f),
+                        scaleY = (f.transform.scaleY * scaleY).coerceIn(0.25f, 3.0f),
+                        rotationDeg = f.transform.rotationDeg + rotationDeg,
+                    )
+                )
+                updatedCount++
+            }
+            surfaceNote = if (arcScale < 0.999f) {
+                "seated on y=${"%.2f".format(surfaceY)} (arc scaled ${(arcScale * 100).toInt()}%, $updatedCount F)"
+            } else {
+                "seated on y=${"%.2f".format(surfaceY)} (Δy=${"%+.2f".format(rawDeltaY)}, $updatedCount F)"
+            }
+        } else {
+            for (fi in safeFrom..safeTo) {
+                val f = nextFrames[fi]
+                nextFrames[fi] = f.copy(
+                    transform = f.transform.copy(
+                        offsetX = f.transform.offsetX + offsetX,
+                        offsetY = f.transform.offsetY + offsetY,
+                        scaleX = (f.transform.scaleX * scaleX).coerceIn(0.25f, 3.0f),
+                        scaleY = (f.transform.scaleY * scaleY).coerceIn(0.25f, 3.0f),
+                        rotationDeg = f.transform.rotationDeg + rotationDeg,
+                    )
+                )
+                updatedCount++
+            }
+            surfaceNote = "shifted Δ(${"%+.2f".format(offsetX)}, ${"%+.2f".format(offsetY)}) ($updatedCount F)"
+        }
+        return layer.copy(frames = nextFrames) to surfaceNote
     }
 
     /**

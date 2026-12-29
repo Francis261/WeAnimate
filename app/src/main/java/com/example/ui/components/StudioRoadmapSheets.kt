@@ -97,12 +97,14 @@ import com.example.viewmodel.applyPathEditToSelected
 import com.example.viewmodel.applySemanticTweenFromCurrentFrame
 import com.example.viewmodel.autoWeightSelectedElement
 import com.example.viewmodel.createClipPreset
+import com.example.viewmodel.createLocalBridgeSession
 import com.example.viewmodel.createRigPreset
 import com.example.viewmodel.deleteAnimationClip
 import com.example.viewmodel.deleteCanvasAnnotation
 import com.example.viewmodel.deleteSkeleton
 import com.example.viewmodel.paintWeightBrushOnSelectedElement
 import com.example.viewmodel.resetSkeletonRestPose
+import com.example.viewmodel.revokeLocalBridgeSession
 import com.example.viewmodel.rigidAttachSelectedElement
 import com.example.viewmodel.saveSkeletonPoseKeyframe
 import com.example.viewmodel.toggleCanvasAnnotationResolved
@@ -148,6 +150,7 @@ fun StudioAnimationLabHost(
         onDeleteSkeleton = { id -> with(viewModel) { deleteSkeleton(id) } },
         onUpdateBoneRotation = { skId, bId, rot -> with(viewModel) { updateBoneRotation(skId, bId, rot) } },
         onUpdateIkTarget = { skId, tId, x, y, cw, en -> with(viewModel) { updateIkTargetAndSolve(skId, tId, x, y, cw, en) } },
+        onUpdatePoleVector = { skId, tId, px, py -> with(viewModel) { updateIkTargetAndSolve(skId, tId, poleX = px, poleY = py, enabled = true) } },
         onAutoWeightSelected = { skId -> with(viewModel) { autoWeightSelectedElement(skId) } },
         onPaintWeightSelected = { skId, bId, mode, strength, cx, cy ->
             with(viewModel) { paintWeightBrushOnSelectedElement(skId, bId, mode, strength, cx, cy) }
@@ -163,6 +166,8 @@ fun StudioAnimationLabHost(
         onCreateClipPreset = { act -> with(viewModel) { createClipPreset(act) } },
         onDeleteClip = { id -> with(viewModel) { deleteAnimationClip(id) } },
         onSemanticTween = { with(viewModel) { applySemanticTweenFromCurrentFrame(1) } },
+        onCreateBridgeSession = { with(viewModel) { createLocalBridgeSession() } },
+        onRevokeBridgeSession = { with(viewModel) { revokeLocalBridgeSession() } },
         onDismiss = onDismiss,
     )
 }
@@ -188,6 +193,7 @@ fun StudioRoadmapHubDialog(
     onDeleteSkeleton: (String) -> Unit,
     onUpdateBoneRotation: (skeletonId: String, boneId: String, rotationDeg: Float) -> Unit,
     onUpdateIkTarget: (skeletonId: String, targetId: String, x: Float?, y: Float?, bendCw: Boolean?, enabled: Boolean?) -> Unit,
+    onUpdatePoleVector: (skeletonId: String, targetId: String, poleX: Float, poleY: Float) -> Unit = { _, _, _, _ -> },
     onAutoWeightSelected: (skeletonId: String) -> Unit,
     onPaintWeightSelected: (skeletonId: String, boneId: String, mode: WeightBrushMode, strength: Float, cx: Float, cy: Float) -> Unit,
     onRigidAttachSelected: (skeletonId: String, boneId: String) -> Unit,
@@ -201,6 +207,8 @@ fun StudioRoadmapHubDialog(
     onCreateClipPreset: (ClipActionType) -> Unit,
     onDeleteClip: (String) -> Unit,
     onSemanticTween: () -> Unit = {},
+    onCreateBridgeSession: () -> Unit = {},
+    onRevokeBridgeSession: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var activeTab by remember { mutableStateOf(initialTab) }
@@ -303,6 +311,7 @@ fun StudioRoadmapHubDialog(
                             onDeleteSkeleton = onDeleteSkeleton,
                             onUpdateBoneRotation = onUpdateBoneRotation,
                             onUpdateIkTarget = onUpdateIkTarget,
+                            onUpdatePoleVector = onUpdatePoleVector,
                             onAutoWeightSelected = onAutoWeightSelected,
                             onPaintWeightSelected = onPaintWeightSelected,
                             onRigidAttachSelected = onRigidAttachSelected,
@@ -333,6 +342,8 @@ fun StudioRoadmapHubDialog(
                             showRigOverlay = showRigOverlay,
                             onToggleMotionArc = onToggleMotionArc,
                             onToggleRigOverlay = onToggleRigOverlay,
+                            onCreateBridgeSession = onCreateBridgeSession,
+                            onRevokeBridgeSession = onRevokeBridgeSession,
                         )
 
                         StudioRoadmapTab.CLIPS -> ClipsAndQcSection(
@@ -360,6 +371,7 @@ private fun RigWorkspaceSection(
     onDeleteSkeleton: (String) -> Unit,
     onUpdateBoneRotation: (String, String, Float) -> Unit,
     onUpdateIkTarget: (String, String, Float?, Float?, Boolean?, Boolean?) -> Unit,
+    onUpdatePoleVector: (String, String, Float, Float) -> Unit,
     onAutoWeightSelected: (String) -> Unit,
     onPaintWeightSelected: (String, String, WeightBrushMode, Float, Float, Float) -> Unit,
     onRigidAttachSelected: (String, String) -> Unit,
@@ -465,6 +477,9 @@ private fun RigWorkspaceSection(
             brushStrength = brushStrength,
             onDragIkTarget = { targetId, x, y ->
                 onUpdateIkTarget(sk.id, targetId, x, y, null, true)
+            },
+            onDragPoleVector = { targetId, px, py ->
+                onUpdatePoleVector(sk.id, targetId, px, py)
             },
             onPaintWeightAt = { cx, cy ->
                 if (selectedBoneId.isNotBlank()) {

@@ -242,6 +242,9 @@ object AiAnimationAgent {
             "textAnimation" to Schema.string(description = "Text animation from TextAnimationKind"),
             "textLetterSpacing" to Schema.double(description = "Letter spacing -0.06..0.4"),
             "playbackAction" to Schema.string(description = "PLAY, PAUSE, STOP, JUMP_FRAME, TOGGLE_LOOP, SET_FPS, TOGGLE_ONION, TOGGLE_CAMERA_PREVIEW"),
+            "endFrame" to Schema.integer(description = "0-based inclusive end frame for TRANSFORM_LAYER_FRAMES (default all frames)"),
+            "targetSurfaceY" to Schema.double(description = "Normalized Y (0.10..0.96) for TRANSFORM_LAYER_FRAMES or PLACE_STUDIO_PROP contact surface Y"),
+            "alignLayerName" to Schema.string(description = "Optional existing animated layer name (e.g. 'Ball') to auto-seat onto a PLACE_STUDIO_PROP surface without repainting it"),
         ),
         optionalProperties = listOf(
             "layerName", "assetName", "preset", "colorHex", "secondaryHex", "bgHex",
@@ -259,7 +262,7 @@ object AiAnimationAgent {
             "brushFlow", "gradientStyle", "harmonyMode", "recolorFromHex", "pickX", "pickY",
             "selectMode", "lassoOp", "scope", "points", "transformOp", "flipX", "flipY",
             "clipboardOp", "text", "textSize", "textFont", "textStyle", "textEffect",
-            "textAnimation", "textLetterSpacing", "playbackAction",
+            "textAnimation", "textLetterSpacing", "playbackAction", "endFrame", "targetSurfaceY", "alignLayerName",
         ),
     )
 
@@ -398,10 +401,22 @@ object AiAnimationAgent {
         - COPY_PASTE_ELEMENTS: Real editor clipboard (`clipboardOp` = `COPY|CUT|PASTE|DUPLICATE`, `scope` = `SELECTION|FRAME`, target `layerName`, `startFrame`, `offsetX`, `offsetY`, `scaleX`, `scaleY`, `rotationDeg`, `applyToAllFrames`).
         - ADD_TEXT: Full Text Studio typography with 22 fonts (`textFont`: `BANGERS`, `LUCKIEST_GUY`, `FREDOKA`, `BEBAS_NEUE`, `ANTON`, `PERMANENT_MARKER`, `PACIFICO`, `ORBITRON`, `PRESS_START_2P`, `CINZEL`, `CAVEAT`, etc.), 13 styles (`textStyle`), 16 effects (`textEffect`: `OUTLINE`, `GLOW`, `FIRE`, `ICE`, `GOLD`, `CHROME`, `RAINBOW`, `RETRO_WAVE`, `COMIC_POP`, `GLITCH`, etc.), and 17 kinetic frame-by-frame animations (`textAnimation`: `TYPEWRITER`, `BOUNCE`, `SLIDE_UP`, `ZOOM_POP`, `DROP_SLAM`, `WAVE`, `SHAKE`, `PULSE`, `ELASTIC`, `FLICKER`, etc.)!
         - PLAYBACK_CONTROL: Scrub or run live animation playback (`playbackAction` = `PLAY|PAUSE|STOP|JUMP_FRAME|TOGGLE_LOOP|SET_FPS|TOGGLE_ONION|TOGGLE_CAMERA_PREVIEW`, optional `startFrame`, `fps`, `visible`).
+        - CREATE_SYMBOL_ASSET: Save an editable reusable asset into the Symbol Library! Either pass `elements` + `assetName`, OR leave `elements` empty and pass `layerName` (or run `LASSO_CUTOUT`/`SELECT_ELEMENTS` first) to capture the user's REAL existing artwork directly into the Asset Library without repainting it!
+        - PLACE_ASSET_SYMBOL: Reuse any saved asset from `Saved assets` on the canvas (`assetName`, `layerName`, `centerX`, `centerY`, `scaleX`, `scaleY`, `applyToAllFrames`).
+        - PLACE_STUDIO_PROP: Insert a SOLID, 3D-perspective, shaded, 100% editable multi-part studio prop held across ALL frames behind foreground animation! Params: `preset` = `WOODEN_TABLE | DESK | ROUND_TABLE | PLATFORM | CHAIR | STOOL | LAMP | POTTED_PLANT | CONTACT_SHADOW`, `layerName`, `centerX` (default 0.50), `centerY` or `targetSurfaceY` (exact tabletop Y, ideal 0.62..0.70 so full legs reach the floor AND foreground objects have generous ceiling headroom!), `scaleX` (width norm 0.14..0.88, default 0.58 for tables), optional `colorHex`, `secondaryHex`, and **`alignLayerName`** (e.g. `"Ball"` — automatically shifts/centers the existing animated layer so its lowest bounce contact frame kisses the tabletop WITHOUT repainting it!).
+        - TRANSFORM_LAYER_FRAMES: Deterministically shift/scale/rotate an existing animated layer across a frame range (`layerName`, optional `startFrame`, `endFrame`, `offsetX`, `offsetY`, `scaleX`, `scaleY`, `rotationDeg`, and `targetSurfaceY` 0.10..0.96).
         - STYLUS PRESSURE: Inside `DRAW_ARTWORK`/`CREATE_PRODUCTION` `PATH` strokes, include per-point `"pressure"` (0.05..1.0) so ink outlines taper naturally like a real hand with a pressure stylus (e.g. 0.25 -> 0.95 -> 0.2)!
 
         Clarifying Questions (`askUser`):
         - Before starting a brand-new full animation/video when the user hasn't specified visual style (Anime vs Cartoon vs Studio Painterly), mood, or duration, populate `askUser` with `title`, `question`, and 2-5 concise selectable `options`, set `tools=[]`, `intent="CHAT"`, and `done=true`! NEVER ask redundant questions if the user already told you or answered previously in STUDIO_MEMORY / history.
+
+        Professional Composition, Prop Craft & REUSE-FIRST Rules (CRITICAL!):
+        - **NEVER REPAINT AN EXISTING USER OBJECT!** When the user asks to move, bounce, place on a table, reposition, or reuse an object that already exists on canvas (like `"Ball"`), DO NOT call `DRAW_ARTWORK` or `CREATE_PRODUCTION` to paint a new ball! Instead:
+          * If they want it saved/reused: `CREATE_SYMBOL_ASSET` with `layerName` (empty `elements`, optionally after `LASSO_CUTOUT`), then `PLACE_ASSET_SYMBOL`.
+          * To bounce/rest it on a table: call `PLACE_STUDIO_PROP` (`preset="WOODEN_TABLE"`, `centerX=0.50`, `centerY=0.66`, `scaleX=0.58`, `alignLayerName="Ball"`) — OR `TRANSFORM_LAYER_FRAMES` with `targetSurfaceY`!
+        - **NEVER draw raw brown wireframe lines for a table/desk/chair/platform with `DRAW_ARTWORK`!** ALWAYS use `PLACE_STUDIO_PROP` for solid 3D shaded furniture/surfaces and `PAINT_ANIME_BACKDROP` for rooms/skies/outdoors.
+        - **Pro Composition**: Keep main tabletop at `centerY=0.64..0.70`, `centerX=0.50`, width `0.56..0.68` so legs stand grounded on the floor (`y ≈ 0.88..0.94`) and bouncing objects keep clean breathing room below `y = 0.06`.
+        - Verify the rendered canvas on the next turn before setting `done=true`!
 
         Japanese TV Anime Production Quality Rules (aim for real broadcast anime, NEVER crude stick figures!):
         - NEVER leave a background or static prop on only Frame 1! Always set `applyToAllFrames=true` and `insertAtBottom=true` for skies, backgrounds, horizons, and ground planes.
@@ -652,7 +667,7 @@ object AiAnimationAgent {
                     appendLine(modeDirective)
                     if (canvasInventory.isNotBlank()) {
                         appendLine()
-                        appendLine(canvasInventory.take(1400))
+                        appendLine(canvasInventory.take(2000))
                     } else {
                         appendLine("Project context: $projectSummary")
                     }
@@ -663,7 +678,7 @@ object AiAnimationAgent {
                     if (stepObservations.isNotEmpty()) {
                         appendLine()
                         appendLine("PREVIOUS_STEP_OBSERVATIONS:")
-                        stepObservations.takeLast(5).forEach { obs -> appendLine("- ${obs.take(360)}") }
+                        stepObservations.takeLast(5).forEach { obs -> appendLine("- ${obs.take(650)}") }
                     }
                     if (userSteeringNotes.isNotEmpty()) {
                         appendLine()
@@ -970,6 +985,11 @@ object AiAnimationAgent {
                     textAnimation = tObj.optString("textAnimation", "").trim().uppercase(),
                     textLetterSpacing = tObj.optDouble("textLetterSpacing", 0.0).toFloat(),
                     playbackAction = tObj.optString("playbackAction", "").trim().uppercase(),
+                    endFrame = if (tObj.has("endFrame")) tObj.optInt("endFrame", -1) else -1,
+                    targetSurfaceY = if (tObj.has("targetSurfaceY") && !tObj.isNull("targetSurfaceY")) {
+                        tObj.optDouble("targetSurfaceY", 0.5).toFloat().coerceIn(0.10f, 0.96f)
+                    } else null,
+                    alignLayerName = tObj.optString("alignLayerName", "").trim().take(28),
                 )
             )
         }
@@ -1057,6 +1077,10 @@ object AiAnimationAgent {
             "COPY", "CUT", "PASTE", "COPY_PASTE", "CLIPBOARD", "DUPLICATE_SELECTION" -> AiToolKind.COPY_PASTE_ELEMENTS
             "TEXT", "TEXT_STUDIO", "INSERT_TEXT", "ADD_TITLE", "KINETIC_TEXT" -> AiToolKind.ADD_TEXT
             "PLAY", "PAUSE", "STOP", "RUN_ANIMATION", "PLAYBACK", "SCRUB", "JUMP_FRAME" -> AiToolKind.PLAYBACK_CONTROL
+            "SHIFT_LAYER", "ALIGN_LAYER", "ADJUST_ANIMATION", "MOVE_ALL_FRAMES", "PLACE_ON_SURFACE", "SEAT_ON_SURFACE", "TRANSFORM_LAYER" -> AiToolKind.TRANSFORM_LAYER_FRAMES
+            "ADD_PROP", "STUDIO_PROP", "PLACE_PROP", "DRAW_TABLE", "ADD_TABLE", "PLACE_FURNITURE", "ADD_FURNITURE" -> AiToolKind.PLACE_STUDIO_PROP
+            "PLACE_ASSET", "USE_ASSET", "STAMP_ASSET", "INSERT_SYMBOL", "REUSE_ASSET" -> AiToolKind.PLACE_ASSET_SYMBOL
+            "SAVE_ASSET", "SAVE_TO_ASSET", "SAVE_TO_ASSETS", "CAPTURE_ASSET", "SAVE_LAYER_ASSET" -> AiToolKind.CREATE_SYMBOL_ASSET
             else -> null
         }
     }

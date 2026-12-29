@@ -66,7 +66,9 @@ object ExternalAiChatClient {
         appendLine("""- SET_DIRECTOR_STYLE: {"tool":"SET_DIRECTOR_STYLE","bgHex":"#FFE047","fps":12,"overlayMode":"NONE|VIGNETTE|FILM_GRAIN|SCANLINES|HALFTONE|PAPER_TEXTURE","letterbox":"OFF|CINEMA_235|WIDESCREEN_185|CLASSIC_43","safeZone":"OFF|TIKTOK_REELS|YOUTUBE_SHORTS|BROADCAST_TV","intensity":0.5} (Changes background color, FPS, grain, framing)""")
         appendLine("""- DRAW_ARTWORK: {"tool":"DRAW_ARTWORK","layerName":"Hero Ink","applyToAllFrames":false,"insertAtBottom":false,"opacity":1.0,"blendMode":"NORMAL|MULTIPLY|SCREEN|OVERLAY|ADD","clipToBelow":false,"elements":[{"shape":"OVAL|RECT|TRIANGLE|STAR|ARROW|LINE|PATH|TEXT","colorHex":"#1E293B","gradientEndHex":"#0F172A","gradientStyle":"NONE|LINEAR|RADIAL","brushStyle":"G_PEN|DIP_PEN_HARD|BRUSH_PEN|ALCOHOL_MARKER|AIRBRUSH_SOFT|WATERCOLOR_ROUND|GOUACHE|IMPASTO|CHARCOAL|HALFTONE_DOT|NEON_TUBE|SPARKLE_GLOW|CLOUD_PUFF|FLAME_LICK|GRASS_BLADE|CROSSHATCH","filled":false,"strokeWidth":0.012,"opacity":1.0,"tapered":true,"brushSpacing":0.8,"brushJitter":0.0,"brushTaper":0.6,"pressureResponse":1.4,"brushFlow":1.0,"label":"outline","points":[{"x":0.2,"y":0.5,"pressure":0.25},{"x":0.5,"y":0.4,"pressure":0.95},{"x":0.8,"y":0.5,"pressure":0.2}],"text":""}]} (Supports ALL 95+ brushes + true per-point stylus `pressure` 0.05..1.0!)""")
         appendLine("""- CREATE_PRODUCTION: {"tool":"CREATE_PRODUCTION","layerName":"Hero Run","frameCount":8,"fps":12,"bgHex":"#101320","frames":[{"frameIndex":0,"offsetX":0,"offsetY":0,"scaleX":1,"scaleY":1,"rotationDeg":0,"elements":[...]}]} (Keyframes smoothly morph/tween between matching shapes in the same order!)""")
-        appendLine("""- CREATE_SYMBOL_ASSET: {"tool":"CREATE_SYMBOL_ASSET","assetName":"Prop","elements":[...]}""")
+        appendLine("""- CREATE_SYMBOL_ASSET: {"tool":"CREATE_SYMBOL_ASSET","assetName":"Ball Asset","layerName":"Ball","elements":[]} (Pass `elements` OR leave empty with `layerName` / active lasso selection to capture the REAL existing artwork into the Asset Library!)""")
+        appendLine("""- PLACE_ASSET_SYMBOL: {"tool":"PLACE_ASSET_SYMBOL","assetName":"Ball Asset","layerName":"Ball Copy","centerX":0.5,"centerY":0.5,"scaleX":1.0,"scaleY":1.0,"applyToAllFrames":false} (Reuses any saved asset from the library!)""")
+        appendLine("""- PLACE_STUDIO_PROP: {"tool":"PLACE_STUDIO_PROP","preset":"WOODEN_TABLE|DESK|ROUND_TABLE|PLATFORM|CHAIR|STOOL|LAMP|POTTED_PLANT|CONTACT_SHADOW","layerName":"Wooden Table","centerX":0.50,"centerY":0.66,"scaleX":0.58,"colorHex":"#C58B55","secondaryHex":"#6B3E1E","alignLayerName":"Ball"} (Solid 3D-perspective multi-part editable prop held across ALL frames behind foreground animation; optional alignLayerName auto-seats an existing layer cleanly onto the tabletop!)""")
         appendLine("""- SET_PALETTE: {"tool":"SET_PALETTE","assetName":"Anime Sunset","hexColors":["#111625","#FF1F71","#38BDF8","#FFD166","#F8FAFC"]}""")
         appendLine("""- SET_BRUSH: {"tool":"SET_BRUSH","activeTool":"DRAW|ERASER|FILL|SELECT|SHAPES|TEXT|EYEDROPPER","brushStyle":"G_PEN","strokeWidth":0.014,"opacity":0.95,"colorHex":"#FF1F71","brushStabilizer":0.35,"symmetryMode":"OFF|HORIZONTAL|VERTICAL|QUAD","fillMode":"BUCKET|LAYER","brushSpacing":0.9,"brushJitter":0.05,"brushTaper":0.55,"pressureResponse":1.3,"brushFlow":0.95} (Switches tool, any of 95+ brushes, & tunes brush physics)""")
         appendLine("""- SET_COLOR: {"tool":"SET_COLOR","colorHex":"#FF1F71","secondaryHex":"#38BDF8","gradientStyle":"NONE|LINEAR|RADIAL","pickX":0.5,"pickY":0.5,"harmonyMode":"COMPLEMENTARY|ANALOGOUS|TRIADIC|MONOCHROME","recolorFromHex":"","scope":"LAYER|PROJECT","layerName":""} (Custom color, live canvas eyedropper, harmony generator, & recolor)""")
@@ -77,6 +79,7 @@ object ExternalAiChatClient {
         appendLine("""- COPY_PASTE_ELEMENTS: {"tool":"COPY_PASTE_ELEMENTS","clipboardOp":"COPY|CUT|PASTE|DUPLICATE","scope":"SELECTION|FRAME","layerName":"","startFrame":0,"offsetX":0.04,"offsetY":0.02,"scaleX":1.0,"scaleY":1.0,"rotationDeg":0,"applyToAllFrames":false}""")
         appendLine("""- ADD_TEXT: {"tool":"ADD_TEXT","text":"ACT 1","layerName":"Title","startFrame":0,"durationFrames":12,"pickX":0.5,"pickY":0.25,"textSize":0.11,"colorHex":"#FFFFFF","secondaryHex":"#FF1F71","textFont":"BANGERS|LUCKIEST_GUY|FREDOKA|BEBAS_NEUE|ANTON|PERMANENT_MARKER|PACIFICO|ORBITRON|PRESS_START_2P|CINZEL|CAVEAT|PLAYFAIR_DISPLAY","textStyle":"BOLD|ITALIC|OUTLINE|BOXED|NEON|UPPER_CAPS|PILL_TAG|SHADOW_BOX","textEffect":"SHADOW|LONG_SHADOW|GLOW|OUTLINE|DOUBLE_OUTLINE|GRADIENT|FIRE|ICE|GOLD|CHROME|RAINBOW|RETRO_WAVE|COMIC_POP|GLITCH|ECHO","textAnimation":"NONE|FADE_IN|TYPEWRITER|BOUNCE|SLIDE_UP|ZOOM_POP|DROP_SLAM|SPIN_IN|WAVE|SHAKE|PULSE|ELASTIC|FLICKER","textLetterSpacing":0.04,"rotationDeg":0}""")
         appendLine("""- PLAYBACK_CONTROL: {"tool":"PLAYBACK_CONTROL","playbackAction":"PLAY|PAUSE|STOP|JUMP_FRAME|TOGGLE_LOOP|SET_FPS|TOGGLE_ONION|TOGGLE_CAMERA_PREVIEW","startFrame":0,"fps":12,"visible":true} (Scrub, inspect, or RUN live playback!)""")
+        appendLine("""- TRANSFORM_LAYER_FRAMES: {"tool":"TRANSFORM_LAYER_FRAMES","layerName":"Bouncing Ball","startFrame":0,"endFrame":-1,"offsetX":0,"offsetY":0,"scaleX":1,"scaleY":1,"rotationDeg":0,"targetSurfaceY":0.62} (Shifts/scales an animated layer across frames; pass targetSurfaceY to seat the lowest bounce/stand contact frame EXACTLY on a newly added table/floor/platform top Y!)""")
         appendLine("""- ADD_PARTICLES: {"tool":"ADD_PARTICLES","preset":"RAIN|SNOW|SPARKLES|DUST|CONFETTI|EMBERS","intensity":0.7}""")
         appendLine("""- ADD_ACTION_BURST: {"tool":"ADD_ACTION_BURST","preset":"RADIAL_SPEED|WHIP_LINES|IMPACT_FLASH|STAR_BURST","colorHex":"#FFFFFF","secondaryHex":"#FF1F71","startFrame":0,"durationFrames":4}""")
         appendLine("""- ADD_CYCLE_GUIDE: {"tool":"ADD_CYCLE_GUIDE","preset":"WALK|RUN|SNEAK|JUMP|IDLE|WAVE","colorHex":"#38BDF8"}""")
@@ -100,6 +103,12 @@ object ExternalAiChatClient {
         appendLine("""- ADD_KEYFRAME: {"tool":"ADD_KEYFRAME","startFrame":2,"assetName":"Peak","offsetX":0,"offsetY":-0.1,"scaleX":1,"scaleY":1,"rotationDeg":0,"easing":"LINEAR|SMOOTH|BOUNCE|HOLD"}""")
         appendLine("""- REVIEW_VIDEO: {"tool":"REVIEW_VIDEO","scope":"RANGE|SCENE|ALL","startFrame":0,"durationFrames":8,"sceneIndex":0,"fps":12} (Exports a test MP4 + filmstrip from any frame range, scene, or all scenes so you can inspect flicker, blank frames, motion & camera before finishing!)""")
         appendLine("""- EXPORT_VIDEO: {"tool":"EXPORT_VIDEO","preset":"MP4|GIF|SPRITE_SHEET|CONTACT_SHEET"}""")
+        appendLine()
+        appendLine("PRO COMPOSITION, PROP CRAFT & REUSE-FIRST RULES (CRITICAL!):")
+        appendLine("- NEVER repaint an existing user object (like a Ball) when asked to move, bounce, place on a table, or reuse it! Capture it via `CREATE_SYMBOL_ASSET` (`layerName` / lasso selection, empty `elements`) + `PLACE_ASSET_SYMBOL`, OR reposition/align the existing layer via `TRANSFORM_LAYER_FRAMES` / `PLACE_STUDIO_PROP(alignLayerName=...)`.")
+        appendLine("- NEVER draw raw wireframe brown lines for tables/desks/chairs/platforms with `DRAW_ARTWORK` — ALWAYS use `PLACE_STUDIO_PROP` (`WOODEN_TABLE`, `DESK`, `ROUND_TABLE`, `PLATFORM`, `CHAIR`, `STOOL`, `LAMP`, `POTTED_PLANT`, `CONTACT_SHADOW`) and `PAINT_ANIME_BACKDROP` for environments!")
+        appendLine("- Ideal table framing: `centerX=0.50`, `centerY=0.66` (tabletop Y), `scaleX=0.58` so legs rest firmly on the floor (`y ≈ 0.88..0.94`) and bouncing objects keep clean headroom below `y = 0.06`.")
+        appendLine("- Inspect the live canvas preview before setting done=true.")
         appendLine()
         appendLine("JAPANESE TV ANIME PRODUCTION CRAFT (aim for real broadcast anime, NEVER crude stick figures or 1-line placeholders!):")
         appendLine("- Step 1 (Direction): Set cohesive palette, cadence `fps=12` (classic anime on twos) or `24`, timeline length (`RESIZE_TIMELINE`), `CINEMA_235` letterbox + subtle `VIGNETTE`/`FILM_GRAIN` (`SET_DIRECTOR_STYLE` + `SET_PALETTE`).")
@@ -143,7 +152,7 @@ object ExternalAiChatClient {
             appendLine(if (chatMode == AiChatMode.PLAN) "MODE=PLAN" else "MODE=DRAW (Agent Step $stepIndex)")
             if (canvasInventory.isNotBlank()) {
                 appendLine()
-                appendLine(canvasInventory.take(1600))
+                appendLine(canvasInventory.take(2000))
             }
             if (memoryContext.isNotBlank()) {
                 appendLine()
@@ -152,7 +161,7 @@ object ExternalAiChatClient {
             if (stepObservations.isNotEmpty()) {
                 appendLine()
                 appendLine("PREVIOUS_STEP_OBSERVATIONS:")
-                stepObservations.takeLast(6).forEach { obs -> appendLine("- ${obs.take(400)}") }
+                stepObservations.takeLast(6).forEach { obs -> appendLine("- ${obs.take(650)}") }
             }
             if (userSteeringNotes.isNotEmpty()) {
                 appendLine()
@@ -164,6 +173,7 @@ object ExternalAiChatClient {
         }
 
         val isNvidia = isNvidiaNimHost(cleanUrl)
+        val isOpenRouter = isOpenRouterHost(cleanUrl)
         val jpegBase64 = if (attachedFrameBitmap != null && provider.supportsVision && model.supportsVision) {
             encodeBitmapJpegBase64(attachedFrameBitmap)
         } else null
@@ -189,6 +199,7 @@ object ExternalAiChatClient {
                 imageBase64 = jpegBase64,
                 maxTokens = maxTokens,
                 disableThinking = isNvidia,
+                disableOpenRouterReasoning = isOpenRouter,
             )
             AiProviderProtocol.FIREBASE_GEMINI -> {
                 throw IllegalStateException("Built-in Gemini uses Firebase AI Logic directly.")
@@ -220,6 +231,7 @@ object ExternalAiChatClient {
                         imageBase64 = null,
                         maxTokens = maxTokens.coerceAtMost(4096),
                         disableThinking = isNvidia,
+                        disableOpenRouterReasoning = isOpenRouter,
                     )
                     AiProviderProtocol.FIREBASE_GEMINI -> rawResult
                 }
@@ -249,17 +261,19 @@ object ExternalAiChatClient {
         canvasBitmap: Bitmap?,
         maxTokens: Int = 4096,
     ): String = withContext(Dispatchers.IO) {
-        val baseUrl = provider.baseUrl.trimEnd('/')
+        val baseUrl = validateProviderBaseUrl(provider.baseUrl).getOrThrow()
         require(baseUrl.isNotBlank()) { "${provider.name} base URL is empty." }
         if (provider.requiresApiKey && apiKey.isBlank()) {
             throw IllegalStateException("API key is missing for ${provider.name}. Add it in AI Provider Settings.")
         }
+        val isNvidia = isNvidiaNimHost(baseUrl)
+        val isOpenRouter = isOpenRouterHost(baseUrl)
         val imageB64 = if (canvasBitmap != null && provider.supportsVision) {
             encodeBitmapJpegBase64(canvasBitmap)
         } else null
 
         val completion = when (provider.protocol) {
-            AiProviderProtocol.OPENAI_COMPATIBLE -> callOpenAiCompatible(
+            AiProviderProtocol.OPENAI_COMPATIBLE -> callOpenAiWithFallbacks(
                 baseUrl = baseUrl,
                 modelId = modelId,
                 apiKey = apiKey,
@@ -268,6 +282,8 @@ object ExternalAiChatClient {
                 userPayload = userPrompt,
                 imageBase64 = imageB64,
                 maxTokens = maxTokens,
+                disableThinking = isNvidia,
+                disableOpenRouterReasoning = isOpenRouter,
                 useJsonMode = true,
             )
             AiProviderProtocol.ANTHROPIC -> callAnthropicMessages(
@@ -335,6 +351,7 @@ object ExternalAiChatClient {
             )
         }
         val isNvidia = isNvidiaNimHost(cleanUrl)
+        val isOpenRouter = isOpenRouterHost(cleanUrl)
         return@withContext try {
             val conn = openConnection("$cleanUrl/models", "GET", provider.protocol, apiKey)
             val body = readResponseBody(conn)
@@ -362,6 +379,7 @@ object ExternalAiChatClient {
                         imageBase64 = null,
                         maxTokens = 16,
                         disableThinking = isNvidia,
+                        disableOpenRouterReasoning = isOpenRouter,
                     )
                     AiProviderProtocol.ANTHROPIC -> callAnthropicMessages(
                         baseUrl = cleanUrl,
@@ -409,6 +427,7 @@ object ExternalAiChatClient {
         imageBase64: String?,
         maxTokens: Int,
         disableThinking: Boolean,
+        disableOpenRouterReasoning: Boolean = false,
         retriedSafetyOnce: Boolean = false,
         useJsonMode: Boolean = systemPrompt.contains("ONLY a valid JSON object"),
     ): RawCompletion {
@@ -423,6 +442,7 @@ object ExternalAiChatClient {
                 imageBase64 = imageBase64,
                 maxTokens = maxTokens,
                 disableThinking = disableThinking,
+                disableOpenRouterReasoning = disableOpenRouterReasoning,
                 useJsonMode = useJsonMode,
             )
         } catch (e: Exception) {
@@ -439,6 +459,7 @@ object ExternalAiChatClient {
                     imageBase64 = imageBase64,
                     maxTokens = maxTokens,
                     disableThinking = disableThinking,
+                    disableOpenRouterReasoning = disableOpenRouterReasoning,
                     retriedSafetyOnce = retriedSafetyOnce,
                     useJsonMode = false,
                 )
@@ -455,6 +476,24 @@ object ExternalAiChatClient {
                     imageBase64 = imageBase64,
                     maxTokens = maxTokens,
                     disableThinking = false,
+                    disableOpenRouterReasoning = disableOpenRouterReasoning,
+                    retriedSafetyOnce = retriedSafetyOnce,
+                    useJsonMode = useJsonMode,
+                )
+            }
+            // Some OpenRouter models reject the reasoning control field — retry once without it.
+            if (disableOpenRouterReasoning && ("reasoning" in msg || "extra_forbidden" in msg || "unknown field" in msg || "unsupported parameter" in msg)) {
+                return callOpenAiWithFallbacks(
+                    baseUrl = baseUrl,
+                    modelId = modelId,
+                    apiKey = apiKey,
+                    systemPrompt = systemPrompt,
+                    recentHistory = recentHistory,
+                    userPayload = userPayload,
+                    imageBase64 = imageBase64,
+                    maxTokens = maxTokens,
+                    disableThinking = disableThinking,
+                    disableOpenRouterReasoning = false,
                     retriedSafetyOnce = retriedSafetyOnce,
                     useJsonMode = useJsonMode,
                 )
@@ -471,6 +510,7 @@ object ExternalAiChatClient {
                     imageBase64 = null,
                     maxTokens = maxTokens,
                     disableThinking = disableThinking,
+                    disableOpenRouterReasoning = disableOpenRouterReasoning,
                     retriedSafetyOnce = retriedSafetyOnce,
                     useJsonMode = useJsonMode,
                 )
@@ -488,7 +528,9 @@ object ExternalAiChatClient {
                     imageBase64 = null,
                     maxTokens = maxTokens,
                     disableThinking = disableThinking,
+                    disableOpenRouterReasoning = disableOpenRouterReasoning,
                     retriedSafetyOnce = true,
+                    useJsonMode = useJsonMode,
                 )
             }
             throw e
@@ -583,6 +625,7 @@ object ExternalAiChatClient {
         imageBase64: String?,
         maxTokens: Int,
         disableThinking: Boolean = false,
+        disableOpenRouterReasoning: Boolean = false,
         useJsonMode: Boolean = false,
     ): RawCompletion {
         val messages = JSONArray()
@@ -617,6 +660,9 @@ object ExternalAiChatClient {
             }
             if (disableThinking) {
                 put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
+            }
+            if (disableOpenRouterReasoning) {
+                put("reasoning", JSONObject().put("enabled", false))
             }
         }
         val readTimeoutOverride = if (imageBase64 != null && isNvidiaNimHost(baseUrl)) {
@@ -701,13 +747,15 @@ object ExternalAiChatClient {
             }
             else -> ""
         }.trim()
-        val reasoningFallback = if (primaryText.isBlank()) {
-            val rawReasoning = msg?.optString("reasoning_content", "").orEmpty().trim()
-            if (rawReasoning.isNotBlank()) extractFirstJsonObject(rawReasoning).orEmpty() else ""
+        val rawReasoning = msg?.optString("reasoning_content", "")?.takeIf { it.isNotBlank() }
+            ?: msg?.optString("reasoning", "")?.takeIf { it.isNotBlank() }
+            ?: ""
+        val reasoningFallback = if (primaryText.isBlank() && rawReasoning.isNotBlank()) {
+            extractFirstJsonObject(rawReasoning.trim()).orEmpty()
         } else ""
         val effectiveText = primaryText.ifBlank { reasoningFallback }
         val hitLimit = finish == "length" || finish == "max_tokens" ||
-            (effectiveText.isBlank() && !msg?.optString("reasoning_content", "").isNullOrBlank())
+            (effectiveText.isBlank() && rawReasoning.isNotBlank())
         return effectiveText to hitLimit
     }
 
@@ -818,16 +866,42 @@ object ExternalAiChatClient {
                 }
                 if (!hasChat) continue
             }
-            val display = o.optString("display_name", id).trim().ifBlank { id }
+            val arch = o.optJSONObject("architecture")
+            val outMods = arch?.optJSONArray("output_modalities")
+            if (outMods != null && outMods.length() > 0) {
+                val outputsText = (0 until outMods.length()).any { idx ->
+                    outMods.optString(idx, "").equals("text", ignoreCase = true)
+                }
+                if (!outputsText) continue
+            }
+            val inMods = arch?.optJSONArray("input_modalities")
+            val hasInputModalities = inMods != null && inMods.length() > 0
+            val archSupportsImage = hasInputModalities && (0 until inMods!!.length()).any { idx ->
+                inMods.optString(idx, "").equals("image", ignoreCase = true)
+            }
+            val display = o.optString("display_name", o.optString("name", id)).trim().ifBlank { id }
             val visionGuess = if (isNvidia) {
                 defaultVision
+            } else if (hasInputModalities) {
+                archSupportsImage
             } else {
                 defaultVision || "vision" in lower || "4o" in lower || "4.1" in lower ||
                     "claude" in lower || "gemini" in lower
             }
+            val supportedParams = o.optJSONArray("supported_parameters")
+            val hasStructuredParam = supportedParams != null && (0 until supportedParams.length()).any { idx ->
+                val p = supportedParams.optString(idx, "").lowercase()
+                p == "structured_outputs" || p == "response_format" || p == "tools"
+            }
+            val pricing = o.optJSONObject("pricing")
+            val isFreeModel = pricing != null &&
+                pricing.optString("prompt", "").trim().let { it == "0" || it == "0.0" } &&
+                pricing.optString("completion", "").trim().let { it == "0" || it == "0.0" }
             val rank = when {
+                id == "openrouter/free" || (isFreeModel && hasStructuredParam) -> 0
                 "nemotron-3.5-lightning" in lower || "nemotron-3-nano-omni" in lower || "nemotron-3.5-super" in lower -> 0
                 o.optBoolean("supports_structured_output", false) || o.optBoolean("supports_tools", false) -> 0
+                isFreeModel || hasStructuredParam -> 1
                 "cosmos-reason" in lower || "qwen4" in lower -> 2
                 "instruct" in lower || "chat" in lower || "flash" in lower || "pro" in lower -> 1
                 else -> 2
@@ -845,10 +919,15 @@ object ExternalAiChatClient {
         return "integrate.api.nvidia.com" in lower || ".api.nvidia.com" in lower
     }
 
+    internal fun isOpenRouterHost(baseUrl: String): Boolean {
+        val lower = baseUrl.lowercase()
+        return "openrouter.ai" in lower
+    }
+
     private val NON_CHAT_MODEL_TOKENS = listOf(
         "embed", "rerank", "nvclip", "clip", "guard", "safety", "pii",
         "decision", "detector", "calibration", "translate", "whisper",
-        "nemoretriever", "parse", "reward", "tts", "asr", "ocr",
+        "nemoretriever", "parse", "reward", "tts", "asr", "ocr", "lyria",
     )
 
     internal fun extractFirstJsonObject(raw: String): String? {
@@ -903,13 +982,7 @@ object ExternalAiChatClient {
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
         val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
         if (code !in 200..299) {
-            val detail = runCatching {
-                val obj = JSONObject(text)
-                obj.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
-                    ?: obj.optString("detail").takeIf { it.isNotBlank() }
-                    ?: obj.optString("message").takeIf { it.isNotBlank() }
-                    ?: obj.optString("title").takeIf { it.isNotBlank() }
-            }.getOrNull().orEmpty()
+            val detail = extractErrorDetail(text)
             val lowerDetail = detail.lowercase()
             val friendly = when (code) {
                 401, 403 -> "Authentication failed (HTTP $code). Check your API key."
@@ -920,7 +993,11 @@ object ExternalAiChatClient {
                     else -> "Endpoint or model not found (HTTP 404). Tap Fetch Models to pick a live model."
                 }
                 410 -> if (detail.isNotBlank()) "This model endpoint has been retired (HTTP 410): $detail" else "This model endpoint has been retired (HTTP 410). Pick a newer model in Settings."
-                429 -> "Rate limit or quota reached (HTTP 429). Retry shortly."
+                429 -> if (detail.isNotBlank() && !detail.equals("Provider returned error", ignoreCase = true)) {
+                    "Rate limit or quota reached (HTTP 429): ${detail.take(140)}"
+                } else {
+                    "Rate limit or quota reached (HTTP 429). Retry shortly."
+                }
                 503 -> if (detail.isNotBlank()) "Provider temporarily unavailable (HTTP 503): $detail" else "Provider temporarily unavailable (HTTP 503). Retry shortly."
                 else -> detail.ifBlank { text.take(160).ifBlank { "HTTP $code from provider." } }.take(200)
             }
@@ -928,6 +1005,30 @@ object ExternalAiChatClient {
         }
         return text
     }
+
+    internal fun extractErrorDetail(rawErrorBody: String): String = runCatching {
+        val obj = JSONObject(rawErrorBody)
+        val errObj = obj.optJSONObject("error")
+        val rawNested = errObj?.optJSONObject("metadata")?.optString("raw", "")?.trim().orEmpty()
+        val unwrappedNested = if (rawNested.isNotBlank()) {
+            runCatching {
+                val inner = JSONObject(rawNested)
+                inner.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+                    ?: inner.optString("message").takeIf { it.isNotBlank() }
+                    ?: rawNested
+            }.getOrDefault(rawNested)
+        } else ""
+        val topMsg = errObj?.optString("message")?.takeIf { it.isNotBlank() }.orEmpty()
+        when {
+            unwrappedNested.isNotBlank() && (topMsg.isBlank() || topMsg.equals("Provider returned error", ignoreCase = true)) ->
+                unwrappedNested
+            topMsg.isNotBlank() -> topMsg
+            else -> obj.optString("detail").takeIf { it.isNotBlank() }
+                ?: obj.optString("message").takeIf { it.isNotBlank() }
+                ?: obj.optString("title").takeIf { it.isNotBlank() }
+                ?: ""
+        }
+    }.getOrNull().orEmpty()
 
     private fun encodeBitmapJpegBase64(bitmap: Bitmap): String {
         val baos = ByteArrayOutputStream()

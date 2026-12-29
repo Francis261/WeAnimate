@@ -77,6 +77,7 @@ data class AiToolEditorContext(
     val activeFillMode: FillMode = FillMode.BUCKET,
     val rasterCutoutDir: File? = null,
     val eyedropperColorSampler: ((Float, Float) -> Long?)? = null,
+    val availableSymbols: List<com.example.data.model.SymbolItem> = emptyList(),
 )
 
 internal class AiInteractiveMutableState(

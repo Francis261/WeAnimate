@@ -12,6 +12,20 @@ data class StudioBridgeRequest(
     val command: String,
     val sessionToken: String,
     val params: JSONObject = JSONObject(),
+    val projectId: String? = null,
+    val schemaVersion: Int = StudioToolBridge.SUPPORTED_SCHEMA_VERSION,
+    val destructiveApproved: Boolean = false,
+)
+
+data class StudioBridgeSession(
+    val sessionId: String,
+    val token: String,
+    val projectId: String,
+    val allowedCommands: Set<String> = StudioToolBridge.SUPPORTED_COMMANDS.toSet(),
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val expiresAtMs: Long = System.currentTimeMillis() + StudioToolBridge.DEFAULT_SESSION_TTL_MS,
+    val revoked: Boolean = false,
+    val cancelled: Boolean = false,
 )
 
 data class StudioBridgeResponse(
@@ -34,6 +48,15 @@ data class StudioBridgeResponse(
  */
 object StudioToolBridge {
 
+    const val SUPPORTED_SCHEMA_VERSION = 1
+    const val MAX_PAYLOAD_BYTES = 64 * 1024
+    const val DEFAULT_SESSION_TTL_MS = 30L * 60L * 1000L // 30 minutes
+
+    val DESTRUCTIVE_COMMANDS: Set<String> = setOf(
+        "studio.delete_layer",
+        "studio.clear_layer",
+    )
+
     val SUPPORTED_COMMANDS: List<String> = listOf(
         "studio.inspect",
         "studio.read_document",
@@ -50,6 +73,93 @@ object StudioToolBridge {
         "studio.export_godot_tres",
         "studio.qc_check",
     )
+
+    fun createSession(
+        projectId: String,
+        allowedCommands: Set<String> = SUPPORTED_COMMANDS.toSet(),
+        ttlMs: Long = DEFAULT_SESSION_TTL_MS,
+        nowMs: Long = System.currentTimeMillis(),
+    ): StudioBridgeSession {
+        val bytes = ByteArray(18)
+        java.security.SecureRandom().nextBytes(bytes)
+        val token = bytes.joinToString("") { "%02x".format(it) }
+        return StudioBridgeSession(
+            sessionId = "br_${java.util.UUID.randomUUID().toString().take(10)}",
+            token = token,
+            projectId = projectId,
+            allowedCommands = allowedCommands.intersect(SUPPORTED_COMMANDS.toSet()),
+            createdAtMs = nowMs,
+            expiresAtMs = nowMs + ttlMs.coerceIn(1_000L, 24L * 60L * 60L * 1000L),
+        )
+    }
+
+    fun revokeSession(session: StudioBridgeSession): StudioBridgeSession =
+        session.copy(revoked = true)
+
+    fun cancelSession(session: StudioBridgeSession): StudioBridgeSession =
+        session.copy(cancelled = true)
+
+    /**
+     * P1.1: Full session-authenticated dispatcher enforcing:
+     * - active session (not revoked, not cancelled, not expired)
+     * - strict project isolation (`request.projectId == session.projectId` and `project.id == session.projectId`)
+     * - allowed-commands scope
+     * - schema version and payload byte size limits
+     * - explicit confirmation for destructive operations
+     */
+    fun dispatchWithSession(
+        project: ProjectData,
+        request: StudioBridgeRequest,
+        session: StudioBridgeSession?,
+        bridgeEnabled: Boolean = true,
+        activeFrameIndex: Int = 0,
+        activeLayerIndex: Int = 0,
+        nowMs: Long = System.currentTimeMillis(),
+    ): StudioBridgeResponse {
+        val cmd = request.command.trim().lowercase()
+        if (!bridgeEnabled) {
+            return StudioBridgeResponse(false, cmd, "Local agent bridge is disabled by user setting.")
+        }
+        if (session == null) {
+            return StudioBridgeResponse(false, cmd, "No active bridge session.")
+        }
+        if (session.revoked) {
+            return StudioBridgeResponse(false, cmd, "Bridge session has been revoked.")
+        }
+        if (session.cancelled) {
+            return StudioBridgeResponse(false, cmd, "Bridge session was cancelled.")
+        }
+        if (nowMs >= session.expiresAtMs) {
+            return StudioBridgeResponse(false, cmd, "Bridge session expired.")
+        }
+        if (request.sessionToken != session.token) {
+            return StudioBridgeResponse(false, cmd, "Unauthorized bridge session token.")
+        }
+        if (request.schemaVersion != SUPPORTED_SCHEMA_VERSION) {
+            return StudioBridgeResponse(false, cmd, "Unsupported bridge schema version ${request.schemaVersion} (expected $SUPPORTED_SCHEMA_VERSION).")
+        }
+        if (project.id != session.projectId || (request.projectId != null && request.projectId != session.projectId)) {
+            return StudioBridgeResponse(false, cmd, "Project isolation denied: session is scoped to a different project.")
+        }
+        val payloadBytes = request.params.toString().toByteArray(Charsets.UTF_8).size
+        if (payloadBytes > MAX_PAYLOAD_BYTES) {
+            return StudioBridgeResponse(false, cmd, "Payload too large ($payloadBytes bytes; max $MAX_PAYLOAD_BYTES bytes).")
+        }
+        if (cmd !in session.allowedCommands) {
+            return StudioBridgeResponse(false, cmd, "Command \"$cmd\" is not authorized for this session.")
+        }
+        if (cmd in DESTRUCTIVE_COMMANDS && !request.destructiveApproved) {
+            return StudioBridgeResponse(false, cmd, "Destructive command \"$cmd\" requires explicit user approval.")
+        }
+        return dispatch(
+            project = project,
+            request = request,
+            authorizedToken = session.token,
+            bridgeEnabled = bridgeEnabled,
+            activeFrameIndex = activeFrameIndex,
+            activeLayerIndex = activeLayerIndex,
+        )
+    }
 
     fun dispatch(
         project: ProjectData,
@@ -83,7 +193,7 @@ object StudioToolBridge {
             )
         }
 
-        // Guard against arbitrary filesystem path arguments
+        // Guard against arbitrary filesystem path arguments & path traversal
         for (forbiddenKey in listOf("path", "filePath", "outputPath", "dir", "directory")) {
             if (request.params.has(forbiddenKey)) {
                 return StudioBridgeResponse(
@@ -92,6 +202,13 @@ object StudioToolBridge {
                     message = "Rejected \"$forbiddenKey\": bridge commands are strictly project-scoped.",
                 )
             }
+        }
+        val rawParams = request.params.toString()
+        if (rawParams.toByteArray(Charsets.UTF_8).size > MAX_PAYLOAD_BYTES) {
+            return StudioBridgeResponse(false, cmd, "Payload exceeds max size ($MAX_PAYLOAD_BYTES bytes).")
+        }
+        if (rawParams.contains("../") || rawParams.contains("..\\")) {
+            return StudioBridgeResponse(false, cmd, "Rejected path traversal sequence in parameters.")
         }
 
         return when (cmd) {

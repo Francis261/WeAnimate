@@ -317,4 +317,56 @@ class AiProviderSettingsTest {
         assertTrue(friendly.contains("isn't enabled", ignoreCase = true))
         assertFalse(friendly.contains("e199b43b"))
     }
+
+    @Test
+    fun openRouterHostModelsReasoningAndNestedErrorParsing() {
+        assertTrue(ExternalAiChatClient.isOpenRouterHost("https://openrouter.ai/api/v1"))
+        assertFalse(ExternalAiChatClient.isOpenRouterHost("https://api.openai.com/v1"))
+
+        // 1. OpenRouter wraps upstream errors inside error.metadata.raw
+        val wrapped503 = """
+            {"error":{"message":"Provider returned error","code":503,"metadata":{"raw":"{\"error\":{\"message\":\"content safety screening is temporarily unavailable\"}}","provider_name":"Nvidia"}}}
+        """.trimIndent()
+        val unwrapped503 = ExternalAiChatClient.extractErrorDetail(wrapped503)
+        assertTrue(unwrapped503.contains("content safety screening", ignoreCase = true))
+        assertTrue(ExternalAiChatClient.shouldRetryTextOnly(unwrapped503))
+        assertTrue(ExternalAiChatClient.isTransientSafetyScreenError(unwrapped503))
+
+        val wrapped429 = """
+            {"error":{"message":"Provider returned error","code":429,"metadata":{"raw":"google/gemma-4-26b-a4b-it:free is temporarily rate-limited upstream."}}}
+        """.trimIndent()
+        assertTrue(ExternalAiChatClient.extractErrorDetail(wrapped429).contains("temporarily rate-limited upstream"))
+
+        // 2. Model list uses architecture.input_modalities, filters non-text output models, and ranks free/structured models high
+        val openRouterModels = """
+            {"data":[
+              {"id":"google/lyria-4","architecture":{"input_modalities":["text"],"output_modalities":["audio"]},"pricing":{"prompt":"0","completion":"0"}},
+              {"id":"acme/paid-chat","architecture":{"input_modalities":["text"],"output_modalities":["text"]},"pricing":{"prompt":"0.001","completion":"0.002"}},
+              {"id":"particle-ai/particle-1:free","name":"Particle 1 (free)","architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},"pricing":{"prompt":"0","completion":"0"},"supported_parameters":["response_format","tools"]},
+              {"id":"nvidia/nemotron-3.5-lightning:free","name":"Nemotron 3.5 Lightning (free)","architecture":{"input_modalities":["text"],"output_modalities":["text"]},"pricing":{"prompt":"0","completion":"0"},"supported_parameters":["reasoning","tools"]},
+              {"id":"openrouter/free","name":"Free Models Router","architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},"pricing":{"prompt":"0","completion":"0"}}
+            ]}
+        """.trimIndent()
+        val parsed = ExternalAiChatClient.parseModelsListJson(openRouterModels, defaultVision = true)
+        assertFalse("Audio-only output model should be excluded", parsed.any { it.id == "google/lyria-4" })
+        val particle = parsed.first { it.id == "particle-ai/particle-1:free" }
+        val lightning = parsed.first { it.id == "nvidia/nemotron-3.5-lightning:free" }
+        assertTrue(particle.supportsVision)
+        assertFalse("input_modalities=[text] must override defaultVision=true", lightning.supportsVision)
+        assertTrue("Free/router models should appear before paid generic models", parsed.indexOfFirst { it.id == "openrouter/free" } < parsed.indexOfFirst { it.id == "acme/paid-chat" })
+
+        // 3. OpenRouter uses message.reasoning instead of reasoning_content
+        val reasoningOnlyJson = """
+            {"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null,"reasoning":"Thinking about how to draw a Viking..."}}]}
+        """.trimIndent()
+        val (text, hitLimit) = ExternalAiChatClient.parseOpenAiCompletionJson(reasoningOnlyJson)
+        assertEquals("", text)
+        assertTrue("Blank content with OpenRouter message.reasoning should trigger hitLimit retry", hitLimit)
+
+        val reasoningWithJson = """
+            {"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null,"reasoning":"Draft: {\"ok\":true}"}}]}
+        """.trimIndent()
+        val (extracted, _) = ExternalAiChatClient.parseOpenAiCompletionJson(reasoningWithJson)
+        assertEquals("""{"ok":true}""", extracted)
+    }
 }

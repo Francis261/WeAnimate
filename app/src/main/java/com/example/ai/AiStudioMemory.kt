@@ -490,7 +490,45 @@ object AiStudioMemoryManager {
                 if (hasImg) add("image")
                 if (layer.blendMode.name != "NORMAL") add(layer.blendMode.name)
             }
-            "L$idx \"${layer.name}\" (F${safeF + 1}:${strokes}el, all:${totalStrokes}el${if (tags.isNotEmpty()) ", ${tags.joinToString("/")}" else ""})"
+            val activeBounds = frame?.let(AiAgentQualityPolicy::computeFrameWorldBounds)
+            val bboxNote = activeBounds?.let { b ->
+                ", bbox=x[${"%.2f".format(b.minX)}..${"%.2f".format(b.maxX)}],y[${"%.2f".format(b.minY)}..${"%.2f".format(b.maxY)}]"
+            }.orEmpty()
+            val labelPreview = frame?.elements
+                ?.asSequence()
+                ?.filter { !it.isHidden && !it.isEraser }
+                ?.mapNotNull { el ->
+                    el.label?.trim()?.takeIf { it.isNotEmpty() } ?: el.shapeKind?.name
+                }
+                ?.distinct()
+                ?.take(3)
+                ?.joinToString(",")
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { ", parts=$it" }
+                .orEmpty()
+            val frameBounds = layer.frames.mapIndexedNotNull { fIdx, f ->
+                AiAgentQualityPolicy.computeFrameWorldBounds(f)?.let { fIdx to it }
+            }
+            val motionNote = if (frameBounds.size >= 2) {
+                val lowest = frameBounds.maxByOrNull { it.second.maxY }
+                val highest = frameBounds.minByOrNull { it.second.minY }
+                val leftMost = frameBounds.minByOrNull { it.second.minX }
+                val rightMost = frameBounds.maxByOrNull { it.second.maxX }
+                if (lowest != null && highest != null && leftMost != null && rightMost != null) {
+                    val ySpread = lowest.second.maxY - highest.second.maxY
+                    val xSpread = rightMost.second.maxX - leftMost.second.maxX
+                    if (ySpread > 0.02f || xSpread > 0.02f) {
+                        val xPart = if (xSpread > 0.05f) {
+                            ",x[${"%.2f".format(leftMost.second.minX)}..${"%.2f".format(rightMost.second.maxX)}]"
+                        } else ""
+                        ", motion=y[${"%.2f".format(highest.second.minY)}..${"%.2f".format(lowest.second.maxY)}]" +
+                            " low@F${lowest.first + 1}:y=${"%.2f".format(lowest.second.maxY)}" +
+                            " high@F${highest.first + 1}:y=${"%.2f".format(highest.second.minY)}$xPart"
+                    } else ""
+                } else ""
+            } else ""
+            "L$idx \"${layer.name}\" (F${safeF + 1}:${strokes}el, all:${totalStrokes}el" +
+                "${if (tags.isNotEmpty()) ", ${tags.joinToString("/")}" else ""}$bboxNote$motionNote$labelPreview)"
         }
         val bgHex = "#%06X".format(project.backgroundColorArgb and 0xFFFFFFL)
         val assetPreview = symbols.take(10).joinToString(", ") { "\"${it.name}\"" }.ifBlank { "none" }

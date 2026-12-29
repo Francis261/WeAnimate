@@ -375,6 +375,7 @@ fun AiArtistActivityPanel(
                         ArtistStageStatus.COMPLETED -> Icons.Rounded.CheckCircle to StudioSuccess
                         ArtistStageStatus.IN_PROGRESS -> Icons.Rounded.Brush to BrandPink
                         ArtistStageStatus.NEEDS_REVISION -> Icons.Rounded.WarningAmber to Color(0xFFFFD166)
+                        ArtistStageStatus.NEEDS_MANUAL_REVIEW -> Icons.Rounded.ErrorOutline to StudioError
                         ArtistStageStatus.FAILED -> Icons.Rounded.ErrorOutline to StudioError
                         else -> Icons.Rounded.RadioButtonUnchecked to TextSecondary
                     }

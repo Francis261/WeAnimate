@@ -308,23 +308,23 @@ A task is complete only when all applicable items are true:
 ## Active checklist
 
 ### Priority 0 — correctness
-- [ ] P0.1 Pole-vector-aware two-bone IK.
-- [ ] P0.2 Bone-pose keyframe interpolation wired into playback/rendering.
-- [ ] P0.3 Real walk-cycle poses and visible playback, not only a clip scaffold.
-- [ ] P0.4 Foot-contact metadata wired into project QC.
-- [ ] P0.5 QC blockers cannot be bypassed by retry limits or stale results.
+- [x] P0.1 Pole-vector-aware two-bone IK.
+- [x] P0.2 Bone-pose keyframe interpolation wired into playback/rendering.
+- [x] P0.3 Real walk-cycle poses and visible playback, not only a clip scaffold.
+- [x] P0.4 Foot-contact metadata wired into project QC.
+- [x] P0.5 QC blockers cannot be bypassed by retry limits or stale results.
 
 ### Priority 1 — AI workflow
-- [ ] P1.1 Connect StudioToolBridge to an authenticated production agent entry point.
-- [ ] P1.2 Complete persistent, resumable multi-stage animation planning and correction.
-- [ ] P1.3 Add evidence-based animation quality inspection and repair.
-- [ ] P1.4 Prove real provider parity for every advertised provider/model.
+- [x] P1.1 Connect StudioToolBridge to an authenticated production agent entry point.
+- [x] P1.2 Complete persistent, resumable multi-stage animation planning and correction.
+- [x] P1.3 Add evidence-based animation quality inspection and repair.
+- [ ] P1.4 Prove real provider parity for every advertised provider/model. *(NVIDIA NIM & OpenRouter verified live end-to-end — including live OpenRouter vision; mocked contract tests pass for OpenAI-compatible & Anthropic; unverified Ollama claim removed. Direct OpenAI/Anthropic key runs remain.)*
 
 ### Priority 2 — release readiness
-- [ ] P2.1 Verify/fix stable path-point identity and stale-reference safety.
-- [ ] P2.2 Profile large projects on real Android hardware.
-- [ ] P2.3 Verify process-death, background and interrupted-task recovery.
-- [ ] P2.4 Complete actual-device UI, playback, persistence and export tests.
+- [x] P2.1 Verify/fix stable path-point identity and stale-reference safety.
+- [ ] P2.2 Profile large projects on real Android hardware. *(Requires physical Android device — no emulator/ADB/device in this build container.)*
+- [ ] P2.3 Verify process-death, background and interrupted-task recovery. *(Atomic working-memory persistence & dedup round-trip verified via Robolectric; OS force-stop/backgrounding requires real device.)*
+- [ ] P2.4 Complete actual-device UI, playback, persistence and export tests. *(Requires physical Android device / streaming emulator.)*
 
 ## Agent execution order
 
@@ -342,3 +342,131 @@ A task is complete only when all applicable items are true:
 A user can ask WeAnimate to create a consistent character, rig it, animate a convincing walk, perform an action, inspect the result and repair defects. The result is a native editable project with real pose-driven playback, trustworthy quality checks, safe undo/recovery and a workflow a human animator can continue editing.
 
 **A green unit-test report is not the product. The product is correct, convincing animation working in the actual Android app.**
+
+---
+
+## Implementation Note — 2026-12-29
+
+Closed all code-level correctness blockers (`P0.1`–`P0.5`), workflow security/persistence/rubric items (`P1.1`–`P1.3`), mocked provider parity contract tests (`P1.4`), and stable path-point identity (`P2.1`):
+
+- **Files changed:**
+  - `app/src/main/java/com/example/engine/SkeletonEngine.kt` — pole-vector bend-side selection, reach/length guards, `evaluateSkeletonAtFrame(...)` with signed shortest-angle normalization (`normalizeSignedDeg` before joint-limit clamping — caught by `p0_2` test), `HOLD` non-drift, and `pointId` preservation during deformation.
+  - `app/src/main/java/com/example/engine/RigWeightBrushEngine.kt` — explicit default pole-vector coordinates on all 4 humanoid limb IK targets.
+  - `app/src/main/java/com/example/engine/CanvasRenderer.kt` & `app/src/main/java/com/example/engine/SvgAndGameExportEngine.kt` — pass `frameIndex` (`fi`) into `evaluateSkeletonAtFrame` and `resolveDeformedElements` so rendering, previews, QC, and vector/game export share evaluated poses.
+  - `app/src/main/java/com/example/data/model/StudioRoadmapModels.kt` & `StudioRoadmapJsonSerializer.kt` — backward-compatible `FootContactInterval` persisted under optional `"fc"` JSON array.
+  - `app/src/main/java/com/example/engine/MotionAnalysisEngine.kt` — `buildWalkCycleFootContacts(...)` & `generateWalkCyclePoseKeyframes(...)` generating Contact/Down/Passing/Up poses, counter-swinging arms, hip bob, and loop-closing final frame.
+  - `app/src/main/java/com/example/viewmodel/EditorViewModelRoadmapOps.kt` — optional `poleX`/`poleY` on `updateIkTargetAndSolve`, real walk-cycle keyframe generation (+ honest unrigged notice) in `createClipPreset`, and production `StudioBridgeRuntime` + `dispatchBridgeCommand` routing accepted edits through `commitMutation` (Undo/Redo preserved).
+  - `app/src/main/java/com/example/ai/artist/AiArtistRoadmapToolOps.kt` — AI `CREATE_ANIMATION_CLIP` generates real walk-cycle pose keyframes when rigged and reports honestly when markers-only.
+  - `app/src/main/java/com/example/engine/AnimationQcEngine.kt` — frame-evaluated rig/IK checks, explicit planted-foot contact slide blockers with foot ID/frame range/drift/tolerance, honest `INFO` `"not evaluated"` when contact metadata is absent, and `evaluateRubric(...)` returning 7 confidence-tagged dimensions.
+  - `app/src/main/java/com/example/ai/artist/AiQcGatePolicy.kt`, `AiArtistModels.kt`, `AiArtistWorkingMemory.kt`, `EditorViewModelAiArtistOps.kt`, `AiArtistPanel.kt` — removed `maxAttempts` and iteration-limit bypasses; unresolved blockers transition to `NEEDS_MANUAL_REVIEW`; stale QC revisions rejected; `lastQcDocumentRevision` persisted across resume.
+  - `app/src/main/java/com/example/ai/artist/StudioToolBridge.kt` & `app/src/main/java/com/example/ui/components/StudioInspectAndSharePanel.kt` — authenticated `StudioBridgeSession` lifecycle (create/rotate/revoke/cancel/expire), project isolation, schema version check, 64KB payload cap, path traversal rejection, destructive confirmation guard, and compact in-process session controls in Animation Lab `Inspect` tab (no unauthenticated network listener).
+  - `app/src/main/java/com/example/ui/components/StudioInteractiveStageCanvas.kt` & `StudioRoadmapSheets.kt` — draggable yellow pole-vector diamond handles on the interactive rig stage wired to `updateIkTargetAndSolve(poleX, poleY)`.
+  - `app/src/main/java/com/example/ai/artist/ExternalToolCallingArtistProvider.kt` — removed unverified Ollama claim from docs so advertised adapters match implemented OpenAI-compatible & Anthropic paths.
+  - `app/src/main/java/com/example/data/model/AnimationModels.kt`, `AnimationJsonSerializer.kt`, `PathEditEngine.kt` — backward-compatible optional `NormalizedPoint.pointId` serialized via optional `"pids"` JSON array plus `assignStablePointIds`, `computePathRevision`, `movePointById`, `deletePointById`, `insertPointAfterId`, and `movePointChecked`.
+  - `app/src/test/java/com/example/TodoBacklogVerificationTest.kt` — 10 end-to-end Robolectric/JVM verification tests covering P0.1–P0.5, P1.1–P1.4, P2.1, and P2.3 working-memory recovery.
+
+- **Exact verification commands & results:**
+  - `./gradlew :app:compileDebugKotlin --console=plain` → `BUILD SUCCESSFUL` (exit 0)
+  - `./gradlew :app:testDebugUnitTest --console=plain` → `BUILD SUCCESSFUL` (exit 0)
+  - XML report totals: `suites= 43 tests= 288 failures= 0 errors= 0 skipped= 0`
+
+- **Honest remaining limitations:**
+  - No physical Android device, emulator, or ADB is available in this container, so `P2.2` (real-hardware profiling), `P2.3` (OS force-stop/backgrounding verification), and `P2.4` (live device UI/playback/export check) remain unchecked until run on real hardware.
+  - `P1.4` live network calls against paid OpenAI/Anthropic API keys require user credentials on device (mocked contract tests pass cleanly).
+
+---
+
+## Live Provider Verification Addendum — 2026-12-29 (NVIDIA NIM)
+
+Ran a live end-to-end test against NVIDIA NIM (`https://integrate.api.nvidia.com/v1`) using a temporary user-supplied token passed solely via the `NVIDIA_TEST_API_KEY` environment variable (no credentials saved, logged, or committed).
+
+- **Live endpoint & capability findings:**
+  - `GET /models` succeeded (`250ms` in `testConnection`, **17 chat models** filtered from 33 total).
+  - All 3 configured NVIDIA models are live: `nvidia/nemotron-3.5-lightning-30b-a3b`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`, and `nvidia/nemotron-3.5-super-vl-120b-a12b`.
+  - Vision endpoints are currently unreliable: `nemotron-3-nano-omni-30b-a3b-reasoning` timed out at 45s and `nemotron-3.5-super-vl-120b-a12b` returned HTTP 503 (`content safety screening is temporarily unavailable`). Keeping `supportsVision = false` for NVIDIA NIM remains accurate and honest.
+- **Real production bugs caught & fixed:**
+  - `app/src/main/java/com/example/ai/ExternalAiChatClient.kt` (`executeArtistJsonPrompt`) — added base-URL validation, detected `isNvidia = isNvidiaNimHost(baseUrl)`, passed `disableThinking = isNvidia` to `callOpenAiCompatible` (fixing truncated JSON and ~6× slowdown: `3345ms` invalid truncated output → `564ms` clean valid JSON on `nemotron-3.5-lightning-30b-a3b`), plus text-only retry fallback if an image payload is rejected and JSON-mode fallback if `response_format: json_object` is unsupported.
+  - `app/src/main/java/com/example/ai/artist/ExternalToolCallingArtistProvider.kt` (`planArtwork`, `executeArtistStep`) — appended explicit compact JSON output schemas matching `FirebaseAiArtistProvider.parsePlanJson` / `parseStepJson` (including `"tools": [...]`), because external OpenAI-compatible/NVIDIA/Anthropic endpoints do not receive Gemini's native `responseSchema`.
+- **Opt-in live test & full regression verification:**
+  - Added `app/src/test/java/com/example/LiveNvidiaParityTest.kt` (reads strictly from `NVIDIA_TEST_API_KEY`; automatically skipped when unset via `Assume.assumeTrue`).
+  - Live E2E run passed (`BUILD SUCCESSFUL in 50s`): connection `ok=true` (`250ms`), `fetchModels count=17`, 7-stage Viking walk-cycle plan, live `DRAW_ELEMENTS` step executed with `errors=[]`, `added=1`, QC `score=96 passed=true` (with honest un-evaluated foot-contact info), and JSON round-trip intact (`layers=1`).
+  - Full regression suite without env var: `./gradlew :app:testDebugUnitTest --console=plain` → `BUILD SUCCESSFUL in 34s` (`suites= 44 tests= 289 failures= 0 errors= 0 skipped= 1`; the 1 skipped test is the opt-in live test).
+- **Remaining for P1.4:** Live key runs for OpenAI and Anthropic (and vision check when NVIDIA restores screening stability).
+
+---
+
+## Live Provider Verification Addendum — 2026-12-29 (OpenRouter)
+
+Ran a live end-to-end test against OpenRouter (`https://openrouter.ai/api/v1`) using a temporary user-supplied free-tier key passed solely via `OPENROUTER_TEST_API_KEY` (no credentials saved, logged, or committed).
+
+- **Live endpoint & capability findings:**
+  - `GET /models` returned 460 models (`929ms` in `testConnection`, top 80 chat models surfaced after ranking/filtering).
+  - Live vision works on OpenRouter: `particle-ai/particle-1:free` identified a solid-red image in `648ms` (`{"color":"red"}`) and `openrouter/free` routed vision cleanly in `461ms`.
+  - Free-tier upstream caveats confirmed: `google/gemma-4-26b-a4b-it:free` hit upstream HTTP 429 rate limits, and `nvidia/nemotron-3.5-super-vl:free` vision returned upstream NVIDIA HTTP 503 (`content safety screening is temporarily unavailable`), while text-only worked in `661ms`.
+- **Real production bugs caught & fixed:**
+  - `app/src/main/java/com/example/ai/ExternalAiChatClient.kt`:
+    - Added `isOpenRouterHost(baseUrl)` and sent `"reasoning": {"enabled": false}` on OpenRouter hosts (dropping `nvidia/nemotron-3.5-lightning:free` from `7694ms` `finish=length` `content=null` to `691ms` valid JSON; `openrouter/free` dropped from `2362ms` to `460ms`), with graceful retry if a model rejects `"reasoning"`.
+    - Routed `executeArtistJsonPrompt`'s OpenAI-compatible branch through `callOpenAiWithFallbacks` so all external providers share JSON-mode, thinking/reasoning, vision-timeout, and safety-screen fallbacks.
+    - Updated `parseOpenAiCompletionJson` to inspect `message.reasoning` in addition to `message.reasoning_content`.
+    - Added `extractErrorDetail(...)` to unwrap OpenRouter's nested `error.metadata.raw` so real upstream 429/503/400 messages surface cleanly and trigger `shouldRetryTextOnly` / `isTransientSafetyScreenError`.
+    - Updated `parseModelsListJson` to filter non-text output models, read true vision support from `architecture.input_modalities`, filter `"lyria"` music models, and rank free/tool/structured-output models (including `openrouter/free`) inside the top 80.
+- **Opt-in live test & regression verification:**
+  - Added `app/src/test/java/com/example/LiveOpenRouterParityTest.kt` (env-gated via `OPENROUTER_TEST_API_KEY`) and OpenRouter unit coverage in `app/src/test/java/com/example/AiProviderSettingsTest.kt`.
+  - Live E2E run passed (`BUILD SUCCESSFUL in 53s`): `testConnection` `ok=true` (`929ms`), Lyria filtered, accurate `input_modalities` vision flags, 7-stage plan, `DRAW_ELEMENTS` applied with `errors=[]`, live vision `{"color":"red"}`, QC `score=96 passed=true` (honest un-evaluated foot-contact info), JSON round-trip OK.
+  - Note observed on first live run when the LLM also called `CREATE_ANIMATION_CLIP` (9 pose keys + foot contacts): `AnimationQcEngine` returned `score=30 passed=false findings=2` — worth inspecting the generated walk-cycle foot-contact alignment in a follow-up check.
+  - Full regression suite without env vars: `./gradlew :app:testDebugUnitTest --console=plain` → `BUILD SUCCESSFUL in 41s` (`suites=45 tests=291 failures=0 errors=0 skipped=2`; the 2 skipped tests are the opt-in live NVIDIA and OpenRouter tests).
+- **Remaining for P1.4:** Direct live key runs for OpenAI and Anthropic.
+
+---
+
+## Walk-Cycle & Rigging Correctness Fix Addendum — 2026-12-29
+
+Investigated and fixed the `QC score=30` (2 blockers) finding caught during live OpenRouter `CREATE_ANIMATION_CLIP(WALK)` testing. Root-cause inspection uncovered three interconnected rigging/kinematics bugs affecting both the human Animation Lab button and the AI tool:
+
+- **Files changed:**
+  - `app/src/main/java/com/example/engine/SkeletonEngine.kt` — added internal `wrapIntoConstraintRange(...)` and wired it into both `solveTwoBoneIk` and `evaluateSkeletonAtFrame` so bone angles crossing `±180°` (such as `l_thigh [80°, 250°]` and `r_thigh [-250°, -80°]`) keep their valid equivalent angle instead of wrapping to `∓162°` and slamming to `±80°`.
+  - `app/src/main/java/com/example/engine/RigWeightBrushEngine.kt` — fixed `root_hips` constraint from `[-45°, 45°]` to `[-135°, -45°]` (centered on its upright `-90°` rest pose; previously the whole humanoid rig was permanently clamped 45° sideways!), and aligned `ik_l_foot` / `ik_r_foot` pole vectors with their knee bend direction (`bendClockwise`) and shin joint limits.
+  - `app/src/main/java/com/example/engine/MotionAnalysisEngine.kt` — upgraded `generateWalkCyclePoseKeyframes(...)` to solve real 2-bone leg IK against rest-pose ground anchors, hold stance feet planted and level, lift the swing foot cleanly (`> 0.03f`), shift/bob hips, counter-swing arms, and keep the exact loop seam closed.
+  - `app/src/test/java/com/example/TodoBacklogVerificationTest.kt` — strengthened `p0_3` to assert zero `BLOCKER` findings, `qc.passedGate == true`, non-wrapped thigh angles (`120°..230°`), and visible swing-foot lift (`> 0.03f`).
+- **Verification:**
+  - `./gradlew :app:testDebugUnitTest --console=plain` → `BUILD SUCCESSFUL in 54s` (`suites=45 tests=291 failures=0 errors=0 skipped=2`, zero warnings).
+- **Still honestly open (requires external credentials or physical hardware):**
+  - `P1.4`: direct live key tests for OpenAI and Anthropic (NVIDIA NIM and OpenRouter are verified live, including OpenRouter vision).
+  - `P2.2`–`P2.4`: real-device profiling, OS force-stop/backgrounding verification, and hands-on Android UI/playback/export check (no phone/emulator/ADB available in this container).
+
+---
+
+## Agentic Spatial Awareness, Multi-Part Prop Craft & Contact Alignment Fix — 2026-12-29
+
+Addressed the live failure where asking the Chat AI Agent to add a table to a bouncing ball produced a single sparse stroke without building a real multi-part table or aligning the ball to bounce on it.
+
+- **Root causes fixed:**
+  - `app/src/main/java/com/example/ai/AiAgentQualityPolicy.kt` (new) — pure Kotlin quality & scene-integration policy: detects static prop/backdrop layers (excluding animated names like `"Table Ball"`), computes exact rendered world-space bounds matching `CanvasRenderer`'s transform order, selects z-order between backdrop and foreground animation, flags 1–2 stroke non-exempt placeholder draws with concrete multi-part craft directives, and gates bounded forced Vision retries (`MAX_QUALITY_RETRIES = 2`).
+  - `app/src/main/java/com/example/ai/AiStudioMemory.kt` — enriched `buildCompactCanvasInventory` with active-frame normalized bounding boxes (`bbox=x[..],y[..]`), brief element labels/shapes, and multi-frame motion ranges (`motion=y[..] low@F#:y=.. high@F#:y=..`) so the agent knows exact object coordinates and bounce contact frames.
+  - `app/src/main/java/com/example/ai/AiAgentModels.kt`, `AiAnimationAgent.kt`, `ExternalAiChatClient.kt`, `AiToolExecutor.kt` — added `TRANSFORM_LAYER_FRAMES` end-to-end (with `endFrame`, `targetSurfaceY`, aliases `SHIFT_LAYER`/`ALIGN_LAYER`/`PLACE_ON_SURFACE`/`SEAT_ON_SURFACE`, and locked-layer guard) to deterministically shift/seat existing animated layers onto a newly added surface while keeping bounce peaks inside the top `0.04` margin without squashing round objects.
+  - `app/src/main/java/com/example/ai/AiToolExecutor.kt` — auto-spans static props (`table`, `desk`, `chair`, `platform`, `floor`, `wall`, `room`, etc.) across all frames and inserts them above pure backdrop layers and behind foreground animated layers.
+  - `app/src/main/java/com/example/viewmodel/EditorViewModel.kt` — attaches the live rendered canvas on Step 1 when visible artwork already exists (and vision is available), makes the sparse-draw quality gate unbypassable (bounded to 2 retries) by routing the next step to Vision with the freshly rendered preview, and stops truncating enriched inventory/quality-gate observations.
+  - `app/src/main/java/com/example/ai/AiAnimationAgent.kt`, `ExternalAiChatClient.kt`, `AiArtistSystemPrompts.kt` — added concise multi-part prop craft (e.g., table = perspective tabletop quad with thickness, apron, 4 tapered legs with darker back legs, highlight, floor shadow, contact shadow) and surface contact-alignment instructions across both agent pipelines.
+  - `app/src/test/java/com/example/AiAgenticImprovementsTest.kt` (new) — 9 unit tests covering inventory bboxes/contact Y, static prop spanning & z-ordering (including `insertAtBottom=true`), `TRANSFORM_LAYER_FRAMES` contact seating & locked-layer safety, sparse-draw quality gate exemptions & retry bounds, parser aliases, Step 1 initial canvas attachment, and animated-layer name exclusions.
+
+---
+
+## Screenshot-Driven Rendering, Studio Props & Object Reuse Addendum — 2026-12-29
+
+Fixed every root cause observed in the user's Gemini Hydrogen screenshot (blurry washed-out dojo backdrop, crooked wireframe table outline, ball clipped near top edge, cel-shade on wrong/backdrop layer, and repainting the user's ball instead of reusing/saving it):
+
+- **Root causes fixed:**
+  - `app/src/main/java/com/example/ai/AiAnimeBackdropEngine.kt` — switched structural fills (`rectGrad`, `ovalFill`, `buildCloudPuff`) from `BrushStyle.AIRBRUSH_SOFT` (which renders at `0.28f` alpha + `BlurMaskFilter`) to crisp `BrushStyle.DIGITAL_PEN`, and upgraded `buildDojoInterior` with recessed timber framing, warm shoji backlight halos (glow/bounce/AO kept soft intentionally), lattice mullions, kick panels, lintel/pillar highlights, baseboard molding, and plank cross-joints.
+  - `app/src/main/java/com/example/engine/CanvasRenderer.kt` — changed filled-shape `LinearGradient` from diagonal `(l,t)->(r,b)` to clean vertical `(cx,t)->(cx,b)` and added `LINEAR`/`RADIAL` gradient shader rendering to filled freehand polygons (`shapeFilled && shapeKind == null && points.size >= 3`).
+  - `app/src/main/java/com/example/ai/AiStudioPropEngine.kt` (new) — procedural 3D-perspective editable native vector prop generator (`WOODEN_TABLE`, `DESK`, `ROUND_TABLE`, `PLATFORM`, `CHAIR`, `STOOL`, `LAMP`, `POTTED_PLANT`, `CONTACT_SHADOW`) with solid fills, vertical wood gradients, tapered back/front legs, apron/stretcher depth, wood grain, bevel highlights, ink outlines, floor shadow, and exact `(centerX, surfaceY)` contact metadata.
+  - `app/src/main/java/com/example/ai/AiAgentModels.kt`, `AiInteractiveToolOps.kt`, `EditorViewModel.kt`, `AiToolExecutor.kt` — added `PLACE_STUDIO_PROP` (with `alignLayerName` to auto-seat and horizontally center existing animated layers with `topMargin = 0.06f` headroom), added `PLACE_ASSET_SYMBOL` to the Chat AI Agent with `availableSymbols`, fixed `offsetX`/`offsetY` double-application in `PLACE_ASSET_SYMBOL`, upgraded `CREATE_SYMBOL_ASSET` to capture live selection/lasso or named-layer artwork when `elements` is empty, and guarded `ADD_CEL_SHADE` to resolve `call.layerName` and skip empty/backdrop layers.
+  - `app/src/main/java/com/example/ai/AiAgentQualityPolicy.kt`, `AiAnimationAgent.kt`, `ExternalAiChatClient.kt` — added `isWireframePropDraw` (catches unfilled wireframe props and ultra-flat table/desk/chair strips `< 0.12f` tall) with retry guidance pointing to `PLACE_STUDIO_PROP` + reuse-first rules, plus aliases (`ADD_TABLE`, `SAVE_ASSET`, `REUSE_ASSET`, etc.) and updated system prompts for both Gemini Hydrogen and external models.
+  - `app/src/test/java/com/example/AiAgenticImprovementsTest.kt` — added 7 targeted tests covering `AiStudioPropEngine`, crisp dojo structural brushes, `PLACE_STUDIO_PROP` z-order/alignment/headroom, `CREATE_SYMBOL_ASSET` live capture + `PLACE_ASSET_SYMBOL` reuse (including non-doubled `offsetX`), `ADD_CEL_SHADE` layer targeting/backdrop skip, `isWireframePropDraw`, and new parser aliases.
+
+- **Exact verification commands & results:**
+  - `compile_applet` → `Build succeeded - the applet is compiled`
+  - `./gradlew :app:testDebugUnitTest --console=plain --tests "com.example.AiAgenticImprovementsTest"` → `BUILD SUCCESSFUL in 40s`
+  - `./gradlew :app:testDebugUnitTest --console=plain` → `BUILD SUCCESSFUL in 48s` (`SUITES: 46 TESTS: 307 FAILS: 0 ERRORS: 0 SKIPPED: 2` — skipped are env-gated live NVIDIA & OpenRouter tests)
+
+- **Honest note:** Live visual confirmation with Gemini Hydrogen in the streaming emulator is still needed because this container has no Android emulator or ADB.
+

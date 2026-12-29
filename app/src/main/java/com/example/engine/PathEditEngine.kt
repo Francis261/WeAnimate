@@ -37,6 +37,7 @@ object PathEditEngine {
             x = (a.x + (b.x - a.x) * f).coerceIn(0f, 1f),
             y = (a.y + (b.y - a.y) * f).coerceIn(0f, 1f),
             pressure = (a.pressure + (b.pressure - a.pressure) * f).coerceIn(0.05f, 2f),
+            pointId = if (pts.any { it.pointId.isNotBlank() }) "pt_${java.util.UUID.randomUUID().toString().take(8)}" else "",
         )
         val out = pts.toMutableList()
         out.add(idx + 1, inserted)
@@ -44,7 +45,7 @@ object PathEditEngine {
     }
 
     /**
-     * Moves a single control point by exact target coordinates while preserving pressure & style.
+     * Moves a single control point by exact target coordinates while preserving pressure, pointId & style.
      */
     fun movePoint(
         element: StrokeElement,
@@ -57,7 +58,7 @@ object PathEditEngine {
         val out = element.points.toMutableList()
         val old = out[pointIndex]
         val p = if (newPressure != null && newPressure.isFinite()) newPressure.coerceIn(0.05f, 2f) else old.pressure
-        out[pointIndex] = NormalizedPoint(newX.coerceIn(0f, 1f), newY.coerceIn(0f, 1f), p)
+        out[pointIndex] = NormalizedPoint(newX.coerceIn(0f, 1f), newY.coerceIn(0f, 1f), p, old.pointId)
         return element.copy(points = out)
     }
 
@@ -96,6 +97,7 @@ object PathEditEngine {
                         x = (p.x + (avgX - p.x) * s).coerceIn(0f, 1f),
                         y = (p.y + (avgY - p.y) * s).coerceIn(0f, 1f),
                         pressure = p.pressure,
+                        pointId = p.pointId,
                     )
                 )
             }
@@ -158,6 +160,7 @@ object PathEditEngine {
                     x = (dx * cosA - dy * sinA + cx + ox).coerceIn(0f, 1f),
                     y = (dx * sinA + dy * cosA + cy + oy).coerceIn(0f, 1f),
                     pressure = p.pressure,
+                    pointId = p.pointId,
                 )
             }
         }
@@ -251,5 +254,89 @@ object PathEditEngine {
         val projX = a.x + dx * t
         val projY = a.y + dy * t
         return hypot((p.x - projX).toDouble(), (p.y - projY).toDouble()).toFloat()
+    }
+
+    /**
+     * Result of a revision-checked or ID-addressed path edit (P2.1).
+     */
+    data class PathEditResult(
+        val element: StrokeElement,
+        val applied: Boolean,
+        val error: String? = null,
+    )
+
+    /** Ensures every control point on [element] carries a unique stable [NormalizedPoint.pointId]. */
+    fun assignStablePointIds(element: StrokeElement): StrokeElement {
+        if (element.points.all { it.pointId.isNotBlank() }) return element
+        val updated = element.points.mapIndexed { idx, p ->
+            if (p.pointId.isNotBlank()) p
+            else p.copy(pointId = "pt_${element.id.take(6)}_$idx")
+        }
+        return element.copy(points = updated)
+    }
+
+    /** Deterministic content revision hash used to reject stale index-based point edits. */
+    fun computePathRevision(element: StrokeElement): String {
+        val sb = StringBuilder()
+        sb.append(element.id).append(':').append(element.points.size).append(':')
+        element.points.forEach { p ->
+            sb.append(p.pointId).append('@')
+                .append((p.x * 1000).toInt()).append(',')
+                .append((p.y * 1000).toInt()).append(';')
+        }
+        return Integer.toHexString(sb.toString().hashCode())
+    }
+
+    /** Moves the control point identified by stable [pointId], rejecting stale/unknown IDs. */
+    fun movePointById(
+        element: StrokeElement,
+        pointId: String,
+        newX: Float,
+        newY: Float,
+        newPressure: Float? = null,
+    ): PathEditResult {
+        if (pointId.isBlank()) return PathEditResult(element, false, "Missing stable pointId.")
+        val idx = element.points.indexOfFirst { it.pointId == pointId }
+        if (idx < 0) return PathEditResult(element, false, "Stale point reference: pointId \"$pointId\" not found.")
+        return PathEditResult(movePoint(element, idx, newX, newY, newPressure), true)
+    }
+
+    /** Deletes the control point identified by stable [pointId], rejecting stale IDs. */
+    fun deletePointById(element: StrokeElement, pointId: String): PathEditResult {
+        if (pointId.isBlank()) return PathEditResult(element, false, "Missing stable pointId.")
+        val idx = element.points.indexOfFirst { it.pointId == pointId }
+        if (idx < 0) return PathEditResult(element, false, "Stale point reference: pointId \"$pointId\" not found.")
+        if (element.points.size <= 2) return PathEditResult(element, false, "Cannot delete below 2 control points.")
+        return PathEditResult(deletePoint(element, idx), true)
+    }
+
+    /** Inserts a midpoint after the control point identified by stable [pointId]. */
+    fun insertPointAfterId(element: StrokeElement, pointId: String, t: Float = 0.5f): PathEditResult {
+        if (pointId.isBlank()) return PathEditResult(element, false, "Missing stable pointId.")
+        val idx = element.points.indexOfFirst { it.pointId == pointId }
+        if (idx < 0) return PathEditResult(element, false, "Stale point reference: pointId \"$pointId\" not found.")
+        return PathEditResult(insertPoint(element, idx, t), true)
+    }
+
+    /**
+     * Guards an index-based edit against concurrent insertions/deletions/reorders by requiring
+     * either a matching [pointId] or a matching [expectedRevision].
+     */
+    fun movePointChecked(
+        element: StrokeElement,
+        pointIndex: Int,
+        newX: Float,
+        newY: Float,
+        pointId: String? = null,
+        expectedRevision: String? = null,
+    ): PathEditResult {
+        if (!pointId.isNullOrBlank()) return movePointById(element, pointId, newX, newY)
+        if (!expectedRevision.isNullOrBlank() && computePathRevision(element) != expectedRevision) {
+            return PathEditResult(element, false, "Stale path revision: reload element points before editing index $pointIndex.")
+        }
+        if (pointIndex !in element.points.indices) {
+            return PathEditResult(element, false, "Point index $pointIndex out of bounds (0..${element.points.lastIndex}).")
+        }
+        return PathEditResult(movePoint(element, pointIndex, newX, newY), true)
     }
 }

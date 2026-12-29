@@ -732,7 +732,8 @@ object CanvasRenderer {
                 drawRigOverlay(canvas, activeLayer.rigConfig, width, height)
             }
             if (project.skeletons.isNotEmpty()) {
-                drawSkeletonOverlay(canvas, project.skeletons, width, height)
+                val posedSkeletons = project.skeletons.map { SkeletonEngine.evaluateSkeletonAtFrame(it, frameIndex) }
+                drawSkeletonOverlay(canvas, posedSkeletons, width, height)
             }
         }
 
@@ -1686,7 +1687,7 @@ object CanvasRenderer {
         val hasFrameImg = frame.backgroundImagePath != null
         if (!hasGradient && !hasStaticImg && !hasFrameImg && frame.elements.isEmpty() && activeStrokes.isEmpty()) return
         val renderedElements = if (skeletons.isNotEmpty()) {
-            resolveDeformedElements(frame.elements, skeletons)
+            resolveDeformedElements(frame.elements, skeletons, frameIndex)
         } else {
             frame.elements
         }
@@ -2326,11 +2327,12 @@ object CanvasRenderer {
                     val r = maxOf(s.x, e.x) * width
                     val t = minOf(s.y, e.y) * height
                     val b = maxOf(s.y, e.y) * height
+                    val cx = (l + r) * 0.5f
                     shader = if (el.gradientStyle == GradientStyle.RADIAL) {
                         val rad = (maxOf(r - l, b - t) * 0.65f).coerceAtLeast(4f)
-                        RadialGradient((l + r) * 0.5f, (t + b) * 0.5f, rad, el.colorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP)
+                        RadialGradient(cx, (t + b) * 0.5f, rad, el.colorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP)
                     } else {
-                        LinearGradient(l, t, r, b, el.colorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP)
+                        LinearGradient(cx, t, cx, b.coerceAtLeast(t + 1f), el.colorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP)
                     }
                 }
                 // Non-destructive Alpha-Lock: paint strictly inside already-drawn pixels on this layer
@@ -2349,17 +2351,43 @@ object CanvasRenderer {
             return
         }
 
-        // Filled freehand polygon (e.g. from Lasso cut-out of a filled shape)
+        // Filled freehand polygon (e.g. perspective tabletops, Lasso cut-outs, cel-shaded planes)
         if (el.shapeFilled && el.shapeKind == null && !el.isEraser && el.points.size >= 3) {
+            var pMinX = Float.POSITIVE_INFINITY
+            var pMinY = Float.POSITIVE_INFINITY
+            var pMaxX = Float.NEGATIVE_INFINITY
+            var pMaxY = Float.NEGATIVE_INFINITY
             val polyPath = Path().apply {
                 fillType = Path.FillType.EVEN_ODD
-                moveTo(el.points[0].x * width, el.points[0].y * height)
+                val x0 = el.points[0].x * width
+                val y0 = el.points[0].y * height
+                pMinX = x0; pMaxX = x0; pMinY = y0; pMaxY = y0
+                moveTo(x0, y0)
                 for (i in 1 until el.points.size) {
-                    lineTo(el.points[i].x * width, el.points[i].y * height)
+                    val xi = el.points[i].x * width
+                    val yi = el.points[i].y * height
+                    if (xi < pMinX) pMinX = xi
+                    if (xi > pMaxX) pMaxX = xi
+                    if (yi < pMinY) pMinY = yi
+                    if (yi > pMaxY) pMaxY = yi
+                    lineTo(xi, yi)
                 }
                 close()
             }
-            val fillPaint = Paint(paint).apply { style = Paint.Style.FILL }
+            val fillPaint = Paint(paint).apply {
+                style = Paint.Style.FILL
+                val endCol = el.gradientEndColorArgb
+                if (endCol != null && el.gradientStyle != GradientStyle.NONE && !isOnionTint) {
+                    val cx = (pMinX + pMaxX) * 0.5f
+                    val cy = (pMinY + pMaxY) * 0.5f
+                    shader = if (el.gradientStyle == GradientStyle.RADIAL) {
+                        val rad = (maxOf(pMaxX - pMinX, pMaxY - pMinY) * 0.65f).coerceAtLeast(4f)
+                        RadialGradient(cx, cy, rad, el.colorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP)
+                    } else {
+                        LinearGradient(cx, pMinY, cx, pMaxY.coerceAtLeast(pMinY + 1f), el.colorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP)
+                    }
+                }
+            }
             canvas.drawPath(polyPath, fillPaint)
             return
         }
@@ -3011,14 +3039,21 @@ object CanvasRenderer {
     fun resolveDeformedElements(
         elements: List<StrokeElement>,
         skeletons: List<SkeletonData>,
+        frameIndex: Int? = null,
     ): List<StrokeElement> {
         if (elements.isEmpty() || skeletons.isEmpty()) return elements
         val hasAnyBinding = skeletons.any { it.skinBindings.isNotEmpty() || it.rigidAttachments.isNotEmpty() }
         if (!hasAnyBinding) return elements
 
+        val evaluatedSkeletons = if (frameIndex != null) {
+            skeletons.map { SkeletonEngine.evaluateSkeletonAtFrame(it, frameIndex) }
+        } else {
+            skeletons
+        }
+
         return elements.map { el ->
             var current = el
-            for (sk in skeletons) {
+            for (sk in evaluatedSkeletons) {
                 val rigid = sk.rigidAttachments.firstOrNull {
                     (it.elementId != null && it.elementId == el.id) ||
                         (!it.partId.isNullOrBlank() && it.partId.equals(el.partId, ignoreCase = true))

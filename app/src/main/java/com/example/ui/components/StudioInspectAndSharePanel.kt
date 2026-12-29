@@ -122,6 +122,8 @@ internal fun HumanInspectSection(
     showRigOverlay: Boolean,
     onToggleMotionArc: () -> Unit,
     onToggleRigOverlay: () -> Unit,
+    onCreateBridgeSession: () -> Unit = {},
+    onRevokeBridgeSession: () -> Unit = {},
 ) {
     var selectedPreset by remember { mutableStateOf(HumanInspectPreset.SILHOUETTE) }
     var refreshNonce by remember { mutableIntStateOf(0) }
@@ -285,6 +287,66 @@ internal fun HumanInspectSection(
                 fontSize = 10.sp,
                 fontFamily = MonoFontFamily,
             )
+        }
+    }
+
+    // Local authenticated agent bridge session card (in-process only, no unauthenticated network listener)
+    var bridgeTick by remember { mutableIntStateOf(0) }
+    val session = remember(bridgeTick, project.id) { com.example.viewmodel.StudioBridgeRuntime.activeSession }
+    val isActive = session != null && !session.revoked && !session.cancelled &&
+        session.projectId == project.id && System.currentTimeMillis() < session.expiresAtMs
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = StudioSurfaceHigh,
+        border = BorderStroke(1.dp, StudioOutline),
+        modifier = Modifier.fillMaxWidth().testTag("bridge_session_card"),
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Local Agent Bridge", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = if (isActive) "ACTIVE" else "INACTIVE",
+                    color = if (isActive) Color(0xFF00E5A3) else TextSecondary,
+                    fontSize = 10.sp,
+                    fontFamily = MonoFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Text(
+                text = if (isActive) {
+                    "Scoped to this project (${session?.sessionId}) · in-process only, no open network port."
+                } else {
+                    "Create a project-scoped local session token for in-process StudioToolBridge commands."
+                },
+                color = TextSecondary,
+                fontSize = 10.5.sp,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        onCreateBridgeSession()
+                        bridgeTick++
+                    },
+                    modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("bridge_create_session_btn"),
+                ) {
+                    Text(if (isActive) "Rotate Token" else "Start Session", fontSize = 11.sp)
+                }
+                if (isActive) {
+                    OutlinedButton(
+                        onClick = {
+                            onRevokeBridgeSession()
+                            bridgeTick++
+                        },
+                        modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("bridge_revoke_session_btn"),
+                    ) {
+                        Text("Revoke", color = StudioError, fontSize = 11.sp)
+                    }
+                }
+            }
         }
     }
 }

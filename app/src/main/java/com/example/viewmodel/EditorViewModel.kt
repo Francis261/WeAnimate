@@ -6695,6 +6695,28 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val reasoningRoleTarget = registryNow.resolveForRole(com.example.ai.AiModelRole.REASONING)
                 val drawingRoleTarget = registryNow.resolveForRole(com.example.ai.AiModelRole.DRAWING)
                 val hasLiveVisionCapable = visionRoleTarget.provider.supportsVision && visionRoleTarget.model.supportsVision && registryNow.isReady(visionRoleTarget.provider)
+                val attachInitialLiveCanvas = com.example.ai.AiAgentQualityPolicy.shouldAttachInitialCanvas(
+                    project = project,
+                    hasUserAttachment = attachedBmp != null,
+                    hasVisionCapable = hasLiveVisionCapable,
+                )
+                if (attachInitialLiveCanvas) {
+                    liveCanvasBmp = withContext(Dispatchers.Default) {
+                        runCatching {
+                            val w = 512
+                            val h = (w / project.aspectRatio.coerceIn(0.5f, 2f)).toInt().coerceIn(256, 768)
+                            CanvasRenderer.renderProjectFrameToBitmap(
+                                project = project,
+                                frameIndex = initialFrameIdx,
+                                width = w,
+                                height = h,
+                                includeOnionSkin = false,
+                                includeGrid = false,
+                                applyCamera = true,
+                            )
+                        }.getOrNull()
+                    }
+                }
 
                 val allToolBlocks = mutableListOf<com.example.ai.AiToolCallBlockItem>()
                 val allBadges = mutableListOf<com.example.ai.AiToolExecutionBadge>()
@@ -6722,6 +6744,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 var pendingReviewVideoBytes: ByteArray? = null
                 var pendingReviewContactBmp: Bitmap? = null
                 var reviewCyclesDone = 0
+                var forcedQualityRetries = 0
+                var forceVisionNextStep = false
 
                 if (autoCompacted) {
                     allToolBlocks.add(
@@ -6777,7 +6801,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     // Route each step to the configured specialized role model (Reasoning, Vision, Drawing)
                     val hasPendingReviewMedia = pendingReviewVideoBytes != null || pendingReviewContactBmp != null
                     val stepTarget = when {
-                        hasPendingReviewMedia -> visionRoleTarget
+                        hasPendingReviewMedia || (forceVisionNextStep && hasLiveVisionCapable && liveCanvasBmp != null) -> visionRoleTarget
                         chatMode == com.example.ai.AiChatMode.PLAN || step == 1 -> reasoningRoleTarget
                         liveCanvasBmp != null && hasLiveVisionCapable && step % 2 == 0 -> visionRoleTarget
                         else -> drawingRoleTarget
@@ -6796,11 +6820,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     val stepImageToAttach = when {
                         stepVideoToAttach != null -> null
                         pendingReviewContactBmp != null && stepProvider.supportsVision && stepModel.supportsVision -> pendingReviewContactBmp
-                        step == 1 -> attachedBmp
+                        step == 1 -> attachedBmp ?: if (stepProvider.supportsVision && stepModel.supportsVision) liveCanvasBmp else null
                         hasLiveVisionCapable && stepProvider.supportsVision && stepModel.supportsVision -> liveCanvasBmp
                         else -> null
                     }
-                    val isLiveCanvasCheck = (step > 1 && stepImageToAttach != null) || stepVideoToAttach != null
+                    val isLiveCanvasCheck = (step > 1 && stepImageToAttach != null) ||
+                        (step == 1 && attachedBmp == null && stepImageToAttach != null) ||
+                        stepVideoToAttach != null
+                    forceVisionNextStep = false
 
                     val roleBadge = when {
                         isLiveCanvasCheck -> "Vision"
@@ -7046,6 +7073,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         activeFillMode = stBeforeExec.fillMode,
                         rasterCutoutDir = repository.fillsDir,
                         eyedropperColorSampler = eyedropperSampler,
+                        availableSymbols = stBeforeExec.symbols,
                     )
                     val execStartMs = System.currentTimeMillis()
                     val outcome = withContext(Dispatchers.Default) {
@@ -7286,12 +7314,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         val okTag = if (b.succeeded) "OK" else "FAIL"
                         "[$okTag] ${b.title}: ${b.detail}"
                     }.ifBlank { "No tool mutations occurred." }
-                    val sparseDrawWarnings = turn.toolCalls
-                        .filter { it.tool == AiToolKind.DRAW_ARTWORK && it.elements.size in 1..2 }
-                        .map { call ->
-                            "QUALITY WARNING: '${call.layerName.ifBlank { "AI Art" }}' only has ${call.elements.size} stroke(s)! " +
-                                "For TV/anime quality, upgrade backgrounds with PAINT_ANIME_BACKDROP or add rich layered shapes (gradients, silhouettes, outlines, highlights) before setting done=true."
-                        }
+                    val sparseDrawWarnings = com.example.ai.AiAgentQualityPolicy.buildSparseDrawWarnings(
+                        com.example.ai.AiAgentQualityPolicy.detectSparseDrawCalls(turn.toolCalls)
+                    )
                     val imageFallbackNote = mediaFallbackObs
                     val bgHexNow = "#%06X".format(updatedProjectNow.backgroundColorArgb and 0xFFFFFFL)
                     val layerListNow = updatedProjectNow.layers.joinToString(",") { layer ->
@@ -7390,6 +7415,26 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             planCard = latestPlanCard,
                             visionPreviewPath = latestVisionPreviewPath,
                             thinkingLabel = "Switching to drawing fallback…",
+                        )
+                        continue
+                    }
+                    val forceContinueForQuality = com.example.ai.AiAgentQualityPolicy.shouldForceContinueForQuality(
+                        sparseWarnings = sparseDrawWarnings,
+                        forcedRetriesSoFar = forcedQualityRetries,
+                        hasUserQuestion = latestQuestionCard != null,
+                        chatMode = chatMode,
+                    )
+                    if (forceContinueForQuality) {
+                        forcedQualityRetries++
+                        forceVisionNextStep = true
+                        updateLiveMessage(
+                            text = "Checking canvas — upgrading simple stroke into a full multi-part object…",
+                            thought = collectedThoughts.joinToString("\n"),
+                            blocks = allToolBlocks.toList(),
+                            modelLabel = usedLabel,
+                            planCard = latestPlanCard,
+                            visionPreviewPath = latestVisionPreviewPath,
+                            thinkingLabel = "Quality check: upgrading drawing…",
                         )
                         continue
                     }

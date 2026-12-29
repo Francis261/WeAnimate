@@ -40,8 +40,19 @@ data class ClipEventMarker(
 )
 
 /**
+ * Explicit planted-foot contact interval (P0.4) used by [com.example.engine.AnimationQcEngine]
+ * to verify foot sliding ONLY while a foot is actually marked planted.
+ */
+data class FootContactInterval(
+    val footId: String, // bone ID or semantic partId (e.g. "l_foot", "r_foot")
+    val startFrame: Int,
+    val endFrame: Int,
+    val toleranceNorm: Float = 0.02f,
+)
+
+/**
  * Reusable animation clip defining timing, key/breakdown frames, easing, root motion,
- * events, and optional skeleton/character binding.
+ * foot-contact intervals, events, and optional skeleton/character binding.
  */
 data class AnimationClip(
     val id: String = UUID.randomUUID().toString(),
@@ -58,6 +69,7 @@ data class AnimationClip(
     val skeletonId: String? = null,
     val characterId: String? = null,
     val events: List<ClipEventMarker> = emptyList(),
+    val footContacts: List<FootContactInterval> = emptyList(),
 ) {
     val durationFrames: Int
         get() = (endFrame - startFrame + 1).coerceAtLeast(1)
