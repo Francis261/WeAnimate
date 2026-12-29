@@ -19,8 +19,10 @@ import com.example.ai.artist.ArtistStageStatus
 import com.example.ai.artist.ArtistTaskState
 import com.example.ai.artist.ArtistViewportMode
 import com.example.ai.artist.DrawingOpStatus
+import com.example.ai.artist.LayerRegistryEntry
 import com.example.data.model.DrawingTool
 import com.example.data.model.FrameData
+import com.example.data.model.FrameTag
 import com.example.data.model.LayerData
 import com.example.data.model.NormalizedPoint
 import com.example.data.model.ProjectData
@@ -606,5 +608,301 @@ class AiArtistContextAndLayerPersistenceTest {
         )
         assertTrue("drawNinjaBodyFrame F${fi + 1} failed: ${res.errors}", res.errors.isEmpty())
         return res.updatedProject to res.updatedTask
+    }
+
+    private fun baseTask(objective: String): ArtistTaskState =
+        ArtistTaskState(
+            originalRequest = objective,
+            mainObjective = objective,
+            stages = listOf(ArtistStage(title = objective, targetLayerName = "Hero", goal = objective)),
+        )
+
+    @Test
+    fun regression_backdropPropCelParticleBurstGuideTransition_idempotentAndReuse() {
+        var project = blankProject(frameCount = 4)
+        var task = baseTask("Full scene idempotency").copy(projectId = project.id)
+
+        // First run of each scene/FX/guide tool creates exactly one layer each
+        val callBackdrop = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.PAINT_ANIME_BACKDROP,
+            preset = "SUNSET_CITY",
+            layerName = "City BG",
+        )
+        val callProp = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.PLACE_STUDIO_PROP,
+            preset = "WOODEN_TABLE",
+            layerName = "Oak Table",
+        )
+        val callHero = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
+            layerName = "Hero Body",
+            layerRole = "LINE_ART",
+            elements = listOf(makeElement(0.5f, 0.5f, label = "torso")),
+        )
+        val callCel = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.ADD_CEL_SHADE,
+            layerName = "Hero Body",
+            preset = "DUAL_TONE",
+        )
+        val callParticles = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.ADD_PARTICLES,
+            preset = "SPARKLES",
+        )
+        val callBurst = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.ADD_ACTION_BURST,
+            preset = "RADIAL_SPEED",
+        )
+        val callGuide = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.ADD_CYCLE_GUIDE,
+            preset = "RUN",
+        )
+        val callTransition = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.ADD_TRANSITION,
+            preset = "FADE_IN",
+        )
+
+        val first = AiArtistNativeToolExecutor.executeBatch(
+            initialProject = project,
+            initialTask = task,
+            frameIndex = 0,
+            initialActiveLayerIndex = 0,
+            calls = listOf(callBackdrop, callProp, callHero, callCel, callParticles, callBurst, callGuide, callTransition),
+        )
+        project = first.updatedProject
+        task = first.updatedTask
+        val countAfterFirst = project.layers.size
+        assertTrue("Expected distinct layers created on first pass, got $countAfterFirst", countAfterFirst >= 7)
+
+        // Retry with NO operationId (identical signatures) — all should be skipped as duplicates
+        val retrySame = AiArtistNativeToolExecutor.executeBatch(
+            initialProject = project,
+            initialTask = task,
+            frameIndex = 0,
+            initialActiveLayerIndex = first.activeLayerIndex,
+            calls = listOf(callBackdrop, callProp, callCel, callParticles, callBurst, callGuide, callTransition),
+        )
+        assertEquals("No duplicate layers on retry", countAfterFirst, retrySame.updatedProject.layers.size)
+        assertTrue("Expected retries skipped as duplicates", retrySame.skippedDuplicates >= 6)
+
+        // Retry with brand-new operationIds — reuse logic must still prevent duplicate layers!
+        val retryNewOpIds = AiArtistNativeToolExecutor.executeBatch(
+            initialProject = retrySame.updatedProject,
+            initialTask = retrySame.updatedTask,
+            frameIndex = 0,
+            initialActiveLayerIndex = retrySame.activeLayerIndex,
+            calls = listOf(
+                callBackdrop.copy(operationId = "bg_retry_2"),
+                callProp.copy(operationId = "prop_retry_2"),
+                callCel.copy(operationId = "cel_retry_2"),
+                callParticles.copy(operationId = "pt_retry_2"),
+                callBurst.copy(operationId = "ab_retry_2"),
+                callGuide.copy(operationId = "gd_retry_2"),
+                callTransition.copy(operationId = "tr_retry_2"),
+            ),
+        )
+        assertEquals(
+            "Reuse logic must prevent duplicate layers even with new operationIds",
+            countAfterFirst,
+            retryNewOpIds.updatedProject.layers.size,
+        )
+    }
+
+    @Test
+    fun regression_layerIdTargeting_survivesDuplicateNamesAndRename() {
+        val layerA = LayerData(name = "Hero", frames = List(4) { FrameData() })
+        val layerB = LayerData(name = "Hero", frames = List(4) { FrameData() })
+        var project = blankProject(frameCount = 4).copy(layers = listOf(layerA, layerB))
+        var task = baseTask("Duplicate-name layerId test").copy(projectId = project.id)
+
+        // Draw onto layerB by explicit ID even though both layers share name "Hero"
+        val drawRes = AiArtistNativeToolExecutor.executeBatch(
+            initialProject = project,
+            initialTask = task,
+            frameIndex = 0,
+            initialActiveLayerIndex = 0,
+            calls = listOf(
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.DRAW_ELEMENTS,
+                    layerId = layerB.id,
+                    layerName = "",
+                    frameIndex = 0,
+                    elements = listOf(makeElement(0.6f, 0.5f, label = "b_stroke")),
+                ),
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.RENAME_LAYER,
+                    layerId = layerB.id,
+                    assetName = "Hero Secondary",
+                ),
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.ADD_KEYFRAME,
+                    layerId = layerB.id,
+                    frameIndex = 0,
+                    frameLabel = "Pose1",
+                ),
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.FLOOD_FILL,
+                    layerId = layerB.id,
+                    colorHex = "#3366FF",
+                    frameIndex = 1,
+                ),
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.ADD_TEXT,
+                    layerId = layerB.id,
+                    text = "POW",
+                    frameIndex = 2,
+                ),
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.TRANSFORM_LAYER_FRAMES,
+                    layerId = layerB.id,
+                    offsetX = 0.05f,
+                    frameIndex = 0,
+                    endFrameIndex = 2,
+                ),
+            ),
+        )
+        project = drawRes.updatedProject
+        task = drawRes.updatedTask
+        val liveA = project.layers.first { it.id == layerA.id }
+        val liveB = project.layers.first { it.id == layerB.id }
+
+        assertEquals("Layer A must remain untouched", 0, liveA.frames[0].elements.size)
+        assertEquals("Hero", liveA.name)
+        assertEquals("Hero Secondary", liveB.name)
+        assertEquals(FrameTag.KEY, liveB.frames[0].tag)
+        assertTrue("Layer B F1 populated", liveB.frames[0].elements.isNotEmpty())
+        assertTrue("Layer B F2 filled", liveB.frames[1].elements.isNotEmpty())
+        assertTrue("Layer B F3 text added", liveB.frames[2].elements.any { it.textContent == "POW" })
+        assertEquals(0.05f, liveB.frames[0].transform.offsetX, 0.001f)
+    }
+
+    @Test
+    fun regression_paraphrasedName_reusesActiveTaskLayer() {
+        val bodyLayer = LayerData(name = "Ninja Body", frames = List(4) { FrameData() })
+        val project = blankProject(frameCount = 4).copy(layers = listOf(bodyLayer))
+        val comp = AnimationTaskComponent(
+            id = "stage_body",
+            title = "Ninja Body Run",
+            layerId = bodyLayer.id,
+            layerName = bodyLayer.name,
+            purpose = "BODY",
+            frameStart = 0,
+            frameEnd = 3,
+            status = AnimationTaskStatus.IN_PROGRESS,
+        )
+        val task = baseTask("Paraphrase test").copy(
+            activeLayerId = bodyLayer.id,
+            animationTasks = listOf(comp),
+        )
+        val res = AiArtistNativeToolExecutor.executeBatch(
+            initialProject = project,
+            initialTask = task,
+            frameIndex = 1,
+            initialActiveLayerIndex = 0,
+            calls = listOf(
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.DRAW_ELEMENTS,
+                    layerName = "Ninja", // paraphrased/shortened!
+                    frameIndex = 1,
+                    elements = listOf(makeElement(0.4f, 0.5f)),
+                ),
+            ),
+        )
+        assertEquals("Paraphrased name must reuse Ninja Body instead of duplicating", 1, res.updatedProject.layers.size)
+        assertTrue(res.updatedProject.layers[0].frames[1].elements.isNotEmpty())
+    }
+
+    @Test
+    fun regression_compactSummary_prioritizesRegistryAndTasksBeforeTruncation() {
+        val longNotes = List(15) { "Long decision note #$it with extra detail explaining stylistic choices and spacing." }
+        val body = LayerRegistryEntry(
+            layerId = "lid_body_1234",
+            name = "Hero Body",
+            purpose = "BODY",
+            orderIndex = 0,
+            frameStart = 0,
+            frameEnd = 7,
+            completedFrames = setOf(0, 1, 2),
+            status = AnimationTaskStatus.IN_PROGRESS,
+        )
+        val comp = AnimationTaskComponent(
+            id = "t_1",
+            title = "Hero Body Run",
+            layerId = body.layerId,
+            layerName = body.name,
+            purpose = "BODY",
+            frameStart = 0,
+            frameEnd = 7,
+            completedFrames = setOf(0, 1, 2),
+            status = AnimationTaskStatus.IN_PROGRESS,
+        )
+        val task = baseTask("Long task summary").copy(
+            activeLayerId = body.layerId,
+            layerEntries = mapOf(body.layerId to body),
+            animationTasks = listOf(comp),
+            decisions = longNotes,
+            identifiedIssues = longNotes,
+            correctionsApplied = longNotes,
+            styleNotes = "x".repeat(600),
+            originalRequest = "y".repeat(600),
+        )
+        val compact = AiArtistWorkingMemory.buildCompactSummary(task).take(1600)
+        assertTrue("ACTIVE_LAYER_ID must survive tight truncation", compact.contains("ACTIVE_LAYER_ID: lid_body_1234"))
+        assertTrue("LAYER_REGISTRY must survive tight truncation", compact.contains("LAYER_REGISTRY"))
+        assertTrue("ANIMATION_TASKS must survive tight truncation", compact.contains("ANIMATION_TASKS"))
+        assertTrue("Exact layerId must survive tight truncation", compact.contains("id=lid_body_1234"))
+    }
+
+    @Test
+    fun regression_canCompleteStage_blocksPrematureMultiFrameCompletion() {
+        val bodyLayer = LayerData(
+            name = "Ninja Body",
+            frames = List(8) { idx ->
+                if (idx < 3) FrameData(elements = listOf(StrokeElement(points = listOf(NormalizedPoint(0.2f, 0.2f), NormalizedPoint(0.4f, 0.4f)))))
+                else FrameData()
+            },
+        )
+        val project = blankProject(frameCount = 8).copy(layers = listOf(bodyLayer))
+        val stageId = "stage_body"
+        val task = baseTask("Multi-frame gate").copy(
+            animationTasks = listOf(
+                AnimationTaskComponent(
+                    id = stageId,
+                    title = "Ninja Body Run",
+                    layerId = bodyLayer.id,
+                    layerName = bodyLayer.name,
+                    purpose = "BODY",
+                    frameStart = 0,
+                    frameEnd = 7,
+                    completedFrames = setOf(0, 1, 2),
+                    status = AnimationTaskStatus.IN_PROGRESS,
+                )
+            )
+        )
+        assertFalse(
+            "Stage must NOT complete while frames 4-8 remain empty",
+            AnimationTaskManager.canCompleteStage(task, stageId, project),
+        )
+        val fullLayer = bodyLayer.copy(
+            frames = List(8) { FrameData(elements = listOf(StrokeElement(points = listOf(NormalizedPoint(0.2f, 0.2f), NormalizedPoint(0.4f, 0.4f))))) }
+        )
+        val fullProject = project.copy(layers = listOf(fullLayer))
+        assertTrue(
+            "Stage may complete once all planned frames are populated",
+            AnimationTaskManager.canCompleteStage(task, stageId, fullProject),
+        )
+    }
+
+    @Test
+    fun regression_recovery_rejectsMismatchedProjectId() {
+        val unfinished = baseTask("In-progress animation").copy(
+            projectId = "proj_alpha",
+            stages = listOf(ArtistStage(title = "Body", targetLayerName = "Body", goal = "Draw")),
+            isCompleted = false,
+            isStopped = false,
+        )
+        assertTrue(AnimationTaskManager.matchesProjectForRecovery(unfinished, "proj_alpha"))
+        assertFalse(AnimationTaskManager.matchesProjectForRecovery(unfinished, "proj_beta"))
+        assertFalse(AnimationTaskManager.matchesProjectForRecovery(unfinished.copy(isCompleted = true), "proj_alpha"))
+        assertFalse(AnimationTaskManager.matchesProjectForRecovery(unfinished.copy(isStopped = true), "proj_alpha"))
     }
 }

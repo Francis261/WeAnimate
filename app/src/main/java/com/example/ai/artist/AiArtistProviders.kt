@@ -175,9 +175,9 @@ class FirebaseAiArtistProvider(
             if (canvasBitmap != null) image(canvasBitmap)
             text(
                 buildString {
-                    appendLine(workingMemorySummary.take(if (compact) 800 else 2200))
+                    appendLine(workingMemorySummary.take(if (compact) 1600 else 4000))
                     appendLine()
-                    appendLine(studioSnapshot.take(if (compact) 1100 else 2400))
+                    appendLine(studioSnapshot.take(if (compact) 1600 else 3600))
                     appendLine()
                     appendLine("CURRENT_STEP_GOAL: $stageInstruction")
                     if (compact) {
@@ -273,6 +273,9 @@ class FirebaseAiArtistProvider(
                 "EXPORT_VIDEO", "EXPORT" -> ArtistNativeToolKind.EXPORT_PROJECT
                 "CRITIQUE_FRAME", "INSPECT" -> ArtistNativeToolKind.INSPECT_CANVAS
                 "GENERATE_IMAGE", "IMAGE_GEN" -> ArtistNativeToolKind.GENERATE_IMAGE_ASSET
+                "TAG_TRACKER", "TRACKER_TAG", "TAG_PART" -> ArtistNativeToolKind.TAG_ELEMENTS_WITH_TRACKER
+                "APPLY_TAG_FX", "TRACKER_FX", "APPLY_FX_RANGE" -> ArtistNativeToolKind.APPLY_TRACKER_FX_RANGE
+                "SMEAR_FRAME", "ADD_SMEAR", "SPEED_LINES", "MOTION_SMEAR" -> ArtistNativeToolKind.CREATE_SMEAR_FRAME
                 else -> null
             }
         }

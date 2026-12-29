@@ -42,17 +42,25 @@ object AiArtistWorkingMemory {
             append(call.tool.name).append('|')
             append(call.layerId).append('|')
             append(call.layerName).append('|')
+            append(call.targetLayerName).append('|')
             append(call.layerPurpose).append('|')
+            append(call.layerRole).append('|')
+            append(call.characterId).append('|')
             append(call.taskId).append('|')
             append(call.frameIndex).append('|')
             append(call.endFrameIndex).append('|')
             append(call.colorHex).append('|')
+            append(call.secondaryHex).append('|')
             append(call.targetLabel).append('|')
+            append(call.assetName).append('|')
             append(call.preset).append('|')
+            append(call.prompt.take(64)).append('|')
+            append(call.text.take(64)).append('|')
+            append(call.fillMode).append('|')
             append(call.elements.size).append('|')
-            call.elements.take(6).forEach { el ->
-                append(el.shape).append(':').append(el.colorHex).append(':')
-                el.points.take(3).forEach { p ->
+            call.elements.take(12).forEach { el ->
+                append(el.shape).append(':').append(el.colorHex).append(':').append(el.label).append(':')
+                el.points.take(4).forEach { p ->
                     append("%.2f,%.2f;".format(java.util.Locale.ROOT, p.x, p.y))
                 }
             }
@@ -64,40 +72,14 @@ object AiArtistWorkingMemory {
     /**
      * Compact, context-budget-friendly working memory summary fed into each autonomous step
      * so the model never forgets its objective, decisions, layers, or past corrections.
+     * Critical identity fields (ACTIVE_LAYER_ID, LAYER_REGISTRY, ANIMATION_TASKS) are emitted
+     * first so truncation under tight context limits never drops them.
      */
     fun buildCompactSummary(state: ArtistTaskState): String = buildString {
         appendLine("OBJECTIVE: ${state.mainObjective}")
-        appendLine("ORIGINAL_REQUEST: ${state.originalRequest}")
-        if (state.styleNotes.isNotBlank()) appendLine("STYLE: ${state.styleNotes}")
-        if (state.paletteHexes.isNotEmpty()) appendLine("PALETTE: ${state.paletteHexes.joinToString(", ")}")
-        appendLine("ITERATION: ${state.iterationCount + 1}/${state.maxIterations} (${state.progressPercent}% done)")
+        appendLine("ACTIVE_FRAME: F${state.activeFrameIndex + 1} | ACTIVE_LAYER_ID: ${state.activeLayerId ?: "none"} | PROJECT_REVISION: ${state.projectRevision}")
         if (state.lastProgressLabel.isNotBlank()) {
             appendLine("PROGRESS: ${state.lastProgressLabel}")
-        }
-        appendLine("ACTIVE_FRAME: F${state.activeFrameIndex + 1} | ACTIVE_LAYER_ID: ${state.activeLayerId ?: "none"} | PROJECT_REVISION: ${state.projectRevision}")
-        if (state.lastReconciliationSummary.isNotBlank()) {
-            appendLine("RECONCILIATION: ${state.lastReconciliationSummary}")
-        }
-        if (state.completionCriteria.isNotEmpty()) {
-            appendLine("COMPLETION_CRITERIA: ${state.completionCriteria.joinToString(" | ")}")
-        }
-        if (state.animationTasks.isNotEmpty()) {
-            val nextTask = AnimationTaskManager.nextActionableTask(state)
-            appendLine("ANIMATION_TASKS (finish active IN_PROGRESS task before switching; ALWAYS pass exact layerId):")
-            state.animationTasks.forEach { t ->
-                val mark = if (nextTask?.id == t.id) "-> " else "   "
-                val doneStr = if (t.completedFrames.isEmpty()) "none" else t.completedFrames.sorted().joinToString(",") { "F${it + 1}" }
-                val idStr = if (t.layerId.isNotBlank()) "id=${t.layerId}" else "id=UNBOUND"
-                val depStr = if (t.dependencies.isNotEmpty()) " deps=${t.dependencies.size}" else ""
-                val indepStr = if (t.requiresIndependentLayer) " [independent]" else " [shared]"
-                val corrStr = if (t.outstandingCorrections.isNotEmpty()) " fixes=[${t.outstandingCorrections.joinToString("; ")}]" else ""
-                appendLine("$mark\"${t.title}\" layer=\"${t.layerName}\" ($idStr, role=${t.purpose}$indepStr) F${t.frameStart + 1}-F${t.frameEnd + 1} done=[$doneStr] : ${t.status.name}$depStr$corrStr")
-            }
-        }
-        appendLine("STAGES:")
-        state.stages.forEachIndexed { idx, s ->
-            val mark = if (idx == state.activeStageIndex) "-> " else "   "
-            appendLine("$mark[${idx + 1}] ${s.title} (${s.layerRole.name} -> \"${s.targetLayerName}\") : ${s.status.name} (attempts ${s.attempts}/${s.maxAttempts})${if (s.notes.isNotBlank()) " — ${s.notes}" else ""}")
         }
         if (state.layerEntries.isNotEmpty()) {
             appendLine("LAYER_REGISTRY (reuse exact layerId — NEVER create duplicate layers for the same purpose or across frames):")
@@ -113,6 +95,36 @@ object AiArtistWorkingMemory {
         } else if (state.layerRegistry.isNotEmpty()) {
             appendLine("LAYER_REGISTRY: ${state.layerRegistry.entries.joinToString { "${it.key}=${it.value}" }}")
         }
+        if (state.animationTasks.isNotEmpty()) {
+            val nextTask = AnimationTaskManager.nextActionableTask(state)
+            appendLine("ANIMATION_TASKS (finish active IN_PROGRESS task before switching; ALWAYS pass exact layerId):")
+            state.animationTasks.forEach { t ->
+                val mark = if (nextTask?.id == t.id) "-> " else "   "
+                val doneStr = if (t.completedFrames.isEmpty()) "none" else t.completedFrames.sorted().joinToString(",") { "F${it + 1}" }
+                val idStr = if (t.layerId.isNotBlank()) "id=${t.layerId}" else "id=UNBOUND"
+                val depStr = if (t.dependencies.isNotEmpty()) " deps=${t.dependencies.size}" else ""
+                val indepStr = if (t.requiresIndependentLayer) " [independent]" else " [shared]"
+                val corrStr = if (t.outstandingCorrections.isNotEmpty()) " fixes=[${t.outstandingCorrections.joinToString("; ")}]" else ""
+                appendLine("$mark\"${t.title}\" layer=\"${t.layerName}\" ($idStr, role=${t.purpose}$indepStr) F${t.frameStart + 1}-F${t.frameEnd + 1} done=[$doneStr] : ${t.status.name}$depStr$corrStr")
+            }
+        }
+        if (state.pendingUserNotes.isNotEmpty()) {
+            appendLine("NEW_USER_STEERING_INSTRUCTIONS (HIGH PRIORITY — preserve completed work): ${state.pendingUserNotes.joinToString(" | ")}")
+        }
+        appendLine("STAGES:")
+        state.stages.forEachIndexed { idx, s ->
+            val mark = if (idx == state.activeStageIndex) "-> " else "   "
+            appendLine("$mark[${idx + 1}] ${s.title} (${s.layerRole.name} -> \"${s.targetLayerName}\") : ${s.status.name} (attempts ${s.attempts}/${s.maxAttempts})${if (s.notes.isNotBlank()) " — ${s.notes}" else ""}")
+        }
+        if (state.lastReconciliationSummary.isNotBlank()) {
+            appendLine("RECONCILIATION: ${state.lastReconciliationSummary}")
+        }
+        appendLine("ITERATION: ${state.iterationCount + 1}/${state.maxIterations} (${state.progressPercent}% done)")
+        if (state.styleNotes.isNotBlank()) appendLine("STYLE: ${state.styleNotes}")
+        if (state.paletteHexes.isNotEmpty()) appendLine("PALETTE: ${state.paletteHexes.joinToString(", ")}")
+        if (state.completionCriteria.isNotEmpty()) {
+            appendLine("COMPLETION_CRITERIA: ${state.completionCriteria.joinToString(" | ")}")
+        }
         if (state.decisions.isNotEmpty()) {
             appendLine("RECENT_DECISIONS: ${state.decisions.takeLast(5).joinToString(" | ")}")
         }
@@ -122,14 +134,13 @@ object AiArtistWorkingMemory {
         if (state.correctionsApplied.isNotEmpty()) {
             appendLine("CORRECTIONS_DONE: ${state.correctionsApplied.takeLast(5).joinToString(" | ")}")
         }
-        if (state.pendingUserNotes.isNotEmpty()) {
-            appendLine("NEW_USER_STEERING_INSTRUCTIONS (HIGH PRIORITY — preserve completed work): ${state.pendingUserNotes.joinToString(" | ")}")
-        }
+        appendLine("ORIGINAL_REQUEST: ${state.originalRequest}")
     }.trim()
 
     fun toJson(state: ArtistTaskState): String {
         val o = JSONObject()
         o.put("taskId", state.taskId)
+        o.put("projectId", state.projectId)
         o.put("originalRequest", state.originalRequest)
         o.put("mainObjective", state.mainObjective)
         o.put("styleNotes", state.styleNotes)
@@ -351,6 +362,7 @@ object AiArtistWorkingMemory {
         }
         return ArtistTaskState(
             taskId = o.optString("taskId"),
+            projectId = o.optString("projectId", ""),
             originalRequest = o.optString("originalRequest"),
             mainObjective = o.optString("mainObjective"),
             styleNotes = o.optString("styleNotes"),

@@ -98,6 +98,7 @@ data class ArtistPendingConfirmation(
  */
 data class ArtistTaskState(
     val taskId: String = UUID.randomUUID().toString(),
+    val projectId: String = "",
     val originalRequest: String,
     val mainObjective: String,
     val styleNotes: String = "",
@@ -241,6 +242,10 @@ enum class ArtistNativeToolKind {
     COPY_PASTE_ELEMENTS,
     ADD_TEXT,
     PLAYBACK_CONTROL,
+    // Director Bridge: Tracker Tags, Range FX & Motion Smear
+    TAG_ELEMENTS_WITH_TRACKER,
+    APPLY_TRACKER_FX_RANGE,
+    CREATE_SMEAR_FRAME,
 }
 
 data class ArtistFrameSpec(
@@ -528,6 +533,22 @@ data class ArtistStepResponse(
 )
 
 /**
+ * Lightweight UI summary of the active AI Animation Director session exposed to
+ * the Floating HUD and Activity Panel without leaking full plan graphs into Compose.
+ */
+data class DirectorUiSummary(
+    val overallStatusLabel: String = "",
+    val isAccepted: Boolean = false,
+    val hasUnfinishedResume: Boolean = false,
+    val checkpointCount: Int = 0,
+    val continuityDefectCount: Int = 0,
+    val continuityHighlights: List<String> = emptyList(),
+    val canRollback: Boolean = false,
+    val aiLayerCount: Int = 0,
+    val taggedElementCount: Int = 0,
+)
+
+/**
  * Live UI state exposed to the AI Artist Activity Panel and floating mini-bar.
  */
 data class AiArtistUiState(
@@ -538,6 +559,7 @@ data class AiArtistUiState(
     val latestVisionPath: String? = null,
     val capabilities: AiModelCapabilities? = null,
     val logFeed: List<String> = emptyList(),
+    val directorSummary: DirectorUiSummary? = null,
 )
 
 /**

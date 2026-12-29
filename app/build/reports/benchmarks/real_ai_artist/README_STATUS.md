@@ -1,7 +1,21 @@
 # Real AI Artist Benchmark Status
 
 - **Status:** `BLOCKED_NO_LIVE_MODEL_ACCESS_IN_CONTAINER`
-- **Model requests executed in this environment:** `0`
-- **Vision inspections executed in this environment:** `0`
-- **Reason:** No AI provider API keys (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `OPENROUTER_TEST_API_KEY`, `NVIDIA_API_KEY`, `NVIDIA_TEST_API_KEY`), no Android emulator/ADB, and no `FIREBASE_APPCHECK_DEBUG_TOKEN` are available in this build container.
-- **Evidence separation:** Procedural engine/renderer benchmarks live strictly under `app/build/reports/benchmarks/` and are **not** copied here or represented as live AI-generated artwork.
+- **Live Model Requests Executed:** `0`
+- **Live Vision Inspections Executed:** `0`
+- **Last Updated:** `2026-12-29`
+
+## Why Live Runs Are Blocked Here
+- No live cloud LLM API keys (NVIDIA NIM / OpenRouter / Gemini direct) are configured in this container.
+- No `FIREBASE_APPCHECK_DEBUG_TOKEN`, Android emulator, or ADB device is available in this container.
+
+## What *Is* Verified Here
+- Deterministic JVM/Robolectric tests exercise the real `AiAnimationDirector`, `AiAnimationPlanner`, `AiArtistNativeToolExecutor`, `AiArtistDirectorBridgeOps`, `MotionSmearEngine`, `AiRecoveryManager`, `AiVisualContextEngine`, and `CanvasRenderer`.
+- See `To-Do.md` for exact unit test counts and the On-Device QA Checklist.
+
+## How to Run Live Benchmarks Externally
+1. Provide provider API keys in the external test environment.
+2. Run:
+   - `./gradlew :app:testDebugUnitTest --tests "com.example.LiveNvidiaParityTest" --console=plain`
+   - `./gradlew :app:testDebugUnitTest --tests "com.example.LiveOpenRouterParityTest" --console=plain`
+3. Inspect exported contact sheets & MP4 playback visually on real Android hardware.

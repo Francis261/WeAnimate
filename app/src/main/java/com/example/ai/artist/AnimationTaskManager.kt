@@ -457,23 +457,71 @@ object AnimationTaskManager {
         // 4. Role registry match (only when name didn't ask for a distinct secondary element)
         val effectivePurpose = purpose.trim().uppercase(Locale.ROOT)
             .ifBlank { role.trim().uppercase(Locale.ROOT) }
-        if (effectivePurpose.isNotEmpty() && !allowIndependentCreate) {
-            val reqIsDistinctName = normReq.isNotEmpty() &&
-                project.layers.none { normalizeLayerKey(it.name) == normReq } &&
-                inferPurpose(cleanName, effectivePurpose) == "SECONDARY_MOTION"
-            if (!reqIsDistinctName) {
-                task.layerEntries.values.firstOrNull { entry ->
-                    entry.layerId in byId &&
-                        entry.isEditable &&
-                        entry.purpose.equals(effectivePurpose, ignoreCase = true) &&
-                        (characterOrObject.isBlank() || entry.characterOrObject.isBlank() ||
-                            entry.characterOrObject.equals(characterOrObject, ignoreCase = true)) &&
-                        (normReq.isEmpty() || normalizeLayerKey(entry.name) == normReq || entry.purpose == "BACKGROUND")
-                }?.let { return byId[it.layerId] }
+        val reqPurposeInferred = if (cleanName.isNotEmpty()) inferPurpose(cleanName, effectivePurpose) else effectivePurpose
+        val reqIsDistinctSecondary = normReq.isNotEmpty() &&
+            project.layers.none { normalizeLayerKey(it.name) == normReq } &&
+            reqPurposeInferred == "SECONDARY_MOTION"
+        if (effectivePurpose.isNotEmpty() && !allowIndependentCreate && !reqIsDistinctSecondary) {
+            task.layerEntries.values.firstOrNull { entry ->
+                entry.layerId in byId &&
+                    entry.isEditable &&
+                    entry.purpose.equals(effectivePurpose, ignoreCase = true) &&
+                    (characterOrObject.isBlank() || entry.characterOrObject.isBlank() ||
+                        entry.characterOrObject.equals(characterOrObject, ignoreCase = true)) &&
+                    (normReq.isEmpty() || normalizeLayerKey(entry.name) == normReq || entry.purpose == "BACKGROUND")
+            }?.let { return byId[it.layerId] }
+        }
+
+        // 5. Paraphrased / shortened name match against active task layer or unique compatible layer
+        // (e.g. "Ninja" vs "Ninja Body") — never merges independent FX/secondary/background layers.
+        if (normReq.isNotEmpty() && !allowIndependentCreate && !reqIsDistinctSecondary && reqPurposeInferred != "FX") {
+            val activeComp = nextActionableTask(task)
+            val activeLayer = activeComp?.layerId?.takeIf { it.isNotBlank() }?.let { byId[it] }
+            if (activeLayer != null && !activeLayer.isLocked && !activeLayer.isBackgroundFill) {
+                val activeNorm = normalizeLayerKey(activeLayer.name)
+                val activePurpose = inferPurpose(activeLayer.name, activeComp.purpose)
+                val sharesPurpose = reqPurposeInferred == activePurpose ||
+                    reqPurposeInferred == "DETAILS" ||
+                    activePurpose == "DETAILS"
+                val sharesToken = normReq.length >= 3 && activeNorm.length >= 3 &&
+                    (activeNorm.contains(normReq) || normReq.contains(activeNorm))
+                if (sharesPurpose && sharesToken) {
+                    return activeLayer
+                }
             }
         }
 
         return null
+    }
+
+    /**
+     * Returns true when a stage's linked [AnimationTaskComponent] has populated all planned frames
+     * (or has no multi-frame component requiring additional frames). Prevents prematurely marking
+     * multi-frame animation stages COMPLETED while frames remain empty.
+     */
+    fun canCompleteStage(task: ArtistTaskState, stageId: String, project: ProjectData): Boolean {
+        val comp = task.animationTasks.firstOrNull { it.id == stageId } ?: return true
+        val boundLayer = comp.layerId.takeIf { it.isNotBlank() }?.let { id ->
+            project.layers.firstOrNull { it.id == id }
+        } ?: project.layers.firstOrNull { it.name.equals(comp.layerName.trim(), ignoreCase = true) }
+            ?: return true
+        if (boundLayer.isBackgroundFill) return true
+        if (comp.totalPlannedFrames <= 1) return true
+        val livePopulated = populatedFrameIndices(boundLayer)
+        val fStart = comp.frameStart.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
+        val fEnd = comp.frameEnd.coerceIn(fStart, (project.frameCount - 1).coerceAtLeast(fStart))
+        val doneCount = livePopulated.count { it in fStart..fEnd }
+        return doneCount >= (fEnd - fStart + 1)
+    }
+
+    /**
+     * Returns true if [persistedTask] belongs to [currentProjectId], protecting recovery
+     * from loading an active task onto the wrong project.
+     */
+    fun matchesProjectForRecovery(persistedTask: ArtistTaskState, currentProjectId: String): Boolean {
+        if (persistedTask.isCompleted || persistedTask.isStopped) return false
+        if (persistedTask.projectId.isNotBlank() && persistedTask.projectId != currentProjectId) return false
+        return persistedTask.stages.isNotEmpty() || persistedTask.animationTasks.isNotEmpty()
     }
 
     fun registerLayer(

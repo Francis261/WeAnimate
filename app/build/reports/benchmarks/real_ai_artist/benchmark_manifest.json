@@ -1,11 +1,12 @@
 {
+  "generated_at": "2026-12-29T09:30:00-08:00",
   "status": "BLOCKED_NO_LIVE_MODEL_ACCESS_IN_CONTAINER",
   "model_requests_executed": 0,
   "vision_inspections_executed": 0,
-  "reason": "Zero AI API keys, no Android emulator/ADB, and no FIREBASE_APPCHECK_DEBUG_TOKEN in this build container.",
-  "procedural_outputs_separated_at": "app/build/reports/benchmarks/",
-  "prior_live_runs_documented_in_todo_md": [
-    "NVIDIA NIM (text/tool calling; vision unstable due to HTTP 503 / timeout)",
-    "OpenRouter (text/tool calling + live vision verified in prior session)"
-  ]
+  "live_providers_skipped": [
+    "com.example.LiveNvidiaParityTest.endToEndNvidiaNimPlanStepExecuteQcAndSerialize",
+    "com.example.LiveOpenRouterParityTest.endToEndOpenRouterPlanStepVisionExecuteQcAndSerialize"
+  ],
+  "deterministic_director_benchmarks_verified": true,
+  "notes": "No live cloud LLM API keys, Firebase AppCheck debug token, or Android emulator/ADB are configured in this container. Run LiveNvidiaParityTest / LiveOpenRouterParityTest with real credentials in an external environment to populate live model results."
 }

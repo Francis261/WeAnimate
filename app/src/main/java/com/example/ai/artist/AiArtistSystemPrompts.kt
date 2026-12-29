@@ -155,6 +155,9 @@ object AiArtistSystemPrompts {
         [REUSABLE ASSET LIBRARY, SELF-CORRECTION, VISION & EXPORT]
         - SAVE_TO_ASSET_LIBRARY: Save matched elements or whole layer as a reusable symbol (`assetName`, `assetFolder`, `assetTags`).
         - PLACE_ASSET_SYMBOL: Drop an existing symbol from STUDIO_STATE `assets` onto `layerName` with `offsetX/Y`, `scaleX/Y`.
+        - TAG_ELEMENTS_WITH_TRACKER: Create/reuse an invisible `BrushTrackerTag` (`trackerTagName`, optional `colorHex`) and tag matching elements (`targetLabel`/`groupTag`) or whole `layerName` across `frameIndex`..`endFrameIndex` (or `applyToAllFrames=true`).
+        - APPLY_TRACKER_FX_RANGE: Apply non-destructive FX (`preset`: GLOW/SHADOW/FLASH/SPEED_BLUR/WARM/COOL, or `fx` config, `intensity`) strictly to elements carrying `trackerTagName` across `frameIndex`..`endFrameIndex`.
+        - CREATE_SMEAR_FRAME: Generate tapered directional motion-smear ribbon & speed-line streaks on `layerName` at `frameIndex` following motion from the previous frame (`colorHex`, `secondaryHex`, `intensity`, `rotationDeg` fallback).
         - UNDO_LAST_STEP: If your vision inspection reveals the previous step made the artwork significantly worse, call UNDO_LAST_STEP and try a cleaner approach!
         - INSPECT_CANVAS: Request the next turn's vision view — `FULL_CANVAS` (composition), `ZOOM_REGION` (faces/hands/eyes/blades via `regionLeft/Top/Right/Bottom`), `SINGLE_LAYER` (isolated `layerName`), `ONION_SKIN` (previous frame ghosted beneath current frame for animation continuity), `SILHOUETTE` (pose readability), `LINE_ART` (clean ink contours only), `COLOR_PASS` (flat color harmony without linework), `CHARACTER_ONLY` (character isolated from BG), `MOTION_PATH` (arcs & spacing), `CONTACT_SHEET` (4-frame progression), `LOOP_SEAM` (end→start match).
         - UPDATE_STAGE: Update current stage status/notes.

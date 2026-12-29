@@ -51,19 +51,53 @@ internal object AiArtistSceneAndPropOps {
                 FrameData(elements = elements.map { it.copy(id = UUID.randomUUID().toString()) })
             }
             val blend = runCatching { LayerBlendMode.valueOf(call.blendMode.uppercase()) }.getOrDefault(LayerBlendMode.NORMAL)
-            val bgLayer = LayerData(
-                name = layerName,
-                frames = frames,
-                opacity = if (call.opacity in 0.2f..1f) call.opacity else 1f,
-                blendMode = blend,
+            val existing = AnimationTaskManager.findReusableLayer(
+                project = ctx.project,
+                task = ctx.task,
+                requestedLayerId = call.layerId,
+                requestedName = layerName,
+                purpose = "BACKGROUND",
+                role = "BACKGROUND",
+                characterOrObject = call.characterId,
             )
-            ctx.project = ctx.project.copy(layers = listOf(bgLayer) + ctx.project.layers)
-            ctx.activeLayerIdx = 0
-            ctx.createdLayerIds.add(bgLayer.id)
+            val targetIdx: Int
+            val bgLayer: LayerData
+            if (existing != null && !existing.isLocked) {
+                targetIdx = ctx.project.layers.indexOfFirst { it.id == existing.id }
+                bgLayer = existing.copy(
+                    name = layerName,
+                    frames = frames,
+                    opacity = if (call.opacity in 0.2f..1f) call.opacity else existing.opacity,
+                    blendMode = blend,
+                )
+                ctx.replaceLayer(targetIdx, bgLayer)
+            } else {
+                bgLayer = LayerData(
+                    name = layerName,
+                    frames = frames,
+                    opacity = if (call.opacity in 0.2f..1f) call.opacity else 1f,
+                    blendMode = blend,
+                )
+                ctx.project = ctx.project.copy(layers = listOf(bgLayer) + ctx.project.layers)
+                targetIdx = 0
+                ctx.createdLayerIds.add(bgLayer.id)
+            }
+            ctx.activeLayerIdx = targetIdx
             ctx.affectedLayerIds.add(bgLayer.id)
             ctx.elementsAdded += elements.size
-            ctx.task = ctx.task.copy(aiAuthoredLayerIds = ctx.task.aiAuthoredLayerIds + bgLayer.id)
-            ctx.applied.add("Painted backdrop \"$layerName\" ($resolvedPreset, ${elements.size} shapes × ${frames.size}F)")
+            ctx.task = AnimationTaskManager.registerLayer(
+                task = ctx.task,
+                layer = bgLayer,
+                orderIndex = targetIdx,
+                frameCount = ctx.project.frameCount,
+                purpose = "BACKGROUND",
+                role = "BACKGROUND",
+                characterOrObject = call.characterId,
+                taskId = call.taskId,
+                isNewlyCreated = existing == null || existing.isLocked,
+            )
+            ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, bgLayer, frames.indices, ctx.project.frameCount, call.taskId)
+            ctx.applied.add("${if (existing != null && !existing.isLocked) "Updated" else "Painted"} backdrop \"$layerName\" (id=${bgLayer.id}, $resolvedPreset, ${elements.size} shapes × ${frames.size}F)")
             true
         }
 
@@ -84,26 +118,62 @@ internal object AiArtistSceneAndPropOps {
                 FrameData(elements = prop.elements.map { it.copy(id = UUID.randomUUID().toString()) })
             }
             val blend = runCatching { LayerBlendMode.valueOf(call.blendMode.uppercase()) }.getOrDefault(LayerBlendMode.NORMAL)
-            val propLayer = LayerData(
-                name = layerName,
-                frames = frames,
-                opacity = if (call.opacity in 0.05f..1f) call.opacity else 1f,
-                blendMode = blend,
+            val existing = AnimationTaskManager.findReusableLayer(
+                project = ctx.project,
+                task = ctx.task,
+                requestedLayerId = call.layerId,
+                requestedName = layerName,
+                purpose = "PROP",
+                role = call.layerRole,
+                characterOrObject = call.characterId,
             )
-            val insertIdx = AiArtistQualityPolicy.findInsertIndexForStaticLayer(ctx.project.layers, layerName)
-            val nextLayers = ctx.project.layers.toMutableList().apply { add(insertIdx, propLayer) }
-            ctx.project = ctx.project.copy(layers = nextLayers)
+            val insertIdx: Int
+            val propLayer: LayerData
+            if (existing != null && !existing.isLocked) {
+                insertIdx = ctx.project.layers.indexOfFirst { it.id == existing.id }
+                propLayer = existing.copy(
+                    name = layerName,
+                    frames = frames,
+                    opacity = if (call.opacity in 0.05f..1f) call.opacity else existing.opacity,
+                    blendMode = blend,
+                )
+                ctx.replaceLayer(insertIdx, propLayer)
+            } else {
+                propLayer = LayerData(
+                    name = layerName,
+                    frames = frames,
+                    opacity = if (call.opacity in 0.05f..1f) call.opacity else 1f,
+                    blendMode = blend,
+                )
+                insertIdx = AiArtistQualityPolicy.findInsertIndexForStaticLayer(ctx.project.layers, layerName)
+                val nextLayers = ctx.project.layers.toMutableList().apply { add(insertIdx, propLayer) }
+                ctx.project = ctx.project.copy(layers = nextLayers)
+                ctx.createdLayerIds.add(propLayer.id)
+            }
             ctx.activeLayerIdx = insertIdx
-            ctx.createdLayerIds.add(propLayer.id)
             ctx.affectedLayerIds.add(propLayer.id)
             ctx.elementsAdded += prop.elements.size
-            ctx.task = ctx.task.copy(aiAuthoredLayerIds = ctx.task.aiAuthoredLayerIds + propLayer.id)
+            ctx.task = AnimationTaskManager.registerLayer(
+                task = ctx.task,
+                layer = propLayer,
+                orderIndex = insertIdx,
+                frameCount = ctx.project.frameCount,
+                purpose = "PROP",
+                role = call.layerRole.ifBlank { "DETAILS" },
+                characterOrObject = call.characterId,
+                taskId = call.taskId,
+                isNewlyCreated = existing == null || existing.isLocked,
+            )
+            ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, propLayer, frames.indices, ctx.project.frameCount, call.taskId)
             val alignNotes = mutableListOf<String>()
             if (call.alignLayerName.isNotBlank()) {
-                val targetIdx = nextLayers.indexOfFirst { it.name.equals(call.alignLayerName.trim(), ignoreCase = true) }
+                val curLayers = ctx.project.layers
+                val targetIdx = curLayers.indexOfFirst { it.id == call.alignLayerName.trim() }
                     .takeIf { it >= 0 }
-                    ?: nextLayers.indexOfFirst { it.name.contains(call.alignLayerName.trim(), ignoreCase = true) }
-                val targetLayer = nextLayers.getOrNull(targetIdx)
+                    ?: curLayers.indexOfFirst { it.name.equals(call.alignLayerName.trim(), ignoreCase = true) }
+                        .takeIf { it >= 0 }
+                    ?: curLayers.indexOfFirst { it.name.contains(call.alignLayerName.trim(), ignoreCase = true) }
+                val targetLayer = curLayers.getOrNull(targetIdx)
                 if (targetLayer != null && !targetLayer.isLocked && targetIdx != insertIdx) {
                     val (alignedLayer, note) = alignLayerFramesToSurface(
                         layer = targetLayer,
@@ -121,12 +191,12 @@ internal object AiArtistSceneAndPropOps {
                     alignNotes.add("aligned \"${targetLayer.name}\" ($note)")
                 }
             }
-            ctx.applied.add("Placed \"$layerName\" (${prop.preset}, ${prop.elements.size} parts)${if (alignNotes.isNotEmpty()) " · ${alignNotes.joinToString(", ")}" else ""}")
+            ctx.applied.add("${if (existing != null && !existing.isLocked) "Updated" else "Placed"} \"$layerName\" (id=${propLayer.id}, ${prop.preset}, ${prop.elements.size} parts)${if (alignNotes.isNotEmpty()) " · ${alignNotes.joinToString(", ")}" else ""}")
             true
         }
 
         ArtistNativeToolKind.TRANSFORM_LAYER_FRAMES -> {
-            val idx = ctx.resolveLayerIndex(call.layerName)
+            val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
             val targetLayer = ctx.project.layers.getOrNull(idx)
             if (targetLayer == null) {
                 ctx.errors.add("TRANSFORM_LAYER_FRAMES skipped — no matching layer")
@@ -244,13 +314,21 @@ internal object AiArtistSceneAndPropOps {
         }
 
         ArtistNativeToolKind.RENAME_LAYER -> {
-            val idx = ctx.resolveLayerIndex(call.layerName)
+            val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
             val newName = call.assetName.ifBlank { call.targetLayerName.ifBlank { call.prompt } }.trim().take(28)
             val target = ctx.project.layers.getOrNull(idx)
             if (target != null && newName.isNotEmpty()) {
-                ctx.replaceLayer(idx, target.copy(name = newName))
+                val renamed = target.copy(name = newName)
+                ctx.replaceLayer(idx, renamed)
                 ctx.activeLayerIdx = idx
-                ctx.applied.add("Renamed \"${target.name}\" → \"$newName\"")
+                ctx.task = AnimationTaskManager.registerLayer(
+                    task = ctx.task,
+                    layer = renamed,
+                    orderIndex = idx,
+                    frameCount = ctx.project.frameCount,
+                    isNewlyCreated = false,
+                )
+                ctx.applied.add("Renamed \"${target.name}\" → \"$newName\" (id=${target.id})")
             } else {
                 ctx.errors.add("RENAME_LAYER skipped — provide layerName and assetName")
             }
@@ -261,7 +339,9 @@ internal object AiArtistSceneAndPropOps {
             val maxF = (ctx.project.frameCount - 1).coerceAtLeast(0)
             val srcF = if (call.frameIndex >= 0) call.frameIndex.coerceIn(0, maxF) else fi
             val dstF = if (call.endFrameIndex >= 0) call.endFrameIndex.coerceIn(0, maxF) else (srcF + 1).coerceIn(0, maxF)
-            val targetLayerIdx = if (call.layerName.isNotBlank()) ctx.resolveLayerIndex(call.layerName) else -1
+            val targetLayerIdx = if (call.layerName.isNotBlank() || call.layerId.isNotBlank()) {
+                ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
+            } else -1
             val updatedLayers = ctx.project.layers.mapIndexed { lIdx, layer ->
                 if (targetLayerIdx >= 0 && lIdx != targetLayerIdx) layer
                 else {
@@ -274,6 +354,9 @@ internal object AiArtistSceneAndPropOps {
                 }
             }
             ctx.project = ctx.project.copy(layers = updatedLayers)
+            ctx.project.layers.getOrNull(targetLayerIdx.takeIf { it >= 0 } ?: ctx.activeLayerIdx)?.let { touched ->
+                ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, touched, listOf(dstF), ctx.project.frameCount, call.taskId)
+            }
             ctx.requestedJumpToFrame = dstF
             ctx.applied.add("Duplicated F${srcF + 1} → F${dstF + 1}")
             true

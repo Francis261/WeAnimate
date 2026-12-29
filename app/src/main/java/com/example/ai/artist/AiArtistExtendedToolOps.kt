@@ -100,7 +100,9 @@ internal class ArtistExecContext(
             characterOrObject = characterOrObject,
         )
         if (reused != null) {
-            val foundIdx = project.layers.indexOfFirst { it.id == reused.id }
+            val foundIdx = project.layers.indexOfFirst { it === reused }
+                .takeIf { it >= 0 }
+                ?: project.layers.indexOfFirst { it.id == reused.id }
             if (foundIdx >= 0) return foundIdx
         }
         return if (name.isNotBlank()) {
@@ -205,25 +207,48 @@ internal object AiArtistExtendedToolOps {
 
         when (call.tool) {
             ArtistNativeToolKind.DUPLICATE_LAYER -> {
-                val idx = ctx.resolveLayerIndex(call.layerName)
+                val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val src = ctx.project.layers.getOrNull(idx) ?: return true
                 val copyName = call.targetLayerName.ifBlank { "${src.name} Copy" }.take(28)
-                val cloned = src.copy(
-                    id = UUID.randomUUID().toString(),
-                    name = copyName,
-                    frames = src.frames.map { f ->
-                        f.copy(
-                            id = UUID.randomUUID().toString(),
-                            elements = f.elements.map { it.copy(id = UUID.randomUUID().toString()) },
-                        )
-                    },
+                val existing = ctx.project.layers.firstOrNull {
+                    it.id != src.id && AnimationTaskManager.normalizeLayerKey(it.name) == AnimationTaskManager.normalizeLayerKey(copyName)
+                }
+                val dupIdx: Int
+                val cloned: LayerData
+                if (existing != null && call.targetLayerName.isNotBlank()) {
+                    dupIdx = ctx.project.layers.indexOfFirst { it.id == existing.id }
+                    cloned = existing
+                } else {
+                    cloned = src.copy(
+                        id = UUID.randomUUID().toString(),
+                        name = copyName,
+                        frames = src.frames.map { f ->
+                            f.copy(
+                                id = UUID.randomUUID().toString(),
+                                elements = f.elements.map { it.copy(id = UUID.randomUUID().toString()) },
+                            )
+                        },
+                    )
+                    val next = ctx.project.layers.toMutableList()
+                    dupIdx = (idx + 1).coerceAtMost(next.size)
+                    next.add(dupIdx, cloned)
+                    ctx.project = ctx.project.copy(layers = next)
+                    ctx.createdLayerIds.add(cloned.id)
+                }
+                ctx.activeLayerIdx = dupIdx.coerceIn(0, (ctx.project.layers.size - 1).coerceAtLeast(0))
+                ctx.affectedLayerIds.add(cloned.id)
+                ctx.task = AnimationTaskManager.registerLayer(
+                    task = ctx.task,
+                    layer = cloned,
+                    orderIndex = ctx.activeLayerIdx,
+                    frameCount = ctx.project.frameCount,
+                    purpose = call.layerPurpose,
+                    role = call.layerRole,
+                    characterOrObject = call.characterId,
+                    taskId = call.taskId,
+                    isNewlyCreated = existing == null || call.targetLayerName.isBlank(),
                 )
-                val next = ctx.project.layers.toMutableList()
-                next.add((idx + 1).coerceAtMost(next.size), cloned)
-                ctx.project = ctx.project.copy(layers = next)
-                ctx.activeLayerIdx = (idx + 1).coerceAtMost(next.lastIndex)
-                ctx.task = ctx.task.copy(aiAuthoredLayerIds = ctx.task.aiAuthoredLayerIds + cloned.id)
-                ctx.applied.add("Duplicated \"${src.name}\" → \"${cloned.name}\"")
+                ctx.applied.add("${if (existing != null && call.targetLayerName.isNotBlank()) "Reused" else "Duplicated"} \"${src.name}\" → \"${cloned.name}\" (id=${cloned.id})")
             }
 
             ArtistNativeToolKind.DELETE_LAYER -> {
@@ -231,7 +256,7 @@ internal object AiArtistExtendedToolOps {
                     ctx.errors.add("Cannot delete the last remaining layer")
                     return true
                 }
-                val idx = ctx.resolveLayerIndex(call.layerName)
+                val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val target = ctx.project.layers.getOrNull(idx) ?: return true
                 val isUser = target.id !in ctx.task.aiAuthoredLayerIds
                 val hasArt = target.frames.any { it.elements.isNotEmpty() } || !target.staticImagePath.isNullOrBlank()
@@ -251,7 +276,7 @@ internal object AiArtistExtendedToolOps {
             }
 
             ArtistNativeToolKind.REORDER_LAYER -> {
-                val from = ctx.resolveLayerIndex(call.layerName)
+                val from = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val target = ctx.project.layers.getOrNull(from) ?: return true
                 val to = call.layerIndex.coerceIn(0, (ctx.project.layers.size - 1).coerceAtLeast(0))
                 if (from != to) {
@@ -265,7 +290,7 @@ internal object AiArtistExtendedToolOps {
             }
 
             ArtistNativeToolKind.MERGE_LAYER_DOWN -> {
-                val idx = ctx.resolveLayerIndex(call.layerName)
+                val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 if (idx <= 0) {
                     ctx.errors.add("No layer below to merge into")
                     return true
@@ -305,7 +330,7 @@ internal object AiArtistExtendedToolOps {
             }
 
             ArtistNativeToolKind.ADJUST_COLORS -> {
-                val idx = ctx.resolveLayerIndex(call.layerName)
+                val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val target = ctx.project.layers.getOrNull(idx) ?: return true
                 val f = target.frames.getOrNull(fi) ?: return true
                 var count = 0
@@ -329,7 +354,7 @@ internal object AiArtistExtendedToolOps {
             }
 
             ArtistNativeToolKind.DUPLICATE_ELEMENTS -> {
-                val idx = ctx.resolveLayerIndex(call.layerName)
+                val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val src = ctx.project.layers.getOrNull(idx) ?: return true
                 val f = src.frames.getOrNull(fi) ?: return true
                 val matched = f.elements.filter { matchesTarget(it, call) }
@@ -346,25 +371,27 @@ internal object AiArtistExtendedToolOps {
                         label = el.label?.let { "${it}_copy" },
                     )
                 }
-                val dstIdx = if (call.targetLayerName.isNotBlank()) ctx.findOrCreateLayer(call.targetLayerName) else idx
+                val dstIdx = if (call.targetLayerName.isNotBlank()) ctx.findOrCreateLayer(call.targetLayerName, call.layerRole, purpose = call.layerPurpose, characterOrObject = call.characterId, taskId = call.taskId) else idx
                 val dst = ctx.project.layers[dstIdx]
                 val dstFrames = dst.frames.toMutableList()
                 while (dstFrames.size <= fi) dstFrames.add(FrameData())
                 dstFrames[fi] = dstFrames[fi].copy(elements = dstFrames[fi].elements + copies)
-                ctx.replaceLayer(dstIdx, dst.copy(frames = dstFrames))
+                val updatedDst = dst.copy(frames = dstFrames)
+                ctx.replaceLayer(dstIdx, updatedDst)
                 ctx.elementsAdded += copies.size
                 ctx.task = ctx.task.copy(aiAuthoredElementIds = ctx.task.aiAuthoredElementIds + copies.map { it.id })
+                ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, updatedDst, listOf(fi), ctx.project.frameCount, call.taskId)
                 ctx.applied.add("Duplicated ${copies.size} element(s) to \"${dst.name}\"")
             }
 
             ArtistNativeToolKind.MOVE_ELEMENTS_TO_LAYER -> {
-                val srcIdx = ctx.resolveLayerIndex(call.layerName)
+                val srcIdx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val src = ctx.project.layers.getOrNull(srcIdx) ?: return true
                 val f = src.frames.getOrNull(fi) ?: return true
                 val matched = f.elements.filter { matchesTarget(it, call) }
                 if (matched.isEmpty()) return true
                 val dstName = call.targetLayerName.ifBlank { "AI Layer" }
-                val dstIdx = ctx.findOrCreateLayer(dstName)
+                val dstIdx = ctx.findOrCreateLayer(dstName, call.layerRole, purpose = call.layerPurpose, characterOrObject = call.characterId, taskId = call.taskId)
                 if (dstIdx == srcIdx) return true
                 val ids = matched.map { it.id }.toSet()
                 val srcFrames = src.frames.toMutableList()
@@ -375,13 +402,15 @@ internal object AiArtistExtendedToolOps {
                 val dstFrames = dst.frames.toMutableList()
                 while (dstFrames.size <= fi) dstFrames.add(FrameData())
                 dstFrames[fi] = dstFrames[fi].copy(elements = dstFrames[fi].elements + matched)
-                ctx.replaceLayer(dstIdx, dst.copy(frames = dstFrames))
+                val updatedDst = dst.copy(frames = dstFrames)
+                ctx.replaceLayer(dstIdx, updatedDst)
                 ctx.activeLayerIdx = dstIdx
+                ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, updatedDst, listOf(fi), ctx.project.frameCount, call.taskId)
                 ctx.applied.add("Moved ${matched.size} element(s) from \"${src.name}\" → \"${dst.name}\"")
             }
 
             ArtistNativeToolKind.UNGROUP_ELEMENTS -> {
-                val idx = ctx.resolveLayerIndex(call.layerName)
+                val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val target = ctx.project.layers.getOrNull(idx) ?: return true
                 val f = target.frames.getOrNull(fi) ?: return true
                 var count = 0
@@ -417,10 +446,49 @@ internal object AiArtistExtendedToolOps {
                     val tf = fi + offset
                     if (tf < fullFrames.size) fullFrames[tf] = bf
                 }
-                val fxLayer = LayerData(name = "FX ${preset.label}", frames = fullFrames)
-                ctx.project = ctx.project.copy(layers = ctx.project.layers + fxLayer)
-                ctx.task = ctx.task.copy(aiAuthoredLayerIds = ctx.task.aiAuthoredLayerIds + fxLayer.id)
-                ctx.applied.add("Added ${preset.label} burst on F${fi + 1}")
+                val desiredName = call.layerName.ifBlank { "FX ${preset.label}" }.take(28)
+                val existing = AnimationTaskManager.findReusableLayer(
+                    project = ctx.project,
+                    task = ctx.task,
+                    requestedLayerId = call.layerId,
+                    requestedName = desiredName,
+                    purpose = "FX",
+                    role = "FX",
+                    characterOrObject = call.characterId,
+                )
+                val fxIdx: Int
+                val fxLayer: LayerData
+                if (existing != null && !existing.isBackgroundFill) {
+                    fxIdx = ctx.project.layers.indexOfFirst { it.id == existing.id }
+                    val mergedFrames = existing.frames.toMutableList()
+                    while (mergedFrames.size < fullFrames.size) mergedFrames.add(FrameData())
+                    burst.forEachIndexed { offset, bf ->
+                        val tf = fi + offset
+                        if (tf < mergedFrames.size) mergedFrames[tf] = bf
+                    }
+                    fxLayer = existing.copy(frames = mergedFrames)
+                    ctx.replaceLayer(fxIdx, fxLayer)
+                } else {
+                    fxLayer = LayerData(name = desiredName, frames = fullFrames)
+                    ctx.project = ctx.project.copy(layers = ctx.project.layers + fxLayer)
+                    fxIdx = ctx.project.layers.lastIndex
+                    ctx.createdLayerIds.add(fxLayer.id)
+                }
+                ctx.activeLayerIdx = fxIdx
+                ctx.affectedLayerIds.add(fxLayer.id)
+                ctx.task = AnimationTaskManager.registerLayer(
+                    task = ctx.task,
+                    layer = fxLayer,
+                    orderIndex = fxIdx,
+                    frameCount = ctx.project.frameCount,
+                    purpose = "FX",
+                    role = "FX",
+                    characterOrObject = call.characterId,
+                    taskId = call.taskId,
+                    isNewlyCreated = existing == null || existing.isBackgroundFill,
+                )
+                ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, fxLayer, fi until (fi + dur).coerceAtMost(fullFrames.size), ctx.project.frameCount, call.taskId)
+                ctx.applied.add("${if (existing != null && !existing.isBackgroundFill) "Updated" else "Added"} ${preset.label} burst on F${fi + 1} (id=${fxLayer.id})")
             }
 
             ArtistNativeToolKind.ADD_TRANSITION -> {
@@ -439,16 +507,42 @@ internal object AiArtistExtendedToolOps {
                     ctx.applied.add("Added Impact Camera Shake F${fi + 1}")
                 } else {
                     val color = AiArtistNativeToolExecutor.parseHexColor(call.colorHex) ?: 0xFF0A0A10L
-                    val fx = TransitionEngine.generateTransitionLayer(preset, ctx.project.frameCount, fi, dur, color)
-                    ctx.project = ctx.project.copy(layers = ctx.project.layers + fx)
-                    ctx.task = ctx.task.copy(aiAuthoredLayerIds = ctx.task.aiAuthoredLayerIds + fx.id)
-                    ctx.applied.add("Added ${preset.label} transition F${fi + 1}")
+                    val generated = TransitionEngine.generateTransitionLayer(preset, ctx.project.frameCount, fi, dur, color)
+                    val existingIdx = ctx.project.layers.indexOfFirst {
+                        (call.layerId.isNotBlank() && it.id == call.layerId) ||
+                            AnimationTaskManager.normalizeLayerKey(it.name) == AnimationTaskManager.normalizeLayerKey(generated.name)
+                    }
+                    val fxIdx: Int
+                    val fx: LayerData
+                    if (existingIdx >= 0) {
+                        fxIdx = existingIdx
+                        fx = generated.copy(id = ctx.project.layers[existingIdx].id)
+                        ctx.replaceLayer(fxIdx, fx)
+                    } else {
+                        fx = generated
+                        ctx.project = ctx.project.copy(layers = ctx.project.layers + fx)
+                        fxIdx = ctx.project.layers.lastIndex
+                        ctx.createdLayerIds.add(fx.id)
+                    }
+                    ctx.activeLayerIdx = fxIdx
+                    ctx.affectedLayerIds.add(fx.id)
+                    ctx.task = AnimationTaskManager.registerLayer(
+                        task = ctx.task,
+                        layer = fx,
+                        orderIndex = fxIdx,
+                        frameCount = ctx.project.frameCount,
+                        purpose = "FX",
+                        role = "FX",
+                        taskId = call.taskId,
+                        isNewlyCreated = existingIdx < 0,
+                    )
+                    ctx.applied.add("${if (existingIdx >= 0) "Updated" else "Added"} ${preset.label} transition F${fi + 1} (id=${fx.id})")
                 }
             }
 
             ArtistNativeToolKind.SET_LAYER_FX -> {
                 val spec = call.fx ?: return true
-                val idx = ctx.resolveLayerIndex(call.layerName)
+                val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val target = ctx.project.layers.getOrNull(idx) ?: return true
                 val fxConfig = toLayerEffectConfig(spec, target.effects)
                 val nextLayer = if (spec.asKeyframe) {
@@ -486,7 +580,7 @@ internal object AiArtistExtendedToolOps {
                 val targetFrame = (if (call.frameIndex >= 0) call.frameIndex else ctx.frameIndex)
                     .coerceIn(0, (nextProj.frameCount - 1).coerceAtLeast(0))
                 if (call.frameTag.isNotBlank() || call.frameLabel.isNotBlank() || call.holdCount > 0) {
-                    val idx = ctx.resolveLayerIndex(call.layerName)
+                    val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                     val l = nextProj.layers.getOrNull(idx)
                     if (l != null && targetFrame < l.frames.size) {
                         val fl = l.frames.toMutableList()
@@ -507,7 +601,7 @@ internal object AiArtistExtendedToolOps {
             }
 
             ArtistNativeToolKind.ADD_KEYFRAME -> {
-                val idx = ctx.resolveLayerIndex(call.layerName)
+                val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val target = ctx.project.layers.getOrNull(idx) ?: return true
                 val easing = runCatching { KeyframeEasing.valueOf(call.easing.uppercase()) }
                     .getOrDefault(KeyframeEasing.SMOOTH)
@@ -528,12 +622,13 @@ internal object AiArtistExtendedToolOps {
                     ),
                 )
                 ctx.replaceLayer(idx, target.copy(frames = fl))
+                ctx.activeLayerIdx = idx
                 ctx.requestedJumpToFrame = fi
-                ctx.applied.add("Keyframed \"${target.name}\" at F${fi + 1} (${easing.label})")
+                ctx.applied.add("Keyframed \"${target.name}\" (id=${target.id}) at F${fi + 1} (${easing.label})")
             }
 
             ArtistNativeToolKind.TWEEN_FRAMES -> {
-                val idx = ctx.resolveLayerIndex(call.layerName)
+                val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val target = ctx.project.layers.getOrNull(idx) ?: return true
                 val startIdx = fi
                 val endIdx = (if (call.endFrameIndex > startIdx) call.endFrameIndex else startIdx + 2)
@@ -549,16 +644,21 @@ internal object AiArtistExtendedToolOps {
                 generated.forEachIndexed { offset, frame ->
                     fl[startIdx + 1 + offset] = frame.copy(tag = FrameTag.INBETWEEN)
                 }
-                ctx.replaceLayer(idx, target.copy(frames = fl))
-                ctx.applied.add("Tweened ${generated.size} in-between(s) F${startIdx + 1}→F${endIdx + 1}")
+                val updated = target.copy(frames = fl)
+                ctx.replaceLayer(idx, updated)
+                ctx.activeLayerIdx = idx
+                ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, updated, (startIdx + 1) until endIdx, ctx.project.frameCount, call.taskId)
+                ctx.applied.add("Tweened ${generated.size} in-between(s) on \"${target.name}\" F${startIdx + 1}→F${endIdx + 1}")
             }
 
             ArtistNativeToolKind.COPY_FRAME_ELEMENTS -> {
-                val idx = ctx.resolveLayerIndex(call.layerName)
+                val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val target = ctx.project.layers.getOrNull(idx) ?: return true
                 if (call.endFrameIndex < 0) {
                     val spread = LayerCleanupEngine.spreadFrameToAll(target, ctx.project.frameCount, fi)
                     ctx.replaceLayer(idx, spread)
+                    ctx.activeLayerIdx = idx
+                    ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, spread, spread.frames.indices, ctx.project.frameCount, call.taskId)
                     ctx.applied.add("Spread \"${target.name}\" F${fi + 1} across all frames")
                 } else {
                     val srcF = target.frames.getOrNull(fi) ?: return true
@@ -569,13 +669,16 @@ internal object AiArtistExtendedToolOps {
                         id = UUID.randomUUID().toString(),
                         elements = srcF.elements.map { it.copy(id = UUID.randomUUID().toString()) },
                     )
-                    ctx.replaceLayer(idx, target.copy(frames = fl))
+                    val updated = target.copy(frames = fl)
+                    ctx.replaceLayer(idx, updated)
+                    ctx.activeLayerIdx = idx
+                    ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, updated, listOf(dstIdx), ctx.project.frameCount, call.taskId)
                     ctx.applied.add("Copied \"${target.name}\" F${fi + 1} → F${dstIdx + 1}")
                 }
             }
 
             ArtistNativeToolKind.APPLY_SQUASH_STRETCH -> {
-                val idx = ctx.resolveLayerIndex(call.layerName)
+                val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val target = ctx.project.layers.getOrNull(idx) ?: return true
                 val preset = runCatching { SquashStretchPreset.valueOf(call.preset.uppercase()) }
                     .getOrDefault(SquashStretchPreset.BOUNCE_SQUASH)
@@ -589,6 +692,7 @@ internal object AiArtistExtendedToolOps {
                     call.intensity.coerceIn(0.2f, 1f),
                 )
                 ctx.replaceLayer(idx, target.copy(frames = updatedFrames))
+                ctx.activeLayerIdx = idx
                 ctx.applied.add("Applied ${preset.label} to \"${target.name}\" F${fi + 1}–F${endF + 1}")
             }
 
@@ -601,11 +705,36 @@ internal object AiArtistExtendedToolOps {
                     frameCount = ctx.project.frameCount,
                     colorArgb = color,
                 )
-                val guideLayer = LayerData(name = "Guide: ${preset.label}", frames = frames, opacity = 0.6f)
-                ctx.project = ctx.project.copy(layers = listOf(guideLayer) + ctx.project.layers)
-                ctx.activeLayerIdx = (ctx.activeLayerIdx + 1).coerceAtMost(ctx.project.layers.lastIndex)
-                ctx.task = ctx.task.copy(aiAuthoredLayerIds = ctx.task.aiAuthoredLayerIds + guideLayer.id)
-                ctx.applied.add("Added ${preset.label} cycle mannequin guide")
+                val guideName = "Guide: ${preset.label}"
+                val existingIdx = ctx.project.layers.indexOfFirst {
+                    (call.layerId.isNotBlank() && it.id == call.layerId) ||
+                        AnimationTaskManager.normalizeLayerKey(it.name) == AnimationTaskManager.normalizeLayerKey(guideName)
+                }
+                val guideIdx: Int
+                val guideLayer: LayerData
+                if (existingIdx >= 0) {
+                    guideIdx = existingIdx
+                    guideLayer = ctx.project.layers[existingIdx].copy(frames = frames, opacity = 0.6f)
+                    ctx.replaceLayer(guideIdx, guideLayer)
+                } else {
+                    guideLayer = LayerData(name = guideName, frames = frames, opacity = 0.6f)
+                    ctx.project = ctx.project.copy(layers = listOf(guideLayer) + ctx.project.layers)
+                    guideIdx = 0
+                    ctx.createdLayerIds.add(guideLayer.id)
+                    ctx.activeLayerIdx = (ctx.activeLayerIdx + 1).coerceAtMost(ctx.project.layers.lastIndex)
+                }
+                ctx.affectedLayerIds.add(guideLayer.id)
+                ctx.task = AnimationTaskManager.registerLayer(
+                    task = ctx.task,
+                    layer = guideLayer,
+                    orderIndex = guideIdx,
+                    frameCount = ctx.project.frameCount,
+                    purpose = "GUIDE",
+                    role = "SKETCH",
+                    taskId = call.taskId,
+                    isNewlyCreated = existingIdx < 0,
+                )
+                ctx.applied.add("${if (existingIdx >= 0) "Updated" else "Added"} ${preset.label} cycle mannequin guide (id=${guideLayer.id})")
             }
 
             ArtistNativeToolKind.BRIDGE_LOOP -> {
@@ -674,7 +803,7 @@ internal object AiArtistExtendedToolOps {
             }
 
             ArtistNativeToolKind.SET_LAYER_RIG -> {
-                val idx = ctx.resolveLayerIndex(call.layerName)
+                val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val target = ctx.project.layers.getOrNull(idx) ?: return true
                 val rig = LayerRigConfig(
                     enabled = true,
@@ -700,7 +829,11 @@ internal object AiArtistExtendedToolOps {
                     target.copy(rigConfig = rig)
                 }
                 ctx.replaceLayer(idx, updated)
-                ctx.applied.add("Configured rig on \"${target.name}\"${if (call.bakeRigSwing) " & baked swing" else ""}")
+                if (call.bakeRigSwing) {
+                    val endF = (if (call.endFrameIndex >= fi) call.endFrameIndex else ctx.project.frameCount - 1).coerceIn(fi, (updated.frames.lastIndex).coerceAtLeast(fi))
+                    ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, updated, fi..endF, ctx.project.frameCount, call.taskId)
+                }
+                ctx.applied.add("Configured rig on \"${target.name}\" (id=${target.id})${if (call.bakeRigSwing) " & baked swing" else ""}")
             }
 
             ArtistNativeToolKind.SET_STUDIO_GUIDES -> {
@@ -732,7 +865,7 @@ internal object AiArtistExtendedToolOps {
                 val els: List<StrokeElement> = when {
                     explicitEls.isNotEmpty() -> explicitEls
                     call.targetLabel.isNotBlank() || call.groupTag.isNotBlank() -> {
-                        val idx = ctx.resolveLayerIndex(call.layerName)
+                        val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                         val f = ctx.project.layers.getOrNull(idx)?.frames?.getOrNull(fi)
                         f?.elements?.filter { matchesTarget(it, call) }.orEmpty()
                     }
@@ -742,7 +875,7 @@ internal object AiArtistExtendedToolOps {
                         }
                     }
                     else -> {
-                        val idx = ctx.resolveLayerIndex(call.layerName)
+                        val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                         val target = ctx.project.layers.getOrNull(idx)
                         val f = target?.frames?.getOrNull(fi)?.takeIf { it.elements.isNotEmpty() }
                             ?: target?.frames?.firstOrNull { it.elements.isNotEmpty() }
@@ -753,7 +886,7 @@ internal object AiArtistExtendedToolOps {
                     ctx.errors.add("No elements found to save as asset")
                     return true
                 }
-                val fallbackName = ctx.project.layers.getOrNull(ctx.resolveLayerIndex(call.layerName))?.name ?: "Saved Asset"
+                val fallbackName = ctx.project.layers.getOrNull(ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId))?.name ?: "Saved Asset"
                 val sym = SymbolItem(
                     name = call.assetName.ifBlank { call.layerName.ifBlank { fallbackName } }.take(24),
                     elements = els.map { it.copy(id = UUID.randomUUID().toString()) },
@@ -775,7 +908,9 @@ internal object AiArtistExtendedToolOps {
                     ctx.errors.add("Asset \"$query\" not found in library")
                     return true
                 }
-                val dstIdx = if (call.layerName.isNotBlank()) ctx.findOrCreateLayer(call.layerName) else ctx.activeLayerIdx
+                val dstIdx = if (call.layerName.isNotBlank() || call.layerId.isNotBlank()) {
+                    ctx.findOrCreateLayer(call.layerName, call.layerRole, call.layerId, call.layerPurpose, call.characterId, call.taskId)
+                } else ctx.activeLayerIdx
                 val dst = ctx.project.layers.getOrNull(dstIdx) ?: return true
                 val sx = call.scaleX.coerceIn(0.2f, 2.5f)
                 val sy = call.scaleY.coerceIn(0.2f, 2.5f)
@@ -805,10 +940,15 @@ internal object AiArtistExtendedToolOps {
                     ctx.createdElementIds.addAll(cloned.map { it.id })
                     fl[idx] = fl[idx].copy(elements = fl[idx].elements + cloned)
                 }
-                ctx.replaceLayer(dstIdx, dst.copy(frames = fl))
+                val updatedDst = dst.copy(frames = fl)
+                ctx.replaceLayer(dstIdx, updatedDst)
+                ctx.activeLayerIdx = dstIdx
                 ctx.elementsAdded += placed.size
+                ctx.affectedLayerIds.add(updatedDst.id)
+                ctx.affectedFrameIndices.addAll(targetFrames)
                 ctx.task = ctx.task.copy(aiAuthoredElementIds = ctx.task.aiAuthoredElementIds + ctx.createdElementIds)
-                ctx.applied.add("Placed asset \"${sym.name}\" on \"${dst.name}\"")
+                ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, updatedDst, targetFrames, ctx.project.frameCount, call.taskId)
+                ctx.applied.add("Placed asset \"${sym.name}\" on \"${dst.name}\" (id=${dst.id})")
             }
 
             ArtistNativeToolKind.UNDO_LAST_STEP -> {

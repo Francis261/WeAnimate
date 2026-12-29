@@ -701,3 +701,143 @@ Upgraded WeAnimate's single unified **Native AI Artist** pipeline (`com.example.
   - `benchmark_i_fall_sheet.png` (29K): Shows loss of balance (`F1`), steep drop (`F4`), flat horizontal ground collapse (`F7`), and settled rest (`F10`).
   - `procedural_metrics.json` (host JVM/Robolectric Skia only, NOT device/GPU): `512x512`, `1048576` bytes, `render_ms: 19.21`, `png_encode_ms: 18.83`, `png_size_bytes: 46383`.
 - **Git status:** Workspace is not a `.git` repository (`fatal: not a git repository`). No commits were created.
+
+---
+
+## Native AI Artist Context, Layer Identity, Idempotency & Multi-Frame Continuity Fix — 2026-12-29
+
+Fixed the Native AI Artist losing animation context, creating duplicate layers across retries/frames, jumping away from incomplete layers, and failing to recover project-scoped interrupted tasks.
+
+### Root Causes Found & Fixed
+1. **Orphaned legacy dead files:** Deleted `app/src/main/java/com/example/ai/AiToolExecutor.kt` and `app/src/main/java/com/example/ai/AiAnimationAgent.kt` (zero callers elsewhere in `app/src/`, and caused an unexhaustive `when` compile error).
+2. **Dropped `layerId` / semantic metadata forwarding:** Forwarded `call.layerId`, `call.layerPurpose`, `call.layerRole`, and `call.characterId` across `AiArtistExtendedToolOps`, `AiArtistSceneAndPropOps`, `AiArtistRoadmapToolOps`, and `AiArtistInteractiveToolOps` so explicit layer targeting survives duplicate names and renames.
+3. **Referential layer resolution guard (caught by `AiAgenticImprovementsTest`):** Updated `resolveLayerIndex` in `AiArtistExtendedToolOps.kt` to match the reused `LayerData` instance by `===` before falling back to `it.id == reused.id`, fixing a subtle bug when two layers share a legacy/copied ID (such as `shiftedBall.copy(name = "Locked Ball", isLocked = true)`).
+4. **Missing idempotency & layer reuse on scene/FX/guide tools:** Expanded `isIdempotentTool` in `AiArtistNativeToolExecutor.kt` to cover `CREATE_LAYER`, `DRAW_ELEMENTS`, `ADD_CEL_SHADE`, `ADD_PARTICLES`, `ADD_ACTION_BURST`, `ADD_TRANSITION`, `ADD_CYCLE_GUIDE`, `PAINT_ANIME_BACKDROP`, `PLACE_STUDIO_PROP`, `CREATE_MODEL_SHEET`, `CREATE_PRODUCTION`, `FLOOD_FILL`, `ADD_TEXT`, and `DUPLICATE_LAYER`; removed the `CREATE_LAYER` blank-`operationId` deduplication bypass; guarded `DRAW_ELEMENTS` against silently creating a layer for an unknown explicit `layerId`; wired `registerLayer` / `recordFrameWork` / `findReusableLayer` across scene, prop, FX, guide, model-sheet, and interactive ops; reconciled `CLEAR_LAYER` immediately.
+5. **Paraphrased layer reuse & premature stage completion:** Added Step 5 paraphrased/shortened name reuse to `AnimationTaskManager.findReusableLayer` (e.g., `"Ninja"` -> `"Ninja Body"`, keeping secondary-motion and FX layers distinct), `AnimationTaskManager.canCompleteStage` (blocks stage advancement while planned multi-frame layer frames remain empty), and `AnimationTaskManager.matchesProjectForRecovery` (rejects completed/stopped or mismatched `projectId` tasks).
+6. **Prompt truncation dropping task & registry state:** Added `projectId` persistence to `ArtistTaskState` / `AiArtistWorkingMemory`; expanded `computeOpSignature`; reordered `buildCompactSummary` so `OBJECTIVE`, `ACTIVE_FRAME`, `ACTIVE_LAYER_ID`, `PROJECT_REVISION`, `PROGRESS`, `LAYER_REGISTRY`, and `ANIMATION_TASKS` appear first; raised prompt budgets in `ExternalToolCallingArtistProvider.kt` and `AiArtistProviders.kt`.
+7. **Cross-project recovery & Resume relaunch:** Wired `EditorViewModel.openProject` to load, `projectId`-filter, reconcile, and restore interrupted tasks as paused/resumable with reconciliation summaries in `AiArtistPanel.kt`; fixed `pauseResumeAiArtist()` to relaunch `resumeArtistLoopFromCurrentState()` when unpausing a stopped/recovered task; added frame & layer auto-guidance in `runArtistExecutionLoop`.
+8. **Coroutine compiler `StackOverflowError` refactor:** Extracted `drainPendingAiSteeringNotes()`, `resolveGuidedFrameAndLayer()`, `executeExpandedArtistCalls()`, `applyPostArtistExecState()`, `buildArtistStepToolBlocks()`, and `evaluateAndRecordArtistStepOutcome()` out of `runArtistExecutionLoop` in `EditorViewModelAiArtistOps.kt` (moving the `synchronized(pendingAiSteeringNotes)` monitor out of the giant suspend loop).
+
+### Files Changed
+- Deleted: `app/src/main/java/com/example/ai/AiToolExecutor.kt`, `app/src/main/java/com/example/ai/AiAnimationAgent.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistModels.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistWorkingMemory.kt`
+- `app/src/main/java/com/example/ai/artist/AnimationTaskManager.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistNativeToolExecutor.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistSceneAndPropOps.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistExtendedToolOps.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistRoadmapToolOps.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistInteractiveToolOps.kt`
+- `app/src/main/java/com/example/ai/artist/ExternalToolCallingArtistProvider.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistProviders.kt`
+- `app/src/main/java/com/example/viewmodel/EditorViewModelAiArtistOps.kt`
+- `app/src/main/java/com/example/viewmodel/EditorViewModel.kt`
+- `app/src/main/java/com/example/ui/components/AiArtistPanel.kt`
+- `app/src/test/java/com/example/AiArtistContextAndLayerPersistenceTest.kt`
+
+### Tests Added & Exact Results
+- Added 6 targeted regression tests to `AiArtistContextAndLayerPersistenceTest` alongside Tests A–H and the 8-frame running ninja deterministic E2E test (`regression_backdropPropCelParticleBurstGuideTransition_idempotentAndReuse`, `regression_layerIdTargeting_survivesDuplicateNamesAndRename`, `regression_paraphrasedName_reusesActiveTaskLayer`, `regression_compactSummary_prioritizesRegistryAndTasksBeforeTruncation`, `regression_canCompleteStage_blocksPrematureMultiFrameCompletion`, `regression_recovery_rejectsMismatchedProjectId`).
+- `./gradlew :app:testDebugUnitTest --tests "com.example.AiArtistContextAndLayerPersistenceTest" --console=plain` → `BUILD SUCCESSFUL in 33s`
+- `./gradlew :app:testDebugUnitTest --console=plain` → `BUILD SUCCESSFUL in 40s`
+- XML totals: `suites=48 tests=339 failures=0 errors=0 skipped=2` (the 2 skipped tests are env-gated `LiveNvidiaParityTest` and `LiveOpenRouterParityTest`).
+- `compile_applet` → `Build succeeded - the applet is compiled`.
+
+### Honest Remaining Limitations
+- All Native AI Artist E2E and regression tests above exercise the real production executor, working memory, renderer, inspector, and QC engine **deterministically on host JVM/Robolectric** — no live cloud LLM API keys are configured in this container.
+- No physical Android device, emulator, or ADB is available in this container; live UI/streaming-emulator confirmation and OS force-stop recovery (`P2.2`–`P2.4`) remain open for device testing.
+
+---
+
+## AI Animation Director Architecture & Implementation Report — 2026-12-29
+
+### Overview
+Transformed the existing **Native AI Artist** (`com.example.ai.artist.*`) into a director-coordinated animation production pipeline without restoring retired `AiAnimationAgent.kt`/`AiToolExecutor.kt` and without creating competing layer managers, rendering engines, or tool executors. Core principle enforced: *the AI model proposes artistic decisions, while deterministic application code enforces project state, stable layer identity, frame targeting, idempotency, persistence, visual review gates, and user-safe recovery.*
+
+### Status Matrix
+| Area | Status | Notes |
+|---|---|---|
+| Architecture audit & single pipeline | DONE | Native AI Artist remains the sole production pipeline; reused `ProjectData`, `LayerData`, `FrameData`, `CanvasRenderer`, `AnimationTaskManager`, `AiArtistNativeToolExecutor`, `AiStudioInspector`, `AnimationQcEngine`, `AiQcGatePolicy`, `AiArtistWorkingMemory`. |
+| Central Animation Director (`AiAnimationDirector`) | DONE | Orchestrates session init, step directives, guarded execution, visual review advancement, project-open resume, live state sync, and rollback. |
+| Animation Planner (`AiAnimationPlanner`) | DONE | Parses action/frame count/FPS/character specs, builds animation-principle pose sequences (e.g., 8-frame Run cycle) and dependency DAG (`comp_body` -> `comp_hair`/`comp_clothing` -> `comp_fx` -> `comp_review`), merges model plans while preserving objectives & completed work. |
+| Task Manager & 7-state completion model | DONE | `DirectorCompletionStatus` (`NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `NEEDS_REVIEW`, `TECHNICALLY_COMPLETE`, `VISUALLY_REVIEWED`, `ACCEPTED`) synchronized back into `AnimationTaskManager` and `ArtistTaskState.stages`. |
+| Persistent Memory (`AiRecoveryManager`) | DONE | Versioned (`MEMORY_SCHEMA_VERSION = 2`), atomic temp-file writes for `AnimationPlan` (`CURRENT_SCHEMA_VERSION = 1`) and bounded checkpoints (`MAX_CHECKPOINTS = 12`). |
+| Stable Layer Registry (`AiLayerManager`) | DONE | Resolves by `layerId`, purpose, character/scene/task ownership, and name; prevents overwriting distinct `CREATE_LAYER` calls with active component `layerId`. |
+| Frame Manager (`AiFrameManager`) | DONE | Deterministic layer/cel resolution, cel creation, frame content summaries, keyframe tracking, and frame-change verification. |
+| Visual Context Engine (`AiVisualContextEngine`) | DONE | Bounded LRU preview bitmap cache (`MAX_CACHED_PREVIEWS = 16`, auto-recycling), onion-skin/adjacent-frame previews via `CanvasRenderer`, and continuity defect detection (`MISSING_FRAME_GAP`, `POSITION_JUMP`, `SCALE_DRIFT`, `PROPORTION_DRIFT`, `COLOR_SHIFT`, `DUPLICATE_LAYER`, `LAYER_MISMATCH`). |
+| Workspace Awareness (`AiWorkspaceAwareness`) | DONE | Exposes workspace state snapshot, project revision tracking, stale-revision conflict detection, progress reports, adjacent frame previews, and post-op verification. |
+| Operation Idempotency & State Reconciliation | DONE | Reuses `OperationPhase`, idempotency checks, and `AnimationTaskManager.reconcile(...)` across execution and project reopen. |
+| Recovery Manager & Rollback | DONE | `rollbackToCheckpoint`/`rollbackAiTask` removes only AI-authored layers/elements after a checkpoint while preserving user artwork and keeping at least one layer. `rollbackCurrentAiDirectorTask()` is wired in `EditorViewModelAiArtistOps.kt`. |
+| Quality Inspector | DONE | Separates Technical, Artistic, and Animation correctness pillars in `AiDirectorQualityEvaluation` backed by continuity analysis and existing QC engines. |
+| Progress & Rollback UI | PARTIAL | Existing `AiArtistPanel` receives synchronized `ArtistTaskState.stages` and Director prompt/progress directives; a dedicated Rollback button UI is not yet added in `AiArtistPanel.kt` even though `rollbackCurrentAiDirectorTask()` exists in ViewModel ops. |
+| Automated Unit Tests | DONE | Added 6 unit/integration tests in `AiAnimationDirectorTest.kt` covering planner/DAG/JSON round-trip, `mergeWithModelPlan`, workspace/revision conflicts, visual context LRU cache & continuity detection, user-preserving rollback, and E2E scenario. |
+| End-to-End Tests (Deterministic JVM/Robolectric) | DONE | 8-frame running red ninja E2E exercises pre-existing layer reuse, onion-skin bitmap generation on F2, duplicate-retry timeout guard, layer rename + interruption/restart recovery, injected position jump detection & correction, secondary motion/FX layers, and final `ACCEPTED` state. |
+| Live Cloud LLM & Real Device Verification | BLOCKED | No live cloud LLM API keys and no physical Android device/emulator/ADB exist in this container. |
+| Performance Profiling on Device | NOT STARTED | No physical device/emulator profiling available in this container; preview cache bounds (`MAX_CACHED_PREVIEWS = 16`) and checkpoint caps (`MAX_CHECKPOINTS = 12`) are enforced in code only. |
+
+### Files Added / Changed
+- Added: `app/src/main/java/com/example/ai/artist/director/AiDirectorModels.kt`
+- Added: `app/src/main/java/com/example/ai/artist/director/AiAnimationPlanner.kt`
+- Added: `app/src/main/java/com/example/ai/artist/director/AiFrameAndWorkspaceManager.kt`
+- Added: `app/src/main/java/com/example/ai/artist/director/AiVisualContextEngine.kt`
+- Added: `app/src/main/java/com/example/ai/artist/director/AiRecoveryManager.kt`
+- Added: `app/src/main/java/com/example/ai/artist/director/AiAnimationDirector.kt`
+- Added: `app/src/test/java/com/example/AiAnimationDirectorTest.kt`
+- Modified: `app/src/main/java/com/example/viewmodel/EditorViewModelAiArtistOps.kt` (`activeDirectorSession` on `AiArtistRuntime`, plan/checkpoint persistence on start/dismiss, directive prep, visual review advancement, `rollbackCurrentAiDirectorTask()`)
+- Modified: `app/src/main/java/com/example/viewmodel/EditorViewModel.kt` (`openProject` resumes via `AiAnimationDirector.resumeAnimationTask(...)`)
+
+### Bugs Found & Fixed During Verification
+1. `AiAnimationPlanner.getRunnableComponents` kept `TECHNICALLY_COMPLETE` components in the runnable queue, delaying downstream dependent components (`comp_hair`, `comp_clothing`). Excluded `TECHNICALLY_COMPLETE` so dependents unblock immediately.
+2. `AiAnimationDirector.executeDirectedStep` unconditionally injected `directive.targetLayerId` into `CREATE_LAYER` calls targeting distinct named layers (e.g., `"Ninja Hair"`), causing unintended layer reuse. Guarded injection so distinct `CREATE_LAYER` / plan-layer-spec calls preserve their own layer creation.
+3. Removed 2 redundant non-null assertions (`!!`) on `updatedActiveComp` in `AiAnimationDirector.kt` (compile now has zero warnings in director files).
+
+### Verification Commands & Exact Results
+- `./gradlew :app:testDebugUnitTest --tests "com.example.AiAnimationDirectorTest" --console=plain` → `BUILD SUCCESSFUL in 24s` (6/6 passed)
+- `./gradlew :app:testDebugUnitTest --console=plain` → `BUILD SUCCESSFUL in 38s`
+- XML test totals (`app/build/test-results/testDebugUnitTest/TEST-*.xml`): `suites=49 tests=345 failures=0 errors=0 skipped=2`
+  - Skipped (env-gated live key tests): `com.example.LiveNvidiaParityTest.endToEndNvidiaNimPlanStepExecuteQcAndSerialize`, `com.example.LiveOpenRouterParityTest.endToEndOpenRouterPlanStepVisionExecuteQcAndSerialize`
+- `compile_applet` → `Build succeeded - the applet is compiled`
+
+### Honest Remaining Limitations
+- All E2E and Director tests ran deterministically on host JVM/Robolectric against the real production executor, renderer, inspector, and QC engine — **no live cloud LLM calls** were executed.
+- **No Android device, emulator, or ADB** is available in this container; live rendering performance, streaming-emulator UI checks, and OS process-kill recovery remain untested on hardware.
+- This workspace is **not a git repository**, so no commit hash exists.
+- Dedicated Rollback button UI in `AiArtistPanel.kt` is not yet wired (the ViewModel method `rollbackCurrentAiDirectorTask()` is implemented and ready).
+
+---
+
+## Director UI, Tracker/FX/Smear Bridge & Recovery Verification — 2026-12-29
+
+### Status Matrix
+| Recommendation | Status | Summary |
+|---|---|---|
+| #1 Director UI controls & safe Rollback in `AiArtistPanel.kt` / `AiStudioChatDialog.kt` | DONE | Added `DirectorUiSummary` to `AiArtistUiState`, synced from `EditorViewModel` & `EditorViewModelAiArtistOps`; mounted collapsible `AiArtistActivityPanel` inside `AiStudioChatDialog` (auto-expanded when reopening an unfinished task); added Director status/checkpoint/continuity/resume strip and safe 2-tap **Rollback AI Task (Preserve User Art)** wired through `WideStudioSidebars` and `EditorScreen`. |
+| #2 Live LLM + vision benchmarks | BLOCKED | Re-created honest `app/build/reports/benchmarks/real_ai_artist/benchmark_manifest.json` and `README_STATUS.md` (`BLOCKED_NO_LIVE_MODEL_ACCESS_IN_CONTAINER`, `0` live model requests). Live runs require API keys outside this container. |
+| #3 Hardware testing & cold-restart verification | PARTIAL | Added deterministic cold-restart / force-stop JSON reload + user-preserving rollback test and bounded LRU bitmap cache burst test (24 frames over `MAX_CACHED_PREVIEWS = 16`). Physical device/emulator checks remain `BLOCKED` (see On-Device QA Checklist below). |
+| #4 Bridge Director + Brush Tracker + FX Studio + Assets | DONE | Added `AiArtistDirectorBridgeOps` with `TAG_ELEMENTS_WITH_TRACKER` and `APPLY_TRACKER_FX_RANGE` writing non-destructive `TagEffectRule`s across frame ranges, plus prompt/directive hints for tracker tagging, range FX, and `SAVE_TO_ASSET_LIBRARY`. |
+| #5 Artistic output quality helpers | DONE | Added reusable `MotionSmearEngine` + `CREATE_SMEAR_FRAME` (idempotent tapered directional smear ribbon and speed-line streaks) and defaulted `INK` / `G_PEN` / `BRUSH_PEN` / `MAPPING_PEN` / `DIP_PEN_HARD` AI strokes to `tapered = true`. |
+
+### Files Added / Changed
+- Added: `app/src/main/java/com/example/engine/MotionSmearEngine.kt`
+- Added: `app/src/main/java/com/example/ai/artist/AiArtistDirectorBridgeOps.kt`
+- Added: `app/src/test/java/com/example/DirectorBridgeAndRecoveryTest.kt`
+- Restored: `app/build/reports/benchmarks/real_ai_artist/benchmark_manifest.json`, `app/build/reports/benchmarks/real_ai_artist/README_STATUS.md`
+- Modified: `app/src/main/java/com/example/ai/artist/AiArtistModels.kt` (`DirectorUiSummary`, `TAG_ELEMENTS_WITH_TRACKER`, `APPLY_TRACKER_FX_RANGE`, `CREATE_SMEAR_FRAME`)
+- Modified: `app/src/main/java/com/example/ai/artist/AiArtistNativeToolExecutor.kt`, `AiArtistProviders.kt`, `AiArtistSystemPrompts.kt`
+- Modified: `app/src/main/java/com/example/ai/artist/director/AiAnimationDirector.kt` (`buildUiSummary`, bridge hints)
+- Modified: `app/src/main/java/com/example/viewmodel/EditorViewModel.kt`, `EditorViewModelAiArtistOps.kt`
+- Modified: `app/src/main/java/com/example/ui/components/AiArtistPanel.kt`, `AiStudioChatDialog.kt`, `WideStudioSidebars.kt`, `app/src/main/java/com/example/ui/screens/EditorScreen.kt`
+
+### On-Device QA Checklist (To Run on Real Hardware)
+- [ ] Export MP4 with audio/SFX and verify playback & sync on device.
+- [ ] Test FX Studio lasso selection, multi-part isolation, mode switching (Full / Selected / Onion), and onion opacity slider ergonomics.
+- [ ] Trigger an AI Artist task, force-stop the app mid-run, reopen the project, confirm **Resume Task** chip auto-opens with checkpoints, verify resuming creates no duplicate layers, and test **Rollback AI Task** keeps user layers untouched.
+- [ ] Profile memory & frame rate during 24+ frame playback and AI preview generation on a mid-range Android device.
+- [ ] Run `LiveNvidiaParityTest` and `LiveOpenRouterParityTest` externally with real API keys and visually review rendered contact sheets.
+
+### Verification Commands & Exact Results
+- `./gradlew :app:testDebugUnitTest --tests "com.example.DirectorBridgeAndRecoveryTest" --console=plain` → `BUILD SUCCESSFUL in 23s` (4/4 passed)
+- `./gradlew :app:testDebugUnitTest --console=plain` → `BUILD SUCCESSFUL in 33s`
+- XML test totals (`app/build/test-results/testDebugUnitTest/TEST-*.xml`): `suites=50 tests=349 failures=0 errors=0 skipped=2`
+  - Skipped (env-gated live key tests): `com.example.LiveNvidiaParityTest.endToEndNvidiaNimPlanStepExecuteQcAndSerialize`, `com.example.LiveOpenRouterParityTest.endToEndOpenRouterPlanStepVisionExecuteQcAndSerialize`
+- `compile_applet` → `Build succeeded - the applet is compiled`
+

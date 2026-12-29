@@ -168,6 +168,7 @@ fun AiStudioChatDialog(
     onSendAiArtistSteering: (String) -> Unit = {},
     onResolveAiArtistConfirm: (Boolean) -> Unit = {},
     onDismissAiArtist: () -> Unit = {},
+    onRollbackAiTask: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var isFullscreen by remember { mutableStateOf(true) }
@@ -249,6 +250,7 @@ fun AiStudioChatDialog(
                 onSendAiArtistSteering = onSendAiArtistSteering,
                 onResolveAiArtistConfirm = onResolveAiArtistConfirm,
                 onDismissAiArtist = onDismissAiArtist,
+                onRollbackAiTask = onRollbackAiTask,
                 onClose = onDismiss,
                 isDocked = false,
             )
@@ -415,6 +417,7 @@ fun AiDirectorChatPanel(
     onSendAiArtistSteering: (String) -> Unit = {},
     onResolveAiArtistConfirm: (Boolean) -> Unit = {},
     onDismissAiArtist: () -> Unit = {},
+    onRollbackAiTask: () -> Unit = {},
     onClose: (() -> Unit)? = null,
     isDocked: Boolean = false,
     modifier: Modifier = Modifier,
@@ -425,6 +428,9 @@ fun AiDirectorChatPanel(
     var showAnimaticBuilder by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showMemorySheet by remember { mutableStateOf(false) }
+    var showDirectorPanel by remember(artistState.directorSummary?.hasUnfinishedResume) {
+        mutableStateOf(artistState.directorSummary?.hasUnfinishedResume == true)
+    }
     var animaticPremise by remember { mutableStateOf("") }
     var animaticScenes by remember { mutableStateOf(3) }
     var animaticGenBgs by remember { mutableStateOf(true) }
@@ -681,6 +687,85 @@ fun AiDirectorChatPanel(
                 }
             }
             HorizontalDivider(color = StudioOutlineSubtle, thickness = 1.dp)
+        }
+
+        // Collapsible AI Animation Director / Artist Activity Panel (auto-opens on resume-ready task)
+        val activeArtistTask = artistState.task
+        if (activeArtistTask != null) {
+            val dirSum = artistState.directorSummary
+            Surface(
+                onClick = { showDirectorPanel = !showDirectorPanel },
+                color = StudioSurfaceHigh,
+                border = BorderStroke(
+                    1.dp,
+                    when {
+                        dirSum?.hasUnfinishedResume == true -> OnionPrevBlue.copy(alpha = 0.55f)
+                        dirSum != null && dirSum.continuityDefectCount > 0 -> Color(0xFFFFD166).copy(alpha = 0.55f)
+                        else -> BrandPink.copy(alpha = 0.38f)
+                    },
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("ai_director_toggle_chip"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = buildString {
+                            append(if (dirSum?.hasUnfinishedResume == true) "Resume Task" else "Director")
+                            append(" · ")
+                            append("${activeArtistTask.progressPercent}%")
+                            if (dirSum != null && dirSum.overallStatusLabel.isNotBlank()) append(" · ${dirSum.overallStatusLabel}")
+                        },
+                        color = if (dirSum?.hasUnfinishedResume == true) OnionPrevBlue else TextPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (dirSum != null && dirSum.checkpointCount > 0) {
+                        Text(
+                            text = "${dirSum.checkpointCount} cp",
+                            color = TextSecondary,
+                            fontFamily = MonoFontFamily,
+                            fontSize = 10.sp,
+                        )
+                    }
+                    Text(
+                        text = if (showDirectorPanel) "Hide" else "Manage",
+                        color = BrandPink,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            AnimatedVisibility(visible = showDirectorPanel) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    AiArtistActivityPanel(
+                        state = artistState,
+                        onSelectRunMode = onSelectArtistRunMode,
+                        onStartArtist = onStartAiArtist,
+                        onPauseToggle = onPauseResumeAiArtist,
+                        onStop = onStopAiArtist,
+                        onUndoLastStage = onUndoAiArtistStep,
+                        onSendSteering = onSendAiArtistSteering,
+                        onResolveConfirmation = onResolveAiArtistConfirm,
+                        onDismissTask = onDismissAiArtist,
+                        onRollbackAiTask = onRollbackAiTask,
+                    )
+                }
+            }
         }
 
         // Expandable Script-to-Multi-Scene Animatic builder

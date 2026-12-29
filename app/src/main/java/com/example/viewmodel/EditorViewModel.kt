@@ -396,12 +396,36 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 com.example.ai.AiImageStudioEngine.preferredModelOption = savedImgModel
                 AiArtistRuntime.provider = com.example.ai.artist.FirebaseAiArtistProvider(selectedModelOption = effectiveGeminiModel)
+                val artistMemDir = File(getApplication<Application>().filesDir, "ai_artist_memory")
+                val resumedDirector = com.example.ai.artist.director.AiAnimationDirector.resumeAnimationTask(
+                    memoryDir = artistMemDir,
+                    project = loaded,
+                    liveRevision = 0L,
+                )
+                AiArtistRuntime.activeDirectorSession = resumedDirector
+                val recoveredArtistState = resumedDirector?.let { dirSession ->
+                    val note = dirSession.task.lastReconciliationSummary
+                        .takeIf { it.isNotBlank() }
+                        ?.let { "Recovered ($it)" }
+                        ?: dirSession.task.lastProgressLabel.ifBlank { "Recovered unfinished task — tap Resume to continue" }
+                    com.example.ai.artist.AiArtistUiState(
+                        isActive = true,
+                        isRunning = false,
+                        task = dirSession.task.copy(lastOperation = note),
+                        logFeed = listOf("Recovered Director session (${dirSession.checkpoints.size} checkpoint(s)): $note"),
+                        directorSummary = com.example.ai.artist.director.AiAnimationDirector.buildUiSummary(
+                            session = dirSession,
+                            project = loaded,
+                            hasUnfinishedResume = !dirSession.task.isCompleted,
+                        ),
+                    )
+                } ?: com.example.ai.artist.AiArtistUiState()
                 _uiState.value = EditorUiState(
                     isLoading = false,
                     project = loaded,
                     showCameraTrackOnTimeline = loaded.cameraKeyframes.isNotEmpty(),
                     showReferenceOverlay = loaded.referenceImagePath != null,
-                    currentFrameIndex = 0,
+                    currentFrameIndex = recoveredArtistState.task?.activeFrameIndex?.coerceIn(0, (loaded.frameCount - 1).coerceAtLeast(0)) ?: 0,
                     activeLayerIndex = topLayerIdx,
                     savedPalette = repository.getCustomPalette(),
                     stylusOnlyMode = repository.isStylusOnlyMode(),
@@ -418,6 +442,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     selectedAiImageModel = savedImgModel,
                     aiMemory = loadedMemory,
                     aiProviderRegistry = loadedProviderRegistry,
+                    aiArtistState = recoveredArtistState,
                 )
             } else {
                 _uiState.value = EditorUiState(

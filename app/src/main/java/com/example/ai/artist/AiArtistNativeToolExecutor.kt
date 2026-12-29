@@ -141,9 +141,19 @@ object AiArtistNativeToolExecutor {
             val isIdempotentTool = call.tool in setOf(
                 ArtistNativeToolKind.CREATE_LAYER,
                 ArtistNativeToolKind.DRAW_ELEMENTS,
+                ArtistNativeToolKind.ADD_CEL_SHADE,
                 ArtistNativeToolKind.ADD_PARTICLES,
                 ArtistNativeToolKind.ADD_ACTION_BURST,
+                ArtistNativeToolKind.ADD_TRANSITION,
+                ArtistNativeToolKind.ADD_CYCLE_GUIDE,
+                ArtistNativeToolKind.PAINT_ANIME_BACKDROP,
+                ArtistNativeToolKind.PLACE_STUDIO_PROP,
+                ArtistNativeToolKind.CREATE_MODEL_SHEET,
                 ArtistNativeToolKind.CREATE_PRODUCTION,
+                ArtistNativeToolKind.FLOOD_FILL,
+                ArtistNativeToolKind.ADD_TEXT,
+                ArtistNativeToolKind.DUPLICATE_LAYER,
+                ArtistNativeToolKind.CREATE_SMEAR_FRAME,
             )
             val opSig = if (call.operationId.isNotBlank()) {
                 "op:${call.operationId}"
@@ -151,8 +161,8 @@ object AiArtistNativeToolExecutor {
                 AiArtistWorkingMemory.computeOpSignature("$activeStageId:F$fi", call)
             }
             if (isIdempotentTool) {
-                val priorOp = AnimationTaskManager.findCompletedOperation(ctx.task, call.operationId, if (call.tool == ArtistNativeToolKind.CREATE_LAYER && call.operationId.isBlank()) "" else opSig)
-                val alreadyExecutedSig = call.tool != ArtistNativeToolKind.CREATE_LAYER && opSig in ctx.task.executedOpSignatures
+                val priorOp = AnimationTaskManager.findCompletedOperation(ctx.task, call.operationId, opSig)
+                val alreadyExecutedSig = opSig in ctx.task.executedOpSignatures
                 if (priorOp != null || alreadyExecutedSig) {
                     val existingReturnedId = priorOp?.returnedLayerId.orEmpty()
                     if (existingReturnedId.isNotBlank()) {
@@ -267,7 +277,10 @@ object AiArtistNativeToolExecutor {
                     val frames = target.frames.toMutableList()
                     while (frames.size <= fi) frames.add(FrameData())
                     frames[fi] = frames[fi].copy(elements = emptyList())
-                    ctx.replaceLayer(idx, target.copy(frames = frames))
+                    val updated = target.copy(frames = frames)
+                    ctx.replaceLayer(idx, updated)
+                    val (reconAfterClear, _) = AnimationTaskManager.reconcile(ctx.task, ctx.project, ctx.task.projectRevision)
+                    ctx.task = reconAfterClear
                     ctx.applied.add("Cleared \"${target.name}\" on F${fi + 1}")
                 }
 
@@ -276,21 +289,47 @@ object AiArtistNativeToolExecutor {
                     val bottomColor = parseHexColor(call.gradientBottomHex.ifBlank { call.secondaryHex })
                     if (topColor != null) {
                         if (bottomColor != null && bottomColor != topColor) {
-                            val bgIdx = ctx.project.layers.indexOfFirst { it.isBackgroundFill }
-                            val gradLayer = LayerData(
-                                name = call.layerName.ifBlank { "AI Sky / BG" }.take(28),
-                                frames = List(ctx.project.frameCount.coerceAtLeast(1)) { FrameData() },
-                                isBackgroundFill = true,
-                                backgroundGradientTopArgb = topColor,
-                                backgroundGradientBottomArgb = bottomColor,
-                            )
+                            val bgIdx = ctx.project.layers.indexOfFirst {
+                                (call.layerId.isNotBlank() && it.id == call.layerId) || it.isBackgroundFill
+                            }
+                            val bgName = call.layerName.ifBlank { "AI Sky / BG" }.take(28)
+                            val gradLayer = if (bgIdx >= 0) {
+                                ctx.project.layers[bgIdx].copy(
+                                    name = bgName,
+                                    isBackgroundFill = true,
+                                    backgroundGradientTopArgb = topColor,
+                                    backgroundGradientBottomArgb = bottomColor,
+                                )
+                            } else {
+                                LayerData(
+                                    name = bgName,
+                                    frames = List(ctx.project.frameCount.coerceAtLeast(1)) { FrameData() },
+                                    isBackgroundFill = true,
+                                    backgroundGradientTopArgb = topColor,
+                                    backgroundGradientBottomArgb = bottomColor,
+                                )
+                            }
+                            val targetBgIdx = if (bgIdx >= 0) bgIdx else 0
                             ctx.project = if (bgIdx >= 0) {
-                                replaceLayer(ctx.project, bgIdx, gradLayer.copy(id = ctx.project.layers[bgIdx].id))
+                                replaceLayer(ctx.project, bgIdx, gradLayer)
                             } else {
                                 ctx.project.copy(backgroundColorArgb = topColor, layers = listOf(gradLayer) + ctx.project.layers)
                             }
-                            if (bgIdx < 0) ctx.activeLayerIdx++
-                            ctx.task = ctx.task.copy(aiAuthoredLayerIds = ctx.task.aiAuthoredLayerIds + gradLayer.id)
+                            if (bgIdx < 0) {
+                                ctx.activeLayerIdx = (ctx.activeLayerIdx + 1).coerceAtMost(ctx.project.layers.lastIndex)
+                                ctx.createdLayerIds.add(gradLayer.id)
+                            }
+                            ctx.affectedLayerIds.add(gradLayer.id)
+                            ctx.task = AnimationTaskManager.registerLayer(
+                                task = ctx.task,
+                                layer = gradLayer,
+                                orderIndex = targetBgIdx,
+                                frameCount = ctx.project.frameCount,
+                                purpose = "BACKGROUND",
+                                role = "BACKGROUND",
+                                taskId = call.taskId,
+                                isNewlyCreated = bgIdx < 0,
+                            )
                             ctx.applied.add("Set gradient background ${call.colorHex} → ${call.gradientBottomHex.ifBlank { call.secondaryHex }}")
                         } else {
                             ctx.project = ctx.project.copy(backgroundColorArgb = topColor)
@@ -323,6 +362,10 @@ object AiArtistNativeToolExecutor {
                         role = call.layerRole,
                         characterOrObject = call.characterId,
                     )
+                    if (existingMatch == null && call.layerId.isNotBlank() && call.layerName.isBlank()) {
+                        ctx.errors.add("Requested layerId=\"${call.layerId}\" no longer exists; refresh layer registry before drawing")
+                        continue
+                    }
                     val isNewStaticProp = existingMatch == null &&
                         call.layerId.isBlank() &&
                         call.layerName.isNotBlank() &&
@@ -564,12 +607,39 @@ object AiArtistNativeToolExecutor {
                     val mode = runCatching { CelShadeMode.valueOf(call.preset.uppercase()) }.getOrDefault(CelShadeMode.DUAL_TONE)
                     val shadow = parseNamedOrHexColor(call.colorHex) ?: 0xFF282048L
                     val rim = parseNamedOrHexColor(call.secondaryHex) ?: 0xFFFFF5B8L
-                    val cel = CelShadeEngine.generateCelPassLayer(src, mode, shadowColorArgb = shadow, rimColorArgb = rim, passOpacity = call.intensity.coerceIn(0.25f, 0.85f))
-                    val nextLayers = ctx.project.layers.toMutableList()
-                    nextLayers.add((srcIdx + 1).coerceAtMost(nextLayers.size), cel)
-                    ctx.project = ctx.project.copy(layers = nextLayers)
-                    ctx.task = ctx.task.copy(aiAuthoredLayerIds = ctx.task.aiAuthoredLayerIds + cel.id)
-                    ctx.applied.add("Added ${mode.label} pass over \"${src.name}\"")
+                    val generated = CelShadeEngine.generateCelPassLayer(src, mode, shadowColorArgb = shadow, rimColorArgb = rim, passOpacity = call.intensity.coerceIn(0.25f, 0.85f))
+                    val existingIdx = ctx.project.layers.indexOfFirst {
+                        it.id != src.id && AnimationTaskManager.normalizeLayerKey(it.name) == AnimationTaskManager.normalizeLayerKey(generated.name)
+                    }
+                    val celIdx: Int
+                    val celLayer: LayerData
+                    if (existingIdx >= 0) {
+                        celIdx = existingIdx
+                        celLayer = generated.copy(id = ctx.project.layers[existingIdx].id)
+                        ctx.replaceLayer(celIdx, celLayer)
+                    } else {
+                        celIdx = (srcIdx + 1).coerceAtMost(ctx.project.layers.size)
+                        celLayer = generated
+                        val nextLayers = ctx.project.layers.toMutableList()
+                        nextLayers.add(celIdx, celLayer)
+                        ctx.project = ctx.project.copy(layers = nextLayers)
+                        ctx.createdLayerIds.add(celLayer.id)
+                    }
+                    ctx.activeLayerIdx = celIdx
+                    ctx.affectedLayerIds.add(celLayer.id)
+                    ctx.task = AnimationTaskManager.registerLayer(
+                        task = ctx.task,
+                        layer = celLayer,
+                        orderIndex = celIdx,
+                        frameCount = ctx.project.frameCount,
+                        purpose = "SHADING",
+                        role = "SHADING",
+                        characterOrObject = call.characterId,
+                        taskId = call.taskId,
+                        isNewlyCreated = existingIdx < 0,
+                    )
+                    ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, celLayer, AnimationTaskManager.populatedFrameIndices(celLayer), ctx.project.frameCount, call.taskId)
+                    ctx.applied.add("${if (existingIdx >= 0) "Updated" else "Added"} ${mode.label} pass over \"${src.name}\" (id=${celLayer.id})")
                 }
 
                 ArtistNativeToolKind.ADD_PARTICLES -> {
@@ -584,10 +654,43 @@ object AiArtistNativeToolExecutor {
                         primaryColorArgb = pColor,
                         secondaryColorArgb = sColor,
                     )
-                    val fxLayer = LayerData(name = "FX ${preset.label}", frames = frames)
-                    ctx.project = ctx.project.copy(layers = ctx.project.layers + fxLayer)
-                    ctx.task = ctx.task.copy(aiAuthoredLayerIds = ctx.task.aiAuthoredLayerIds + fxLayer.id)
-                    ctx.applied.add("Added ${preset.label} FX layer")
+                    val desiredName = call.layerName.ifBlank { "FX ${preset.label}" }.take(28)
+                    val existing = AnimationTaskManager.findReusableLayer(
+                        project = ctx.project,
+                        task = ctx.task,
+                        requestedLayerId = call.layerId,
+                        requestedName = desiredName,
+                        purpose = "FX",
+                        role = "FX",
+                        characterOrObject = call.characterId,
+                    )
+                    val fxIdx: Int
+                    val fxLayer: LayerData
+                    if (existing != null && !existing.isBackgroundFill) {
+                        fxIdx = ctx.project.layers.indexOfFirst { it.id == existing.id }
+                        fxLayer = existing.copy(frames = frames)
+                        ctx.replaceLayer(fxIdx, fxLayer)
+                    } else {
+                        fxLayer = LayerData(name = desiredName, frames = frames)
+                        ctx.project = ctx.project.copy(layers = ctx.project.layers + fxLayer)
+                        fxIdx = ctx.project.layers.lastIndex
+                        ctx.createdLayerIds.add(fxLayer.id)
+                    }
+                    ctx.activeLayerIdx = fxIdx
+                    ctx.affectedLayerIds.add(fxLayer.id)
+                    ctx.task = AnimationTaskManager.registerLayer(
+                        task = ctx.task,
+                        layer = fxLayer,
+                        orderIndex = fxIdx,
+                        frameCount = ctx.project.frameCount,
+                        purpose = "FX",
+                        role = "FX",
+                        characterOrObject = call.characterId,
+                        taskId = call.taskId,
+                        isNewlyCreated = existing == null || existing.isBackgroundFill,
+                    )
+                    ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, fxLayer, frames.indices, ctx.project.frameCount, call.taskId)
+                    ctx.applied.add("${if (existing != null && !existing.isBackgroundFill) "Updated" else "Added"} ${preset.label} FX layer (id=${fxLayer.id})")
                 }
 
                 ArtistNativeToolKind.SET_DIRECTOR_STYLE -> {
@@ -653,7 +756,8 @@ object AiArtistNativeToolExecutor {
                 }
 
                 else -> {
-                    val handledInteractive = AiArtistInteractiveToolOps.execute(ctx, call, fi)
+                    val handledBridge = AiArtistDirectorBridgeOps.execute(ctx, call, fi, ::matchesTarget)
+                    val handledInteractive = if (!handledBridge) AiArtistInteractiveToolOps.execute(ctx, call, fi) else true
                     if (!handledInteractive) {
                         val keepGoing = AiArtistExtendedToolOps.execute(ctx, call, ::matchesTarget)
                         if (!keepGoing) {
@@ -732,7 +836,7 @@ object AiArtistNativeToolExecutor {
             if (ctx.pendingConfirm != null) break
         }
 
-        val (reconciledTask, _) = AnimationTaskManager.reconcile(ctx.task, ctx.project)
+        val (reconciledTask, _) = AnimationTaskManager.reconcile(ctx.task, ctx.project, ctx.task.projectRevision)
         ctx.task = reconciledTask
 
         return NativeArtistExecOutcome(
@@ -902,6 +1006,7 @@ object AiArtistNativeToolExecutor {
         } else null
         val hasVariablePressure = finalPts.any { kotlin.math.abs(it.pressure - 1f) > 0.02f }
         val isClosed = spec.isClosedPath || (shapeKind == null && spec.filled && finalPts.size >= 3)
+        val isInkBrush = brush == BrushStyle.INK || brush == BrushStyle.G_PEN || brush == BrushStyle.BRUSH_PEN || brush == BrushStyle.MAPPING_PEN || brush == BrushStyle.DIP_PEN_HARD
 
         return StrokeElement(
             points = finalPts,
@@ -915,7 +1020,7 @@ object AiArtistNativeToolExecutor {
             fillColorArgb = if (shapeKind == null && spec.filled) (fillArgb ?: colorArgb) else fillArgb,
             gradientStyle = gradStyle,
             gradientEndColorArgb = if (gradStyle != GradientStyle.NONE) gradEnd else null,
-            tapered = spec.tapered || hasVariablePressure,
+            tapered = spec.tapered || hasVariablePressure || isInkBrush,
             alphaClipped = spec.alphaClipped,
             brushTuning = tuning,
             blurStrength = spec.blurStrength.coerceIn(0f, 1f),

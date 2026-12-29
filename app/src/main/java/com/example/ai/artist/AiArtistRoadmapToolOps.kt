@@ -25,7 +25,7 @@ internal object AiArtistRoadmapToolOps {
     ): Boolean {
         when (call.tool) {
             ArtistNativeToolKind.EDIT_PATH_POINTS -> {
-                val idx = ctx.resolveLayerIndex(call.layerName)
+                val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val layer = ctx.project.layers.getOrNull(idx) ?: return true
                 val frame = layer.frames.getOrNull(fi) ?: return true
                 var editedCount = 0
@@ -194,7 +194,7 @@ internal object AiArtistRoadmapToolOps {
             }
 
             ArtistNativeToolKind.ANALYZE_MOTION -> {
-                val idx = ctx.resolveLayerIndex(call.layerName)
+                val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val layer = ctx.project.layers.getOrNull(idx) ?: return true
                 val report = MotionAnalysisEngine.analyzeMotion(
                     frames = layer.frames,
@@ -273,14 +273,43 @@ internal object AiArtistRoadmapToolOps {
                 val neededFrames = ctx.project.frameCount.coerceAtLeast(1)
                 val addedLayerIds = mutableListOf<String>()
                 var addedEls = 0
-                val appendedLayers = sheet.layers.map { sheetLayer ->
+                val nextLayers = ctx.project.layers.toMutableList()
+                sheet.layers.forEach { sheetLayer ->
                     val elList = sheetLayer.frames.firstOrNull()?.elements.orEmpty()
                     addedEls += elList.size
-                    val nextLayer = sheetLayer.copy(
-                        frames = List(neededFrames) { com.example.data.model.FrameData(elements = elList) }
+                    val frames = List(neededFrames) { com.example.data.model.FrameData(elements = elList) }
+                    val existingIdx = nextLayers.indexOfFirst {
+                        AnimationTaskManager.normalizeLayerKey(it.name) == AnimationTaskManager.normalizeLayerKey(sheetLayer.name)
+                    }
+                    val finalLayer: com.example.data.model.LayerData
+                    val finalIdx: Int
+                    val isNew: Boolean
+                    if (existingIdx >= 0) {
+                        finalIdx = existingIdx
+                        finalLayer = nextLayers[existingIdx].copy(frames = frames)
+                        nextLayers[existingIdx] = finalLayer
+                        isNew = false
+                    } else {
+                        finalLayer = sheetLayer.copy(frames = frames)
+                        nextLayers.add(finalLayer)
+                        finalIdx = nextLayers.lastIndex
+                        isNew = true
+                        ctx.createdLayerIds.add(finalLayer.id)
+                    }
+                    addedLayerIds.add(finalLayer.id)
+                    ctx.affectedLayerIds.add(finalLayer.id)
+                    ctx.task = AnimationTaskManager.registerLayer(
+                        task = ctx.task,
+                        layer = finalLayer,
+                        orderIndex = finalIdx,
+                        frameCount = neededFrames,
+                        purpose = "MODEL_SHEET",
+                        role = "LINE_ART",
+                        characterOrObject = base.characterId,
+                        taskId = call.taskId,
+                        isNewlyCreated = isNew,
                     )
-                    addedLayerIds.add(nextLayer.id)
-                    nextLayer
+                    ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, finalLayer, 0 until neededFrames, neededFrames, call.taskId)
                 }
                 val nextChars = if (ctx.project.characters.any { it.characterId == base.characterId }) {
                     ctx.project.characters
@@ -288,11 +317,9 @@ internal object AiArtistRoadmapToolOps {
                     ctx.project.characters + base
                 }
                 ctx.project = ctx.project.copy(
-                    layers = ctx.project.layers + appendedLayers,
+                    layers = nextLayers,
                     characters = nextChars,
                 )
-                ctx.createdLayerIds.addAll(addedLayerIds)
-                ctx.affectedLayerIds.addAll(addedLayerIds)
                 ctx.elementsAdded += addedEls
                 ctx.activeLayerIdx = (ctx.project.layers.lastIndex).coerceAtLeast(0)
                 ctx.applied.add("Created Front/3-4/Side/Back model sheet for \"${base.name}\" ($addedEls elements)")

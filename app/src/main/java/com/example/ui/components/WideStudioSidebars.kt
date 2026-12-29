@@ -474,6 +474,7 @@ fun WideRightInspectorSidebar(
     onSendAiArtistSteering: (String) -> Unit = {},
     onResolveAiArtistConfirm: (Boolean) -> Unit = {},
     onDismissAiArtist: () -> Unit = {},
+    onRollbackAiTask: () -> Unit = {},
     // Reused slots from EditorScreen
     toolsContent: @Composable () -> Unit,
     layersContent: @Composable () -> Unit,
@@ -888,6 +889,7 @@ fun WideRightInspectorSidebar(
                         onSendAiArtistSteering = onSendAiArtistSteering,
                         onResolveAiArtistConfirm = onResolveAiArtistConfirm,
                         onDismissAiArtist = onDismissAiArtist,
+                        onRollbackAiTask = onRollbackAiTask,
                         onClose = onCollapse,
                         isDocked = true,
                         modifier = Modifier.weight(1f).fillMaxWidth(),

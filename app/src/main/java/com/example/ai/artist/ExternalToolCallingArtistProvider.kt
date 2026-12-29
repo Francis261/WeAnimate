@@ -75,9 +75,9 @@ class ExternalToolCallingArtistProvider(
     ): ArtistStepResponse {
         val sys = AiArtistSystemPrompts.STEP_SYSTEM_PROMPT
         val userPrompt = buildString {
-            appendLine(workingMemorySummary.take(2200))
+            appendLine(workingMemorySummary.take(4000))
             appendLine()
-            appendLine(studioSnapshot.take(2400))
+            appendLine(studioSnapshot.take(3600))
             appendLine()
             appendLine("CURRENT_STEP_GOAL: $stageInstruction")
             if (!effectiveSupportsVision) {

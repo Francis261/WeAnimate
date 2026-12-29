@@ -263,7 +263,7 @@ internal object AiArtistInteractiveToolOps {
                 ctx.project = updatedProj
                 notes.add("Recolored $count item(s) across project")
             } else {
-                val idx = ctx.resolveLayerIndex(call.layerName)
+                val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                 val layer = ctx.project.layers.getOrNull(idx)
                 if (layer != null) {
                     val (updatedLayer, count) = ColorHarmonyEngine.recolorLayer(layer, fromColor, primaryColor)
@@ -312,10 +312,10 @@ internal object AiArtistInteractiveToolOps {
                 creationSource = "ai_artist",
             )
         }
-        val safeIdx = if (call.layerName.isNotBlank()) {
-            ctx.findOrCreateLayer(call.layerName, call.layerRole)
+        val safeIdx = if (call.layerName.isNotBlank() || call.layerId.isNotBlank()) {
+            ctx.findOrCreateLayer(call.layerName, call.layerRole, call.layerId, call.layerPurpose, call.characterId, call.taskId)
         } else {
-            if (ctx.project.layers.isEmpty()) ctx.findOrCreateLayer("Fill Layer") else ctx.activeLayerIdx
+            if (ctx.project.layers.isEmpty()) ctx.findOrCreateLayer("Fill Layer", role = call.layerRole, taskId = call.taskId) else ctx.activeLayerIdx
         }
         val layer = ctx.project.layers[safeIdx]
         val frames = layer.frames.toMutableList()
@@ -329,10 +329,14 @@ internal object AiArtistInteractiveToolOps {
             frames[idx] = if (call.insertAtBottom) cur.copy(elements = listOf(el) + cur.elements)
             else cur.copy(elements = cur.elements + el)
         }
-        ctx.replaceLayer(safeIdx, layer.copy(frames = frames))
+        val updatedLayer = layer.copy(frames = frames)
+        ctx.replaceLayer(safeIdx, updatedLayer)
         ctx.activeLayerIdx = safeIdx
+        ctx.affectedLayerIds.add(updatedLayer.id)
+        ctx.affectedFrameIndices.addAll(indices)
+        ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, updatedLayer, indices, ctx.project.frameCount, call.taskId)
         val hex = "#%06X".format(fillColor and 0xFFFFFFL)
-        ctx.applied.add("Filled \"${layer.name}\" with $hex${if (endColor != null) " → #%06X".format(endColor and 0xFFFFFFL) else ""}")
+        ctx.applied.add("Filled \"${layer.name}\" (id=${layer.id}) with $hex${if (endColor != null) " → #%06X".format(endColor and 0xFFFFFFL) else ""}")
     }
 
     private fun applySelectElements(ctx: ArtistExecContext, call: ArtistNativeToolCall, fi: Int) {
@@ -342,7 +346,7 @@ internal object AiArtistInteractiveToolOps {
         val targetLayers = if (allLayers) {
             ctx.project.layers.indices.toList()
         } else {
-            listOf(ctx.resolveLayerIndex(call.layerName))
+            listOf(ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId))
         }
         val matchingIds = mutableSetOf<String>()
         val allVisibleIds = mutableSetOf<String>()
@@ -412,8 +416,8 @@ internal object AiArtistInteractiveToolOps {
         }
         val polygon = LassoEngine.smoothLassoPoints(rawPts, laplacianIterations = 1, chaikinPasses = 1, closed = true)
         val op = runCatching { LassoSelectionOp.valueOf(call.lassoOp.uppercase()) }.getOrDefault(LassoSelectionOp.REPLACE)
-        val targetLayerIdx = if (call.layerName.isNotBlank()) {
-            ctx.project.layers.indexOfFirst { it.name.equals(call.layerName, ignoreCase = true) }.takeIf { it >= 0 }
+        val targetLayerIdx = if (call.layerId.isNotBlank() || call.layerName.isNotBlank()) {
+            ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
         } else null
         val hitIds = mutableSetOf<String>()
         val updatedLayers = ctx.project.layers.toMutableList()
@@ -529,7 +533,7 @@ internal object AiArtistInteractiveToolOps {
 
     private fun applyCopyPaste(ctx: ArtistExecContext, call: ArtistNativeToolCall, fi: Int) {
         val action = call.clipboardOp.ifBlank { call.preset }.ifBlank { "COPY" }.uppercase()
-        val targetLayerIdx = ctx.resolveLayerIndex(call.layerName)
+        val targetLayerIdx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
 
         fun gather(cut: Boolean): List<StrokeElement> {
             val wholeFrame = call.scope.equals("FRAME", ignoreCase = true) || ctx.selectedIds.isEmpty()
@@ -620,12 +624,14 @@ internal object AiArtistInteractiveToolOps {
                     ctx.createdElementIds.addAll(lastPastedIds)
                     frames[idx] = frames[idx].copy(elements = frames[idx].elements + pasted)
                 }
-                ctx.replaceLayer(dstIdx, targetLayer.copy(frames = frames))
+                val updatedDst = targetLayer.copy(frames = frames)
+                ctx.replaceLayer(dstIdx, updatedDst)
+                ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, updatedDst, destFrames, ctx.project.frameCount, call.taskId)
                 ctx.selectedIds = lastPastedIds
                 ctx.selectionChanged = true
                 ctx.requestedJumpToFrame = fi
                 ctx.activeLayerIdx = dstIdx
-                ctx.applied.add("Pasted ${ctx.clipboard.size} item(s) onto \"${targetLayer.name}\"")
+                ctx.applied.add("Pasted ${ctx.clipboard.size} item(s) onto \"${targetLayer.name}\" (id=${targetLayer.id})")
             }
             "DUPLICATE" -> {
                 val copied = gather(cut = false)
@@ -641,11 +647,13 @@ internal object AiArtistInteractiveToolOps {
                 val frames = targetLayer.frames.toMutableList()
                 while (frames.size <= fi) frames.add(FrameData())
                 frames[fi] = frames[fi].copy(elements = frames[fi].elements + pasted)
-                ctx.replaceLayer(dstIdx, targetLayer.copy(frames = frames))
+                val updatedDst = targetLayer.copy(frames = frames)
+                ctx.replaceLayer(dstIdx, updatedDst)
+                ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, updatedDst, listOf(fi), ctx.project.frameCount, call.taskId)
                 ctx.selectedIds = pasted.map { it.id }.toSet()
                 ctx.createdElementIds.addAll(ctx.selectedIds)
                 ctx.selectionChanged = true
-                ctx.applied.add("Duplicated ${pasted.size} item(s) on \"${targetLayer.name}\"")
+                ctx.applied.add("Duplicated ${pasted.size} item(s) on \"${targetLayer.name}\" (id=${targetLayer.id})")
             }
         }
     }
@@ -690,8 +698,9 @@ internal object AiArtistInteractiveToolOps {
             label = text.take(24),
             creationSource = "ai_artist",
         )
-        val lIdx = if (call.layerName.isNotBlank()) ctx.findOrCreateLayer(call.layerName, call.layerRole)
-        else ctx.activeLayerIdx
+        val lIdx = if (call.layerName.isNotBlank() || call.layerId.isNotBlank()) {
+            ctx.findOrCreateLayer(call.layerName, call.layerRole, call.layerId, call.layerPurpose, call.characterId, call.taskId)
+        } else ctx.activeLayerIdx
         val targetLayer = ctx.project.layers[lIdx]
         val frames = targetLayer.frames.toMutableList()
         while (frames.size < ctx.project.frameCount) frames.add(FrameData())
@@ -703,8 +712,10 @@ internal object AiArtistInteractiveToolOps {
         }.coerceIn(1, (frames.size - fi).coerceAtLeast(1))
 
         var firstId: String? = null
+        val touchedFrames = mutableListOf<Int>()
         for (i in 0 until spanCount) {
             val fIdx = fi + i
+            touchedFrames.add(fIdx)
             while (frames.size <= fIdx) frames.add(FrameData())
             val el = if (anim != TextAnimationKind.NONE && spanCount > 1) {
                 TextStudioEngine.computeAnimatedTextFrameElement(baseEl, anim, i, spanCount)
@@ -715,15 +726,19 @@ internal object AiArtistInteractiveToolOps {
             ctx.createdElementIds.add(el.id)
             frames[fIdx] = frames[fIdx].copy(elements = frames[fIdx].elements + el)
         }
-        ctx.replaceLayer(lIdx, targetLayer.copy(frames = frames))
+        val updatedLayer = targetLayer.copy(frames = frames)
+        ctx.replaceLayer(lIdx, updatedLayer)
         ctx.activeLayerIdx = lIdx
+        ctx.affectedLayerIds.add(updatedLayer.id)
+        ctx.affectedFrameIndices.addAll(touchedFrames)
+        ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, updatedLayer, touchedFrames, ctx.project.frameCount, call.taskId)
         ctx.requestedJumpToFrame = fi
         ctx.elementsAdded += spanCount
         if (firstId != null) {
             ctx.selectedIds = setOf(firstId)
             ctx.selectionChanged = true
         }
-        ctx.applied.add("Added text \"${text.take(20)}\" (${font.label} · ${effect.label})")
+        ctx.applied.add("Added text \"${text.take(20)}\" on \"${targetLayer.name}\" (id=${targetLayer.id}, ${font.label} · ${effect.label})")
     }
 
     private fun applyPlaybackControl(ctx: ArtistExecContext, call: ArtistNativeToolCall) {

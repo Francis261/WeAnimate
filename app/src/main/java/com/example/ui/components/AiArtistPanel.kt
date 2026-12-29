@@ -139,9 +139,18 @@ fun AiArtistFloatingHud(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        val dirSummary = state.directorSummary
+                        val hudSub = buildString {
+                            append("${task.progressPercent}%")
+                            if (dirSummary?.hasUnfinishedResume == true) append(" · Resume ready")
+                            else if (dirSummary != null && dirSummary.continuityDefectCount > 0) append(" · ${dirSummary.continuityDefectCount} defect(s)")
+                            else if (dirSummary != null && dirSummary.checkpointCount > 0) append(" · ${dirSummary.checkpointCount} cp")
+                            append(" · ")
+                            append(task.lastProgressLabel.ifBlank { task.lastOperation })
+                        }
                         Text(
-                            text = "${task.progressPercent}% · ${task.lastProgressLabel.ifBlank { task.lastOperation }}",
-                            color = TextSecondary,
+                            text = hudSub,
+                            color = if (dirSummary != null && dirSummary.continuityDefectCount > 0) Color(0xFFFFD166) else TextSecondary,
                             fontSize = 10.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -193,10 +202,12 @@ fun AiArtistActivityPanel(
     onSendSteering: (note: String) -> Unit,
     onResolveConfirmation: (approved: Boolean) -> Unit,
     onDismissTask: () -> Unit,
+    onRollbackAiTask: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var steerInput by remember { mutableStateOf("") }
     var launchPrompt by remember { mutableStateOf("") }
+    var confirmRollback by remember { mutableStateOf(false) }
     val task = state.task
 
     Surface(
@@ -328,6 +339,77 @@ fun AiArtistActivityPanel(
                 )
             }
 
+            // Director Status, Checkpoints, Continuity & Recovery Strip
+            val dir = state.directorSummary
+            if (dir != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = when {
+                        dir.hasUnfinishedResume -> OnionPrevBlue.copy(alpha = 0.14f)
+                        dir.continuityDefectCount > 0 -> Color(0xFFFFD166).copy(alpha = 0.12f)
+                        dir.isAccepted -> StudioSuccess.copy(alpha = 0.14f)
+                        else -> StudioSurfaceHighest
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            dir.hasUnfinishedResume -> OnionPrevBlue.copy(alpha = 0.5f)
+                            dir.continuityDefectCount > 0 -> Color(0xFFFFD166).copy(alpha = 0.55f)
+                            dir.isAccepted -> StudioSuccess.copy(alpha = 0.55f)
+                            else -> StudioOutline
+                        },
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("ai_director_status_strip"),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (dir.hasUnfinishedResume) "Resume Ready · ${dir.overallStatusLabel}" else "Director · ${dir.overallStatusLabel}",
+                                color = when {
+                                    dir.hasUnfinishedResume -> OnionPrevBlue
+                                    dir.continuityDefectCount > 0 -> Color(0xFFFFD166)
+                                    dir.isAccepted -> StudioSuccess
+                                    else -> TextPrimary
+                                },
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "${dir.checkpointCount} cp · ${dir.aiLayerCount}L" + if (dir.taggedElementCount > 0) " · ${dir.taggedElementCount} tag" else "",
+                                color = TextSecondary,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 9.5.sp,
+                            )
+                        }
+                        if (dir.continuityDefectCount > 0) {
+                            Text(
+                                text = "${dir.continuityDefectCount} continuity issue(s): ${dir.continuityHighlights.joinToString("; ")}",
+                                color = Color(0xFFFFD166),
+                                fontSize = 10.sp,
+                                lineHeight = 13.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (dir.hasUnfinishedResume) {
+                            Text(
+                                text = "Project reopened with saved checkpoints. Tap Resume to continue without duplicating layers.",
+                                color = TextSecondary,
+                                fontSize = 10.sp,
+                                lineHeight = 13.sp,
+                            )
+                        }
+                    }
+                }
+            }
+
             // Live Vision thumbnail + last observation
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
                 val visionBmp = remember(state.latestVisionPath, task.iterationCount) {
@@ -382,6 +464,15 @@ fun AiArtistActivityPanel(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (task.lastReconciliationSummary.isNotBlank()) {
+                        Text(
+                            text = task.lastReconciliationSummary,
+                            color = Color(0xFFFFD166),
+                            fontSize = 10.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     task.animationTasks.take(5).forEach { comp ->
                         val cTint = when (comp.status) {
                             AnimationTaskStatus.COMPLETED -> StudioSuccess
@@ -390,13 +481,14 @@ fun AiArtistActivityPanel(
                             AnimationTaskStatus.BLOCKED -> StudioError
                             AnimationTaskStatus.NOT_STARTED -> TextSecondary
                         }
+                        val idHint = if (comp.layerId.isNotBlank()) " #${comp.layerId.take(4)}" else ""
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = comp.layerName.ifBlank { comp.title },
+                                text = "${comp.layerName.ifBlank { comp.title }}$idHint",
                                 color = TextPrimary,
                                 fontSize = 10.5.sp,
                                 maxLines = 1,
@@ -510,6 +602,54 @@ fun AiArtistActivityPanel(
                     Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Undo Step", color = TextPrimary, fontSize = 11.5.sp)
+                }
+            }
+
+            // Safe 2-tap Rollback AI Task (strictly preserves user-authored layers & drawings)
+            if (state.directorSummary?.canRollback == true) {
+                if (confirmRollback) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = StudioError.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, StudioError.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth().testTag("ai_director_rollback_confirm"),
+                    ) {
+                        Column(modifier = Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "Remove only AI-created layers/strokes for this task? Your own artwork stays untouched.",
+                                color = TextPrimary,
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.sp,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { confirmRollback = false },
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("ai_director_rollback_cancel"),
+                                    shape = RoundedCornerShape(10.dp),
+                                ) { Text("Keep", color = TextPrimary, fontSize = 11.5.sp) }
+                                Button(
+                                    onClick = {
+                                        confirmRollback = false
+                                        onRollbackAiTask()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = StudioError),
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("ai_director_rollback_execute"),
+                                    shape = RoundedCornerShape(10.dp),
+                                ) { Text("Rollback AI", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.5.sp) }
+                            }
+                        }
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { confirmRollback = true },
+                        border = BorderStroke(1.dp, StudioError.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("ai_director_rollback_btn"),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null, tint = StudioError, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Rollback AI Task (Preserve User Art)", color = StudioError, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
 

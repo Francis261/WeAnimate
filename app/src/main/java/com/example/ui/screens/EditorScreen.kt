@@ -407,6 +407,7 @@ import com.example.viewmodel.pauseResumeAiArtist
 import com.example.viewmodel.resolveAiArtistConfirmation
 import com.example.viewmodel.saveAiAnimatedClipToMyAssets
 import com.example.viewmodel.saveAiRasterAssetToMyAssets
+import com.example.viewmodel.rollbackCurrentAiDirectorTask
 import com.example.viewmodel.sendAiArtistSteering
 import com.example.viewmodel.setAiArtistRunMode
 import com.example.viewmodel.startAutonomousAiArtist
@@ -1174,6 +1175,7 @@ fun EditorScreen(
                             onSendAiArtistSteering = { viewModel.sendAiArtistSteering(it) },
                             onResolveAiArtistConfirm = { viewModel.resolveAiArtistConfirmation(it) },
                             onDismissAiArtist = { viewModel.dismissAiArtistPanel() },
+                            onRollbackAiTask = { viewModel.rollbackCurrentAiDirectorTask() },
                             toolsContent = {
                                 val activeLayer = project.layers.getOrNull(state.activeLayerIndex)
                                 Row(
@@ -2710,6 +2712,7 @@ fun EditorScreen(
             onSendAiArtistSteering = { viewModel.sendAiArtistSteering(it) },
             onResolveAiArtistConfirm = { viewModel.resolveAiArtistConfirmation(it) },
             onDismissAiArtist = { viewModel.dismissAiArtistPanel() },
+            onRollbackAiTask = { viewModel.rollbackCurrentAiDirectorTask() },
             onDismiss = { viewModel.setShowAiStudioDialog(false) },
         )
     }
