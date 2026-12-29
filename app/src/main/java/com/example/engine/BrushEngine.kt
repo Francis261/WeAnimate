@@ -582,12 +582,12 @@ object BrushEngine {
             val p0 = sampledPoints[i]
             val p1 = sampledPoints[nextIdx]
             val t = i.toFloat() / (n - 1).coerceAtLeast(1)
-            val headTaper = if (el.isClosedPath) 1f else when (style) {
+            val headTaper = if (el.isClosedPath || n <= 3) 1f else when (style) {
                 BrushStyle.FADE_PEN -> ((i + 1) / (n * 0.28f).coerceAtLeast(2f)).coerceAtMost(1f)
                 BrushStyle.BRUSH_PEN, BrushStyle.G_PEN, BrushStyle.SUMI_INK -> ((i + 1) / 4f).coerceAtMost(1f)
                 else -> ((i + 1) / 3f).coerceAtMost(1f)
             }
-            val tailTaper = if (el.isClosedPath) 1f else when (style) {
+            val tailTaper = if (el.isClosedPath || n <= 3) 1f else when (style) {
                 BrushStyle.FADE_PEN -> ((n - 1 - i) / (n * 0.35f).coerceAtLeast(2f)).coerceAtMost(1f)
                 BrushStyle.BRUSH_PEN, BrushStyle.G_PEN, BrushStyle.SUMI_INK -> ((n - 1 - i) / 5f).coerceAtMost(1f)
                 else -> ((n - 1 - i) / 3f).coerceAtMost(1f)
@@ -595,7 +595,7 @@ object BrushEngine {
             val rawEndTaper = min(headTaper, tailTaper).coerceAtLeast(
                 if (style == BrushStyle.DIP_PEN_HARD || style == BrushStyle.FADE_PEN) 0.14f else 0.28f
             )
-            val endTaper = if (el.isClosedPath) 1f else {
+            val endTaper = if (el.isClosedPath || n <= 3) 1f else {
                 1f - (1f - rawEndTaper) * (taperStrength / 0.35f).coerceIn(0f, 1.8f)
             }
             val rawP = ((p0.pressure + p1.pressure) * 0.5f).coerceIn(0.12f, 1.6f)

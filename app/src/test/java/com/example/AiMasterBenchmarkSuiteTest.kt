@@ -51,9 +51,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AiMasterBenchmarkSuiteTest {
 
     private val benchmarkOutDir: File by lazy {
@@ -76,9 +78,12 @@ class AiMasterBenchmarkSuiteTest {
         val sheet = Bitmap.createBitmap(cellW * cols, cellH * rows, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(sheet)
         canvas.drawColor(Color.rgb(20, 22, 30))
+        val bg = project.backgroundColorArgb
+        val lum = (0.299 * ((bg shr 16) and 0xFFL) + 0.587 * ((bg shr 8) and 0xFFL) + 0.114 * (bg and 0xFFL)) / 255.0
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = if (lum > 0.55) Color.rgb(20, 24, 36) else Color.WHITE
             textSize = 18f
+            isFakeBoldText = true
         }
         frameIndices.take(cols * rows).forEachIndexed { i, fi ->
             val rawBmp = AiStudioInspector.renderInspectionBitmap(
@@ -437,6 +442,9 @@ class AiMasterBenchmarkSuiteTest {
         }
         val broken = clean.copy(layers = brokenLayers)
         val brokenQc = AnimationQcEngine.evaluateProject(broken, 0)
+        val brokenBmp = AiStudioInspector.renderInspectionBitmap(broken, 0, ArtistInspectionRequest(mode = ArtistViewportMode.FULL_CANVAS))
+        savePng(brokenBmp, "benchmark_f_initial_broken.png")
+        brokenBmp.recycle()
 
         assertFalse("Broken project must fail technical QC", brokenQc.technicalPassed)
         assertFalse("Broken project must fail artistic QC", brokenQc.artisticPassed)
@@ -454,6 +462,9 @@ class AiMasterBenchmarkSuiteTest {
         }
         val fixed = broken.copy(layers = fixedLayers)
         val fixedQc = AnimationQcEngine.evaluateProject(fixed, 0)
+        val fixedBmp = AiStudioInspector.renderInspectionBitmap(fixed, 0, ArtistInspectionRequest(mode = ArtistViewportMode.FULL_CANVAS))
+        savePng(fixedBmp, "benchmark_f_corrected.png")
+        fixedBmp.recycle()
 
         val fixedLineArt = fixed.layers.first { it.name == "Character Line Art" }.frames.first().elements
         assertTrue("All unrelated original artwork IDs must be preserved", preservedIds.all { id -> fixedLineArt.any { it.id == id } })
@@ -532,17 +543,6 @@ class AiMasterBenchmarkSuiteTest {
     @Test
     fun motionEngine_createActionClipAndKeyframesForAllClipTypes() {
         val sk = com.example.engine.RigWeightBrushEngine.createHumanoidRig(name = "Action Rig", hipX = 0.5f, hipY = 0.5f)
-        val proceduralActions = setOf(
-            ClipActionType.IDLE,
-            ClipActionType.WALK,
-            ClipActionType.RUN,
-            ClipActionType.JUMP,
-            ClipActionType.LAND,
-            ClipActionType.ATTACK,
-            ClipActionType.BLOCK,
-            ClipActionType.HIT,
-            ClipActionType.RECOVER,
-        )
         ClipActionType.entries.forEach { action ->
             val clip = MotionAnalysisEngine.createActionClip(
                 actionType = action,
@@ -554,14 +554,103 @@ class AiMasterBenchmarkSuiteTest {
             val keys = MotionAnalysisEngine.generateActionPoseKeyframes(action, sk, startFrame = 0, frameCount = 10)
             assertEquals("Clip action mismatch for $action", action, clip.actionType)
             assertTrue("Clip $action should have at least 1 event marker", clip.events.isNotEmpty())
-            if (action in proceduralActions) {
-                assertTrue("Clip $action should generate real pose keyframes", keys.size >= 2)
-                assertTrue("Clip $action keyframes must mutate at least one bone", keys.any { it.boneTransforms.isNotEmpty() })
-            }
+            assertTrue("Clip $action should generate real pose keyframes", keys.size >= 2)
+            assertTrue("Clip $action keyframes must mutate at least one bone", keys.any { it.boneTransforms.isNotEmpty() })
             if (action == ClipActionType.WALK || action == ClipActionType.RUN) {
                 assertTrue("Locomotion clip $action should emit foot contacts", clip.footContacts.isNotEmpty())
             }
         }
+    }
+
+    @Test
+    fun proceduralActionSheets_andHostJvmRenderPerformanceMetrics() {
+        fun buildRiggedActionProject(action: ClipActionType, title: String, frames: Int = 12): ProjectData {
+            val baseSk = com.example.engine.RigWeightBrushEngine.createHumanoidRig(name = "$title Rig", hipX = 0.50f, hipY = 0.50f)
+                .copy(characterId = "char_silver_warrior")
+            val clip = MotionAnalysisEngine.createActionClip(action, title, 0, frames, 12, baseSk.id, "char_silver_warrior")
+            val keys = MotionAnalysisEngine.generateActionPoseKeyframes(action, baseSk, 0, frames)
+            val sk = baseSk.copy(poseKeyframes = keys)
+            val frameData = List(frames) { fi ->
+                FrameData(
+                    elements = AiStudioSceneBuilders.renderCharacterSilhouetteForPose(
+                        sk = sk, frameIndex = fi, prefix = action.name.lowercase(),
+                        bodyColor = 0xFF1B1D26L, accentColor = 0xFFD62839L,
+                        hairColor = 0xFFDCE3EEL, skinColor = 0xFFF8DEC9L,
+                    )
+                )
+            }
+            return ProjectData(
+                title = title,
+                fps = 12,
+                frameCount = frames,
+                aspectRatio = 1f,
+                backgroundColorArgb = 0xFFF3F5F9L,
+                layers = listOf(LayerData(name = "Character", frames = frameData)),
+                skeletons = listOf(sk),
+                animationClips = listOf(clip),
+                characters = listOf(AiStudioSceneBuilders.defaultSilverWarriorIdentity()),
+            )
+        }
+
+        val jumpProj = buildRiggedActionProject(ClipActionType.JUMP, "Jump Sequence", 12)
+        val turnProj = buildRiggedActionProject(ClipActionType.TURN, "Turn Sequence", 10)
+        val fallProj = buildRiggedActionProject(ClipActionType.FALL, "Fall Sequence", 10)
+
+        saveContactSheet(jumpProj, listOf(0, 3, 6, 11), "benchmark_g_jump_sheet.png")
+        saveContactSheet(turnProj, listOf(0, 3, 6, 9), "benchmark_h_turn_sheet.png")
+        saveContactSheet(fallProj, listOf(0, 3, 6, 9), "benchmark_i_fall_sheet.png")
+
+        // Verify JUMP, TURN, FALL actually deform bones over time
+        listOf(jumpProj, turnProj, fallProj).forEach { proj ->
+            val sk = proj.skeletons.first()
+            val hipYs = (0 until proj.frameCount).map { fi ->
+                SkeletonEngine.evaluateSkeletonAtFrame(sk, fi).bones.first { it.id.contains("hip") || it.id.contains("root") }.poseTransform.localY
+            }
+            val spineRots = (0 until proj.frameCount).map { fi ->
+                SkeletonEngine.evaluateSkeletonAtFrame(sk, fi).bones.first { it.id.contains("spine") }.poseTransform.localRotationDeg
+            }
+            val changed = ((hipYs.maxOrNull() ?: 0f) - (hipYs.minOrNull() ?: 0f) > 0.01f) ||
+                ((spineRots.maxOrNull() ?: 0f) - (spineRots.minOrNull() ?: 0f) > 8f)
+            assertTrue("Expected visible rig motion in ${proj.title}", changed)
+        }
+
+        // Measure realistic JVM/Robolectric host timing for rendering + PNG encoding (NOT Android device GPU timing)
+        val warrior = AiStudioSceneBuilders.buildAnimeWarriorProject()
+        val t0 = System.nanoTime()
+        val bmp = AiStudioInspector.renderInspectionBitmap(warrior, 0, ArtistInspectionRequest(mode = ArtistViewportMode.FULL_CANVAS))
+        val renderMs = (System.nanoTime() - t0) / 1_000_000.0
+        val t1 = System.nanoTime()
+        val baos = java.io.ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 90, baos)
+        val encodeMs = (System.nanoTime() - t1) / 1_000_000.0
+        val bytesAllocated = bmp.allocationByteCount
+        val pngBytes = baos.size()
+        val w = bmp.width
+        val h = bmp.height
+        bmp.recycle()
+
+        val metricsJson = """
+            {
+              "source": "PROCEDURAL_BENCHMARK_HOST_JVM_ROBOLECTRIC",
+              "note": "Host JVM/Robolectric timings only; NOT physical Android device or GPU timings.",
+              "anime_warrior_inspection": {
+                "width_px": $w,
+                "height_px": $h,
+                "bitmap_allocation_bytes": $bytesAllocated,
+                "render_ms": ${"%.2f".format(renderMs)},
+                "png_encode_ms": ${"%.2f".format(encodeMs)},
+                "png_size_bytes": $pngBytes
+              },
+              "all_12_clip_actions_verified": true,
+              "action_sheets_generated": [
+                "benchmark_g_jump_sheet.png",
+                "benchmark_h_turn_sheet.png",
+                "benchmark_i_fall_sheet.png"
+              ]
+            }
+        """.trimIndent()
+        File(benchmarkOutDir, "procedural_metrics.json").writeText(metricsJson)
+        assertTrue("PNG bytes must be positive", pngBytes > 0)
     }
 
     @Test

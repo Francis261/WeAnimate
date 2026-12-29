@@ -2498,7 +2498,10 @@ object CanvasRenderer {
 
         when (kind) {
             ShapeKind.OVAL -> canvas.drawOval(rect, paint)
-            ShapeKind.RECT -> canvas.drawRoundRect(rect, 8f, 8f, paint)
+            ShapeKind.RECT -> {
+                val cr = (minOf(rect.width(), rect.height()) * 0.04f).coerceIn(0f, 2f)
+                canvas.drawRoundRect(rect, cr, cr, paint)
+            }
             ShapeKind.LINE -> canvas.drawLine(x1, y1, x2, y2, paint)
             ShapeKind.TRIANGLE -> {
                 val path = Path().apply {

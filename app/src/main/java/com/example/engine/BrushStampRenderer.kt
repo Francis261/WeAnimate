@@ -560,6 +560,32 @@ object BrushStampRenderer {
             return path
         }
 
+        if (closed && points.size in 3..7) {
+            for (i in 1 until points.size) {
+                path.lineTo(points[i].x * width, points[i].y * height)
+            }
+            path.close()
+            return path
+        }
+
+        if (closed && points.size >= 8) {
+            val last = points.last()
+            path.reset()
+            path.moveTo((last.x + first.x) * 0.5f * width, (last.y + first.y) * 0.5f * height)
+            for (i in points.indices) {
+                val curr = points[i]
+                val next = points[(i + 1) % points.size]
+                path.quadTo(
+                    curr.x * width,
+                    curr.y * height,
+                    (curr.x + next.x) * 0.5f * width,
+                    (curr.y + next.y) * 0.5f * height,
+                )
+            }
+            path.close()
+            return path
+        }
+
         for (i in 1 until points.size - 1) {
             val curr = points[i]
             val next = points[i + 1]
@@ -572,15 +598,6 @@ object BrushStampRenderer {
         }
         val last = points.last()
         path.lineTo(last.x * width, last.y * height)
-        if (closed) {
-            path.quadTo(
-                last.x * width,
-                last.y * height,
-                first.x * width,
-                first.y * height,
-            )
-            path.close()
-        }
         return path
     }
 
@@ -604,7 +621,10 @@ object BrushStampRenderer {
         closed: Boolean = false,
         subdivisionsPerSegment: Int = 8,
     ): List<NormalizedPoint> {
-        if (points.size < 2 || !hasCubicHandles(points)) return points
+        if (points.size < 2) return points
+        if (!hasCubicHandles(points)) {
+            return if (closed && points.size >= 3) points + points.first() else points
+        }
         val steps = subdivisionsPerSegment.coerceIn(2, 20)
         val out = ArrayList<NormalizedPoint>(points.size * steps)
         val segCount = if (closed) points.size else points.size - 1

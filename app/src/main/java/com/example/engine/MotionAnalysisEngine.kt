@@ -783,9 +783,22 @@ object MotionAnalysisEngine {
                     ClipEventMarker(dur / 2, "Stagger", "KEY"),
                     ClipEventMarker(dur - 1, "Recover", "KEY"),
                 )
+                ClipActionType.TURN -> listOf(
+                    ClipEventMarker(0, "Prep", "KEY"),
+                    ClipEventMarker(dur / 3, "Pivot", "BREAKDOWN"),
+                    ClipEventMarker((dur * 2) / 3, "Follow-through", "KEY"),
+                    ClipEventMarker(dur - 1, "Settle", "CONTACT"),
+                )
+                ClipActionType.FALL -> listOf(
+                    ClipEventMarker(0, "Loss of Balance", "KEY"),
+                    ClipEventMarker(dur / 3, "Descent", "BREAKDOWN"),
+                    ClipEventMarker((dur * 2) / 3, "Ground Impact", "IMPACT"),
+                    ClipEventMarker(dur - 1, "Settle", "CONTACT"),
+                )
                 else -> listOf(
-                    ClipEventMarker(0, "Key A", "KEY"),
-                    ClipEventMarker(dur / 2, "Key B", "KEY"),
+                    ClipEventMarker(0, "Pose A", "KEY"),
+                    ClipEventMarker(dur / 2, "Breakdown", "BREAKDOWN"),
+                    ClipEventMarker(dur - 1, "Pose B", "KEY"),
                 )
             }
             val footContacts = if (actionType == ClipActionType.RUN) {
@@ -901,7 +914,43 @@ object MotionAnalysisEngine {
                 SimplePose(1.00f, 0.00f,  0.000f,  2f, -1f, -6f,  6f, -14f, -12f, -4f, 4f, 4f, 4f),
             ),
         )
-        else -> emptyList()
+        ClipActionType.TURN -> buildPoseKeyframesFromArc(
+            skeleton = skeleton,
+            startFrame = startFrame,
+            dur = frameCount.coerceAtLeast(4),
+            facingDir = facingDir,
+            arc = listOf(
+                SimplePose(0.00f,  0.00f,  0.000f,   4f,  -4f, -12f,  10f, -16f, -14f,  -6f,   6f,   8f,   8f),
+                SimplePose(0.28f, -0.01f,  0.016f,  14f, -18f,  28f, -34f, -34f, -42f, -22f,  18f,  28f,  24f),
+                SimplePose(0.58f,  0.00f, -0.010f,  -8f,  16f, -36f,  32f, -44f, -32f,  20f, -20f,  18f,  22f),
+                SimplePose(0.82f,  0.01f,  0.008f,  -6f,  10f, -18f,  18f, -24f, -20f,  12f, -10f,  12f,  12f),
+                SimplePose(1.00f,  0.01f,  0.000f,  -4f,   4f,   8f,  -8f, -16f, -14f,   6f,  -6f,   6f,   6f),
+            ),
+        )
+        ClipActionType.FALL -> buildPoseKeyframesFromArc(
+            skeleton = skeleton,
+            startFrame = startFrame,
+            dur = frameCount.coerceAtLeast(5),
+            facingDir = facingDir,
+            arc = listOf(
+                SimplePose(0.00f,  0.00f,  0.000f, -16f, -12f, -88f, -64f, -18f, -26f,  24f,  -8f,  16f,  18f),
+                SimplePose(0.32f, -0.02f,  0.030f, -42f, -24f, -116f, -92f, -12f, -16f,  36f,  14f,  24f,  36f),
+                SimplePose(0.62f, -0.04f,  0.088f, -72f, -16f,  42f,  24f, -38f, -48f, -28f, -16f,  48f,  42f),
+                SimplePose(0.82f, -0.05f,  0.118f, -86f,  10f,  58f,  38f, -22f, -30f, -12f,  -4f,  28f,  22f),
+                SimplePose(1.00f, -0.05f,  0.112f, -82f,   6f,  48f,  30f, -18f, -24f,  -8f,  -2f,  18f,  16f),
+            ),
+        )
+        ClipActionType.CUSTOM -> buildPoseKeyframesFromArc(
+            skeleton = skeleton,
+            startFrame = startFrame,
+            dur = frameCount.coerceAtLeast(4),
+            facingDir = facingDir,
+            arc = listOf(
+                SimplePose(0.00f, 0.00f,  0.000f,   2f,  -2f,  -8f,   8f, -16f, -14f,  -4f,   4f,   6f,   6f),
+                SimplePose(0.50f, 0.01f, -0.012f,  12f,  -8f, -42f,  24f, -48f, -32f, -22f,  18f,  24f,  20f),
+                SimplePose(1.00f, 0.00f,  0.000f,   2f,  -2f,  -8f,   8f, -16f, -14f,  -4f,   4f,   6f,   6f),
+            ),
+        )
     }
 
     private data class SimplePose(

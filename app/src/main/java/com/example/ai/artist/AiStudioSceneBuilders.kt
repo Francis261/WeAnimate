@@ -229,14 +229,14 @@ object AiStudioSceneBuilders {
 
         // Ears (side-aware for turnaround consistency)
         if (view != CharacterTurnaroundView.SIDE) {
-            val lEar = AnimeConstructionGuideEngine.cubicEllipsePoints(sx(-0.047f), sy(0.008f), 0.0085f * scale, 0.0155f * scale)
+            val lEar = AnimeConstructionGuideEngine.cubicEllipsePoints(sx(-0.047f), sy(0.008f), 0.0075f * scale, 0.0145f * scale)
             flats.add(flatEl("ear_left", lEar, identity.skinPalette.shadowHex))
-            inks.add(inkEl("ear_left", lEar, width = 0.003f, closed = true))
+            inks.add(inkEl("ear_left", lEar, width = 0.0028f, closed = true))
         }
-        val rEarX = if (view == CharacterTurnaroundView.SIDE) -0.012f else 0.047f
-        val rEar = AnimeConstructionGuideEngine.cubicEllipsePoints(sx(rEarX), sy(0.008f), 0.0085f * scale, 0.0155f * scale)
+        val rEarX = if (view == CharacterTurnaroundView.SIDE) -0.030f else 0.047f
+        val rEar = AnimeConstructionGuideEngine.cubicEllipsePoints(sx(rEarX), sy(0.008f), 0.0075f * scale, 0.0145f * scale)
         flats.add(flatEl("ear_right", rEar, identity.skinPalette.shadowHex))
-        inks.add(inkEl("ear_right", rEar, width = 0.003f, closed = true))
+        inks.add(inkEl("ear_right", rEar, width = 0.0028f, closed = true))
 
         // Neck + head
         val neckPts = listOf(pt(-0.018f, 0.046f), pt(0.018f, 0.046f), pt(0.022f, 0.095f), pt(-0.022f, 0.095f))
@@ -338,10 +338,10 @@ object AiStudioSceneBuilders {
 
         // Facial features (skipped on back turnaround)
         if (!isBack) {
-            val lEyeX = -0.020f + yawShift * 0.55f
+            val lEyeX = if (view == CharacterTurnaroundView.SIDE) 0.022f else -0.020f + yawShift * 0.55f
             val rEyeX = 0.020f + yawShift * 0.85f
             val eyeRy = 0.0115f * style.eyeScaleMultiplier
-            val eyeRx = 0.0125f * style.eyeScaleMultiplier
+            val eyeRx = (if (view == CharacterTurnaroundView.SIDE) 0.0095f else 0.0125f) * style.eyeScaleMultiplier
 
             fun addAnimeEye(partId: String, ex: Float, flipLash: Boolean) {
                 flats.add(flatEl(partId, AnimeConstructionGuideEngine.cubicEllipsePoints(sx(ex), sy(0.004f), eyeRx * scale, eyeRy * scale), "#FFFFFF"))
@@ -370,23 +370,44 @@ object AiStudioSceneBuilders {
             inks.add(inkEl("mouth", listOf(pt(-0.012f + yawShift * 0.7f, 0.036f, 0.45f), pt(yawShift * 0.7f, 0.038f, 0.9f), pt(0.014f + yawShift * 0.7f, 0.035f, 0.45f)), width = 0.0026f))
         }
 
-        // Front spiky silver hair bangs + cheek-framing side locks (cubic Bézier swept locks)
-        val bangs = listOf(
-            pt(-0.056f, -0.018f, 0.8f, -0.048f, -0.058f, -0.036f, 0.01f),
-            pt(-0.028f, -0.006f, 0.4f),
-            pt(-0.018f, -0.036f, 0.8f),
-            pt(-0.004f, -0.004f, 0.4f),
-            pt(0.014f, -0.034f, 0.85f),
-            pt(0.032f, -0.002f, 0.4f),
-            pt(0.056f, -0.022f, 0.8f, 0.046f, -0.056f, 0.038f, -0.072f),
-            pt(0f, -0.078f, 0.95f, 0.028f, -0.082f, -0.028f, -0.082f),
-        )
-        val lSideLock = listOf(pt(-0.058f, -0.018f, 0.85f), pt(-0.046f, 0.048f, 0.7f, -0.054f, 0.016f, -0.044f, 0.038f), pt(-0.036f, 0.072f, 0.25f))
-        val rSideLock = listOf(pt(0.058f, -0.018f, 0.85f), pt(0.046f, 0.048f, 0.7f, 0.054f, 0.016f, 0.044f, 0.038f), pt(0.036f, 0.072f, 0.25f))
-        flats.add(flatEl("hair_bangs", bangs, identity.hairPalette.baseHex, identity.hairPalette.shadowHex))
-        inks.add(inkEl("hair_bangs", bangs, width = 0.0042f, closed = true))
-        inks.add(inkEl("hair_side", lSideLock, width = 0.0036f, label = "hair_side_left"))
-        inks.add(inkEl("hair_side", rSideLock, width = 0.0036f, label = "hair_side_right"))
+        if (!isBack) {
+            // Front spiky silver hair bangs + cheek-framing side locks (cubic Bézier swept locks)
+            val bangs = listOf(
+                pt(-0.056f, -0.018f, 0.8f, -0.048f, -0.058f, -0.036f, 0.01f),
+                pt(-0.028f, -0.006f, 0.4f),
+                pt(-0.018f, -0.036f, 0.8f),
+                pt(-0.004f, -0.004f, 0.4f),
+                pt(0.014f, -0.034f, 0.85f),
+                pt(0.032f, -0.002f, 0.4f),
+                pt(0.056f, -0.022f, 0.8f, 0.046f, -0.056f, 0.038f, -0.072f),
+                pt(0f, -0.078f, 0.95f, 0.028f, -0.082f, -0.028f, -0.082f),
+            )
+            val lSideLock = listOf(pt(-0.058f, -0.018f, 0.85f), pt(-0.046f, 0.048f, 0.7f, -0.054f, 0.016f, -0.044f, 0.038f), pt(-0.036f, 0.072f, 0.25f))
+            val rSideLock = listOf(pt(0.058f, -0.018f, 0.85f), pt(0.046f, 0.048f, 0.7f, 0.054f, 0.016f, 0.044f, 0.038f), pt(0.036f, 0.072f, 0.25f))
+            flats.add(flatEl("hair_bangs", bangs, identity.hairPalette.baseHex, identity.hairPalette.shadowHex))
+            inks.add(inkEl("hair_bangs", bangs, width = 0.0042f, closed = true))
+            inks.add(inkEl("hair_side", lSideLock, width = 0.0036f, label = "hair_side_left"))
+            inks.add(inkEl("hair_side", rSideLock, width = 0.0036f, label = "hair_side_right"))
+        } else {
+            // Back view: layered rear hair crown & tapered nape strands (no front bangs)
+            val rearCrown = listOf(
+                pt(-0.068f, -0.010f, 0.85f, -0.064f, -0.052f, -0.040f, -0.084f),
+                pt(0f, -0.086f, 0.95f, -0.024f, -0.088f, 0.024f, -0.088f),
+                pt(0.068f, -0.010f, 0.85f, 0.040f, -0.084f, 0.064f, -0.052f),
+                pt(0.056f, 0.052f, 0.75f),
+                pt(0.030f, 0.036f, 0.55f),
+                pt(0.018f, 0.068f, 0.75f),
+                pt(0f, 0.042f, 0.55f),
+                pt(-0.020f, 0.068f, 0.75f),
+                pt(-0.032f, 0.036f, 0.55f),
+                pt(-0.056f, 0.052f, 0.75f),
+            )
+            flats.add(flatEl("hair_back", rearCrown, identity.hairPalette.baseHex, identity.hairPalette.shadowHex, label = "hair_rear_crown"))
+            inks.add(inkEl("hair_back", rearCrown, width = 0.0044f, closed = true, label = "hair_rear_crown_ink"))
+            inks.add(inkEl("hair_back", listOf(pt(-0.026f, -0.052f, 0.45f), pt(-0.034f, 0.008f, 0.75f), pt(-0.024f, 0.056f, 0.35f)), width = 0.0028f, label = "hair_back_strand_left"))
+            inks.add(inkEl("hair_back", listOf(pt(0.0f, -0.062f, 0.5f), pt(0.002f, 0.004f, 0.8f), pt(-0.002f, 0.042f, 0.35f)), width = 0.0028f, label = "hair_back_strand_center"))
+            inks.add(inkEl("hair_back", listOf(pt(0.026f, -0.052f, 0.45f), pt(0.034f, 0.008f, 0.75f), pt(0.024f, 0.056f, 0.35f)), width = 0.0028f, label = "hair_back_strand_right"))
+        }
 
         // Clothing folds & crimson hem accent
         inks.add(inkEl("coat_tail", listOf(pt(-coatWidth * 0.42f, 0.31f, 0.4f), pt(-coatWidth * 0.62f, 0.455f, 0.75f)), width = 0.0028f, label = "coat_fold_left"))
@@ -549,7 +570,7 @@ object AiStudioSceneBuilders {
      * limbs, boots) from an evaluated [SkeletonData] pose so walk & fight benchmarks display
      * readable character forms rather than bare stick lines.
      */
-    private fun renderCharacterSilhouetteForPose(
+    internal fun renderCharacterSilhouetteForPose(
         sk: SkeletonData,
         frameIndex: Int,
         prefix: String,
@@ -642,6 +663,47 @@ object AiStudioSceneBuilders {
                     )
                 )
             }
+        }
+        // Bridge left/right shoulder roots and left/right hip roots so limbs stay visually attached
+        val upperArms = wp.values.filter { it.boneId.contains("upper_arm") }
+        if (upperArms.size == 2) {
+            els.add(
+                0,
+                StrokeElement(
+                    id = "${prefix}_shoulder_bridge_f$frameIndex",
+                    points = listOf(
+                        NormalizedPoint(upperArms[0].startX.coerceIn(0.03f, 0.97f), upperArms[0].startY.coerceIn(0.03f, 0.97f), 0.9f),
+                        NormalizedPoint(upperArms[1].startX.coerceIn(0.03f, 0.97f), upperArms[1].startY.coerceIn(0.03f, 0.97f), 0.9f),
+                    ),
+                    colorArgb = bodyColor,
+                    strokeWidthNorm = 0.022f,
+                    brushStyle = BrushStyle.G_PEN,
+                    tapered = false,
+                    characterId = cid,
+                    partId = "shoulders",
+                    creationSource = "ai_artist",
+                ),
+            )
+        }
+        val thighs = wp.values.filter { it.boneId.contains("thigh") }
+        if (thighs.size == 2) {
+            els.add(
+                0,
+                StrokeElement(
+                    id = "${prefix}_hip_bridge_f$frameIndex",
+                    points = listOf(
+                        NormalizedPoint(thighs[0].startX.coerceIn(0.03f, 0.97f), thighs[0].startY.coerceIn(0.03f, 0.97f), 0.9f),
+                        NormalizedPoint(thighs[1].startX.coerceIn(0.03f, 0.97f), thighs[1].startY.coerceIn(0.03f, 0.97f), 0.9f),
+                    ),
+                    colorArgb = bodyColor,
+                    strokeWidthNorm = 0.024f,
+                    brushStyle = BrushStyle.G_PEN,
+                    tapered = false,
+                    characterId = cid,
+                    partId = "pelvis",
+                    creationSource = "ai_artist",
+                ),
+            )
         }
         return els
     }

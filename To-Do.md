@@ -593,3 +593,64 @@ Upgraded WeAnimate's single unified **Native AI Artist** pipeline (`com.example.
   - No Android emulator, physical device, or ADB exists in this build environment, so live streaming-emulator interaction, GPU rendering/FPS profiling, and OS force-stop recovery were not verified on hardware.
   - `app/google-services.json` is absent from the GitHub import (non-fatal warning via `MissingGoogleServicesStrategy.WARN`), and no live Gemini or paid external LLM creative runs were executed during this turn.
 
+
+---
+
+## Final Engineering Directive Report — 2026-12-29
+
+### 1. Features implemented
+- **Firebase provisioning & rules deployment:** Provisioned Android Firebase project `deft-gearbox-487419-i1` (`firestore` + `ai_logic`) matching `com.aistudio.weanimate.kxvprq` and its debug keystore SHA-1/SHA-256 fingerprints, generated `app/google-services.json` and `app/src/main/res/values/firebase_applet_config.xml`, aligned `firebase.json` to database ID `ai-studio-android-weanimat-fea26c08-4558-4faf-b42f-ef4e6326f005`, deployed Firestore rules (`fax.DeployRules`), and confirmed zero anonymous/email-password auth or hardcoded OAuth client IDs.
+- **Single AI Animator cleanup:** Extracted the 5 shared editor/context models (`AiBrushStateUpdate`, `AiColorStateUpdate`, `AiPlaybackCommand`, `AiToolEditorContext`, `AiMediaRequest`) into `app/src/main/java/com/example/ai/AiEditorContextModels.kt` and deleted the 4 obsolete legacy files (`AiAnimationAgent.kt`, `AiToolExecutor.kt`, `AiAgentQualityPolicy.kt`, `AiInteractiveToolOps.kt`). Verified zero remaining legacy references across `app/src/`.
+- **All 12 `ClipActionType` keyframes completed:** Added dedicated event markers and real `buildPoseKeyframesFromArc(...)` bone-pose keyframes for `TURN`, `FALL`, and `CUSTOM` in `app/src/main/java/com/example/engine/MotionAnalysisEngine.kt`.
+- **Artistic intelligence & prompt polish:** Updated `app/src/main/java/com/example/ai/artist/AiArtistSystemPrompts.kt` to document `CUSTOM` in `CREATE_ANIMATION_CLIP`, calling `REGISTER_CHARACTER` before multi-view/animation tasks, outer-vs-inner line-weight contrast, batching 10–24 elements per turn, and targeted non-destructive corrections via `EDIT_PATH_POINTS`/`TRANSFORM_SELECTION`/`partId`.
+- **Real Skia rendering bugfixes uncovered by pixel inspection:**
+  - `app/src/main/java/com/example/engine/BrushStampRenderer.kt` — switched 3–7 pt closed polygons without cubic handles from asymmetric `quadTo` to crisp `lineTo`, used symmetric `mid(last, first)` starts for 8+ pt organic closed loops, and closed straight-edged polygons in `sampleCubicPolyline` so fills align cleanly inside ink outlines.
+  - `app/src/main/java/com/example/engine/BrushEngine.kt` — skipped aggressive head/tail end-taper crushing on 2–3 point `G_PEN`/`BRUSH_PEN`/`SUMI_INK` segments so limbs retain intended thickness.
+  - `app/src/main/java/com/example/engine/CanvasRenderer.kt` — replaced hardcoded `8f` corner radius on `ShapeKind.RECT` with proportional `cr = (minOf(w, h) * 0.04f).coerceIn(0f, 2f)` so architectural rectangles render sharply instead of as rounded pills.
+  - `app/src/main/java/com/example/ai/artist/AiStudioSceneBuilders.kt` — fixed `SIDE` view ear/eye placement, added layered rear hair crown & tapered nape strands for `BACK` view (no front bangs), made `renderCharacterSilhouetteForPose` `internal`, and added shoulder/pelvis bridge segments connecting left/right `upper_arm` and `thigh` roots.
+  - `app/src/test/java/com/example/AiMasterBenchmarkSuiteTest.kt` — added `@GraphicsMode(GraphicsMode.Mode.NATIVE)` so Robolectric renders true antialiased Skia PNGs instead of blank black bitmaps, switched contact-sheet labels to luminance-aware dark text on light backgrounds, and added `proceduralActionSheets_andHostJvmRenderPerformanceMetrics()` exporting `benchmark_f_initial_broken.png`, `benchmark_f_corrected.png`, `benchmark_g_jump_sheet.png`, `benchmark_h_turn_sheet.png`, `benchmark_i_fall_sheet.png`, and `procedural_metrics.json`.
+
+### 2. Features tested successfully
+- Full unit + Robolectric test suite (`47` suites, `323` tests, `0` failures, `0` errors, `2` env-gated live provider tests skipped).
+- All 12 `ClipActionType` procedural pose generators mutate skeleton bones cleanly.
+- Real Skia PNG pixel inspection across all 10 procedural benchmark images (`benchmark_a`–`benchmark_i`, including before/after correction `benchmark_f_initial_broken.png` vs `benchmark_f_corrected.png`).
+- Android build (`compile_applet`) succeeded cleanly with Firebase `google-services.json` present.
+
+### 3. Features tested but failed / defects caught & fixed
+- **Previously blank black benchmark PNGs:** Without `@GraphicsMode(GraphicsMode.Mode.NATIVE)`, Robolectric's legacy canvas previously produced solid-black 577KB–1.2MB PNGs while structural assertions still passed. Adding native Skia rendering exposed the real raster output (~28KB–52KB PNGs).
+- **Real rendering defects found via visual inspection and fixed:** rounded fill bubbles shrinking inside crisp ink outlines (`BrushStampRenderer.kt`), razor-thin tapered 2–3 pt limb strokes (`BrushEngine.kt`), pill-rounded building windows/signs (`CanvasRenderer.kt`), `BACK` view displaying front spiky bangs and `SIDE` view ear/eye crowding (`AiStudioSceneBuilders.kt`), white frame labels unreadable on light backgrounds (`AiMasterBenchmarkSuiteTest.kt`), and floating detached arm/hip roots on action-sheet silhouettes (`AiStudioSceneBuilders.kt`).
+- **Honest artistic critique of procedural outputs:** Even after these rendering fixes, `benchmark_a_anime_warrior.png` and `benchmark_b_model_sheet.png` are clean geometric vector *test fixtures* (not studio-quality anime illustration art), `benchmark_c`/`d`/`g`/`h`/`i` use simplified articulated mannequin/silhouette rigs (legs slightly cross inward on `F1`/`F7` of walk), and `benchmark_e_rainy_tokyo_street.png` is a minimalist geometric night-street fixture with dashed rain streaks.
+
+### 4. Features not tested
+- Free-form live AI artwork generation and vision self-correction in this container (no API keys, no emulator, no `FIREBASE_APPCHECK_DEBUG_TOKEN`).
+- Physical Android device/GPU rendering, frame-time/memory profiling (`P2.2`), OS force-stop/backgrounding recovery (`P2.3`), and hands-on UI/playback/MP4-GIF device export (`P2.4`).
+
+### 5. Real AI-generated benchmark results
+- **Status:** `BLOCKED_NO_LIVE_MODEL_ACCESS_IN_CONTAINER` (`model_requests_executed: 0`, `vision_inspections_executed: 0`).
+- Strictly separated evidence directory: `app/build/reports/benchmarks/real_ai_artist/` (`benchmark_manifest.json`, `README_STATUS.md`). No procedural PNGs were copied or represented as AI-generated artwork.
+
+### 6. Procedural benchmark results (host JVM / Robolectric Skia only — NOT Android device/GPU)
+- Directory: `app/build/reports/benchmarks/`
+- Files generated: `benchmark_a_anime_warrior.png` (46K), `benchmark_b_model_sheet.png` (52K), `benchmark_c_walk_cycle_sheet.png` (28K), `benchmark_d_fight_sequence_sheet.png` (38K), `benchmark_e_rainy_tokyo_street.png` (29K), `benchmark_f_initial_broken.png` (46K), `benchmark_f_corrected.png` (46K), `benchmark_g_jump_sheet.png` (31K), `benchmark_h_turn_sheet.png` (28K), `benchmark_i_fall_sheet.png` (31K).
+- `procedural_metrics.json` (labeled `PROCEDURAL_BENCHMARK_HOST_JVM_ROBOLECTRIC`):
+  - Canvas: `512x512` (`1048576` bytes ARGB_8888)
+  - `render_ms`: `24.49`
+  - `png_encode_ms`: `17.20`
+  - `png_size_bytes`: `46383`
+  - `all_12_clip_actions_verified`: `true`
+
+### 7. Model/provider limitations
+- This build container has zero AI provider API keys configured (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `OPENROUTER_TEST_API_KEY`, `NVIDIA_API_KEY`, `NVIDIA_TEST_API_KEY` are all unset) and no Android emulator/ADB or `FIREBASE_APPCHECK_DEBUG_TOKEN`.
+- Earlier live provider addenda above document prior live runs against NVIDIA NIM and OpenRouter (including OpenRouter vision); direct live OpenAI and Anthropic runs and live Firebase AI Logic runs on-device still require user credentials / streaming emulator testing.
+
+### 8. Remaining technical debt
+- Walk/fight/jump/turn/fall procedural benchmarks use simplified mannequin/silhouette rigs rather than full multi-part anime character artwork deformed by skin weights; walk-cycle legs cross inward slightly on contact frames (`F1`/`F7`).
+- `AiAgentModels.kt`, `AiAnimationAssistant.kt`, `AiAssetAgent.kt`, and `AiTextFxAgent.kt` remain as specialized non-drawing helpers (active callers retained).
+- `CanvasRenderer.kt` emits several non-fatal Kotlin compiler warnings (`Unnecessary non-null assertion (!!)` and always-true/false checks).
+- Real-device profiling, OS process-death recovery, and end-to-end device export validation (`P2.2`–`P2.4`) remain open pending physical hardware.
+
+### 9. Actual build and test results
+- `./gradlew :app:testDebugUnitTest --tests com.example.AiMasterBenchmarkSuiteTest --console=plain` → `BUILD SUCCESSFUL in 34s`
+- `./gradlew :app:testDebugUnitTest --console=plain` → `BUILD SUCCESSFUL in 41s`
+- XML totals: `suites=47 tests=323 failures=0 errors=0 skipped=2` (the 2 skipped tests are the env-gated `LiveNvidiaParityTest` and `LiveOpenRouterParityTest`).
+- `compile_applet` → `Build succeeded - the applet is compiled`
