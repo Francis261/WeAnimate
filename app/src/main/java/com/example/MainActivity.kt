@@ -10,8 +10,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
@@ -53,13 +51,7 @@ class MainActivity : ComponentActivity() {
                     AnimatedContent(
                         targetState = activeProjectId,
                         transitionSpec = {
-                            if (targetState != null) {
-                                (slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(200))) togetherWith
-                                    (slideOutHorizontally(tween(220)) { -it / 4 } + fadeOut(tween(180)))
-                            } else {
-                                (slideInHorizontally(tween(220)) { -it / 4 } + fadeIn(tween(180))) togetherWith
-                                    (slideOutHorizontally(tween(240)) { it / 3 } + fadeOut(tween(200)))
-                            }
+                            fadeIn(tween(140)) togetherWith fadeOut(tween(90))
                         },
                         label = "studio_navigation",
                     ) { projectId ->

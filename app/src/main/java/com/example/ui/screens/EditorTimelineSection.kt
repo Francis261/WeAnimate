@@ -182,6 +182,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -1995,6 +1996,27 @@ internal fun MultiLayerTimeline(
                                             .border(1.dp, SnapGuideColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp)),
                                     )
                                 }
+                                val visibleFrameRange by remember(project.frameCount, currentFrameIndex, spansPx) {
+                                    derivedStateOf {
+                                        val count = project.frameCount
+                                        if (count <= 0) return@derivedStateOf IntRange.EMPTY
+                                        if (viewportWidthPx <= 0 || spansPx.size < count) {
+                                            val lo = (currentFrameIndex - 5).coerceAtLeast(0)
+                                            val hi = (currentFrameIndex + 5).coerceAtMost(count - 1)
+                                            return@derivedStateOf lo..hi
+                                        }
+                                        val bufferPx = 240f
+                                        val minX = hScroll.value.toFloat() - bufferPx
+                                        val maxX = hScroll.value.toFloat() + viewportWidthPx.toFloat() + bufferPx
+                                        var first = 0
+                                        while (first < count && spansPx[first].second < minX) first++
+                                        var last = first
+                                        while (last < count && spansPx[last].first <= maxX) last++
+                                        val startIdx = first.coerceIn(0, count - 1)
+                                        val endIdx = (last - 1).coerceIn(startIdx, count - 1)
+                                        startIdx..endIdx
+                                    }
+                                }
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
@@ -2043,12 +2065,11 @@ internal fun MultiLayerTimeline(
                                             (layer.hasTrimRange || (layerIdx == activeLayerIndex && trimDragSide != TrimDragSide.NONE)) && fIdx !in rowStart..rowEnd
                                         }
                                         val cellWidth = timelineCellWidthDp(hold, timelineZoom).dp
-                                        var cellOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+                                        val isInVisibleWindow = fIdx in visibleFrameRange
                                         Box(
                                             modifier = Modifier
                                                 .width(cellWidth)
                                                 .fillMaxHeight()
-                                                .onGloballyPositioned { cellOriginInRoot = it.positionInRoot() }
                                                 .clip(RoundedCornerShape(7.dp))
                                                 .border(
                                                     width = when {
@@ -2077,11 +2098,13 @@ internal fun MultiLayerTimeline(
                                                         },
                                                     )
                                                 }
-                                                .pointerInput(layerIdx, fIdx, layersTopDown.size, project.frameCount) {
+                                                .pointerInput(layerIdx, fIdx, rowIdx, layersTopDown.size, project.frameCount) {
                                                     detectDragGesturesAfterLongPress(
                                                         onDragStart = { startOffset ->
                                                             draggingRef = cellRef
-                                                            dragPointerInRoot = cellOriginInRoot + startOffset
+                                                            val cellX = latestSpansPx.getOrNull(fIdx)?.first ?: 0f
+                                                            val cellY = rowIdx * rowStepPx
+                                                            dragPointerInRoot = gridOriginInRoot + Offset(cellX, cellY) + startOffset
                                                             hoverDropRef = resolveDropTarget(dragPointerInRoot)
                                                         },
                                                         onDrag = { change, dragAmount ->
@@ -2106,7 +2129,11 @@ internal fun MultiLayerTimeline(
                                                 }
                                                 .testTag("timeline_cell_${layerIdx}_$fIdx"),
                                         ) {
-                                            FrameThumbnailCanvas(project, layerIdx, fIdx, revision, Modifier.fillMaxSize())
+                                            if (isInVisibleWindow) {
+                                                FrameThumbnailCanvas(project, layerIdx, fIdx, revision, Modifier.fillMaxSize())
+                                            } else {
+                                                Box(Modifier.fillMaxSize().background(Color(project.backgroundColorArgb)))
+                                            }
                                             if (isMultiSelected) {
                                                 Box(Modifier.fillMaxSize().background(Color(0x33FFD166)))
                                                 Box(

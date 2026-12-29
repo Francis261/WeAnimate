@@ -353,6 +353,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     internal var copiedElements: List<StrokeElement> = emptyList()
     private var playbackJob: Job? = null
     private var autoSaveJob: Job? = null
+    private var openProjectJob: Job? = null
     private var currentProjectId: String? = null
 
     private val fxPrefs = EditorUiPrefs(application)
@@ -360,50 +361,105 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openProject(projectId: String) {
         if (currentProjectId == projectId && _uiState.value.project != null) return
+        openProjectJob?.cancel()
         stopPlayback()
         currentProjectId = projectId
         undoStack.clear()
         redoStack.clear()
         _uiState.value = EditorUiState(
             isLoading = true,
-            savedPalette = repository.getCustomPalette(),
-            favoriteBrushes = repository.getFavoriteBrushes(),
-            recentBrushes = repository.getRecentBrushes(),
             hasCopiedFrame = copiedFrame != null,
             copiedLayerEffects = copiedLayerFx,
-            savedFxPresets = fxPrefs.loadFxPresets(),
         )
 
-        viewModelScope.launch {
+        openProjectJob = viewModelScope.launch {
             val loaded = repository.loadProject(projectId)
+            if (currentProjectId != projectId) return@launch
             if (loaded != null) {
+                val app = getApplication<Application>()
                 val topLayerIdx = (loaded.layers.size - 1).coerceAtLeast(0)
-                val uiPrefs = EditorUiPrefs(getApplication())
-                val audit = CloudMediaInspector.inspect(loaded)
-                audioPlayer.prepare(loaded.audioTrack)
-                voiceoverPlayer.prepare(loaded.voiceoverTrack)
-                val memDir = File(getApplication<Application>().filesDir, "ai_chat_memory")
-                val loadedMemory = com.example.ai.AiStudioMemoryManager.load(memDir, loaded.id)
-                val savedModel = com.example.ai.AiStudioModelOption.fromId(uiPrefs.loadAiModelId())
-                val savedImgModel = com.example.ai.AiImageModelOption.fromId(uiPrefs.loadAiImageModelId())
-                val savedMode = runCatching { com.example.ai.AiChatMode.valueOf(uiPrefs.loadAiChatMode()) }
-                    .getOrDefault(com.example.ai.AiChatMode.DRAW)
-                val loadedProviderRegistry = com.example.ai.AiProviderStore(getApplication()).loadRegistry()
-                val effectiveGeminiModel = if (loadedProviderRegistry.activeProvider.protocol == com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
-                    com.example.ai.AiStudioModelOption.fromId(loadedProviderRegistry.activeModelId)
-                } else {
-                    savedModel
+                val uiPrefs = EditorUiPrefs(app)
+                val fastPrefs = withContext(Dispatchers.IO) {
+                    val savedModel = com.example.ai.AiStudioModelOption.fromId(uiPrefs.loadAiModelId())
+                    val savedImgModel = com.example.ai.AiImageModelOption.fromId(uiPrefs.loadAiImageModelId())
+                    val savedMode = runCatching { com.example.ai.AiChatMode.valueOf(uiPrefs.loadAiChatMode()) }
+                        .getOrDefault(com.example.ai.AiChatMode.DRAW)
+                    FastProjectPrefs(
+                        savedPalette = repository.getCustomPalette(),
+                        stylusOnlyMode = repository.isStylusOnlyMode(),
+                        pressureCurve = repository.getPressureCurve(),
+                        audioScrubEnabled = repository.isAudioScrubEnabled(),
+                        symbols = repository.loadSymbols(),
+                        favoriteBrushes = repository.getFavoriteBrushes(),
+                        recentBrushes = repository.getRecentBrushes(),
+                        savedFxPresets = fxPrefs.loadFxPresets(),
+                        lastCloudSyncMs = uiPrefs.loadLastCloudSyncMs(loaded.id),
+                        savedModel = savedModel,
+                        savedImgModel = savedImgModel,
+                        savedMode = savedMode,
+                    )
                 }
-                com.example.ai.AiImageStudioEngine.preferredModelOption = savedImgModel
-                AiArtistRuntime.provider = com.example.ai.artist.FirebaseAiArtistProvider(selectedModelOption = effectiveGeminiModel)
-                val artistMemDir = File(getApplication<Application>().filesDir, "ai_artist_memory")
-                val resumedDirector = com.example.ai.artist.director.AiAnimationDirector.resumeAnimationTask(
-                    memoryDir = artistMemDir,
+                if (currentProjectId != projectId) return@launch
+                com.example.ai.AiImageStudioEngine.preferredModelOption = fastPrefs.savedImgModel
+                _uiState.value = EditorUiState(
+                    isLoading = false,
                     project = loaded,
-                    liveRevision = 0L,
+                    showCameraTrackOnTimeline = loaded.cameraKeyframes.isNotEmpty(),
+                    showReferenceOverlay = loaded.referenceImagePath != null,
+                    currentFrameIndex = 0,
+                    activeLayerIndex = topLayerIdx,
+                    savedPalette = fastPrefs.savedPalette,
+                    stylusOnlyMode = fastPrefs.stylusOnlyMode,
+                    pressureCurve = fastPrefs.pressureCurve,
+                    audioScrubEnabled = fastPrefs.audioScrubEnabled,
+                    symbols = fastPrefs.symbols,
+                    favoriteBrushes = fastPrefs.favoriteBrushes,
+                    recentBrushes = fastPrefs.recentBrushes,
+                    hasCopiedFrame = copiedFrame != null,
+                    copiedLayerEffects = copiedLayerFx,
+                    savedFxPresets = fastPrefs.savedFxPresets,
+                    lastCloudSyncMs = fastPrefs.lastCloudSyncMs,
+                    aiChatMode = fastPrefs.savedMode,
+                    selectedAiModel = fastPrefs.savedModel,
+                    selectedAiImageModel = fastPrefs.savedImgModel,
                 )
-                AiArtistRuntime.activeDirectorSession = resumedDirector
-                val recoveredArtistState = resumedDirector?.let { dirSession ->
+
+                val bgData = withContext(Dispatchers.IO) {
+                    val audit = CloudMediaInspector.inspect(loaded)
+                    if (currentProjectId == projectId) {
+                        audioPlayer.prepare(loaded.audioTrack)
+                        voiceoverPlayer.prepare(loaded.voiceoverTrack)
+                        if (currentProjectId != projectId) {
+                            audioPlayer.release()
+                            voiceoverPlayer.release()
+                        }
+                    }
+                    val memDir = File(app.filesDir, "ai_chat_memory")
+                    val loadedMemory = com.example.ai.AiStudioMemoryManager.load(memDir, loaded.id)
+                    val loadedProviderRegistry = com.example.ai.AiProviderStore(app).loadRegistry()
+                    val effectiveGeminiModel = if (loadedProviderRegistry.activeProvider.protocol == com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
+                        com.example.ai.AiStudioModelOption.fromId(loadedProviderRegistry.activeModelId)
+                    } else {
+                        fastPrefs.savedModel
+                    }
+                    val artistMemDir = File(app.filesDir, "ai_artist_memory")
+                    val resumedDirector = com.example.ai.artist.director.AiAnimationDirector.resumeAnimationTask(
+                        memoryDir = artistMemDir,
+                        project = loaded,
+                        liveRevision = 0L,
+                    )
+                    DeferredProjectState(
+                        missingMediaCount = audit.missingPaths.size,
+                        loadedMemory = loadedMemory,
+                        loadedProviderRegistry = loadedProviderRegistry,
+                        effectiveGeminiModel = effectiveGeminiModel,
+                        resumedDirector = resumedDirector,
+                    )
+                }
+                if (currentProjectId != projectId) return@launch
+                AiArtistRuntime.provider = com.example.ai.artist.FirebaseAiArtistProvider(selectedModelOption = bgData.effectiveGeminiModel)
+                AiArtistRuntime.activeDirectorSession = bgData.resumedDirector
+                val recoveredArtistState = bgData.resumedDirector?.let { dirSession ->
                     val note = dirSession.task.lastReconciliationSummary
                         .takeIf { it.isNotBlank() }
                         ?.let { "Recovered ($it)" }
@@ -420,49 +476,72 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         ),
                     )
                 } ?: com.example.ai.artist.AiArtistUiState()
-                _uiState.value = EditorUiState(
-                    isLoading = false,
-                    project = loaded,
-                    showCameraTrackOnTimeline = loaded.cameraKeyframes.isNotEmpty(),
-                    showReferenceOverlay = loaded.referenceImagePath != null,
-                    currentFrameIndex = recoveredArtistState.task?.activeFrameIndex?.coerceIn(0, (loaded.frameCount - 1).coerceAtLeast(0)) ?: 0,
-                    activeLayerIndex = topLayerIdx,
-                    savedPalette = repository.getCustomPalette(),
-                    stylusOnlyMode = repository.isStylusOnlyMode(),
-                    pressureCurve = repository.getPressureCurve(),
-                    audioScrubEnabled = repository.isAudioScrubEnabled(),
-                    symbols = repository.loadSymbols(),
-                    favoriteBrushes = repository.getFavoriteBrushes(),
-                    recentBrushes = repository.getRecentBrushes(),
-                    hasCopiedFrame = copiedFrame != null,
-                    missingMediaCount = audit.missingPaths.size,
-                    lastCloudSyncMs = uiPrefs.loadLastCloudSyncMs(loaded.id),
-                    aiChatMode = savedMode,
-                    selectedAiModel = effectiveGeminiModel,
-                    selectedAiImageModel = savedImgModel,
-                    aiMemory = loadedMemory,
-                    aiProviderRegistry = loadedProviderRegistry,
-                    aiArtistState = recoveredArtistState,
-                )
+                _uiState.update { cur ->
+                    if (cur.project?.id != projectId) return@update cur
+                    val restoredFrame = recoveredArtistState.task?.activeFrameIndex
+                        ?.coerceIn(0, (loaded.frameCount - 1).coerceAtLeast(0))
+                    cur.copy(
+                        currentFrameIndex = if (cur.currentFrameIndex == 0 && restoredFrame != null) restoredFrame else cur.currentFrameIndex,
+                        missingMediaCount = bgData.missingMediaCount,
+                        selectedAiModel = bgData.effectiveGeminiModel,
+                        aiMemory = bgData.loadedMemory,
+                        aiProviderRegistry = bgData.loadedProviderRegistry,
+                        aiArtistState = recoveredArtistState,
+                    )
+                }
             } else {
+                val fallbackPrefs = withContext(Dispatchers.IO) {
+                    Triple(
+                        repository.getCustomPalette(),
+                        repository.getFavoriteBrushes(),
+                        repository.getRecentBrushes(),
+                    )
+                }
+                if (currentProjectId != projectId) return@launch
                 _uiState.value = EditorUiState(
                     isLoading = false,
                     statusMessage = "Could not open project",
-                    savedPalette = repository.getCustomPalette(),
-                    favoriteBrushes = repository.getFavoriteBrushes(),
-                    recentBrushes = repository.getRecentBrushes(),
+                    savedPalette = fallbackPrefs.first,
+                    favoriteBrushes = fallbackPrefs.second,
+                    recentBrushes = fallbackPrefs.third,
                 )
             }
         }
     }
 
+    private data class FastProjectPrefs(
+        val savedPalette: List<Long>,
+        val stylusOnlyMode: Boolean,
+        val pressureCurve: Float,
+        val audioScrubEnabled: Boolean,
+        val symbols: List<SymbolItem>,
+        val favoriteBrushes: List<BrushStyle>,
+        val recentBrushes: List<BrushStyle>,
+        val savedFxPresets: List<SavedFxPreset>,
+        val lastCloudSyncMs: Long?,
+        val savedModel: com.example.ai.AiStudioModelOption,
+        val savedImgModel: com.example.ai.AiImageModelOption,
+        val savedMode: com.example.ai.AiChatMode,
+    )
+
+    private data class DeferredProjectState(
+        val missingMediaCount: Int,
+        val loadedMemory: com.example.ai.AiLongTermMemory,
+        val loadedProviderRegistry: com.example.ai.AiProviderRegistryState,
+        val effectiveGeminiModel: com.example.ai.AiStudioModelOption,
+        val resumedDirector: com.example.ai.artist.director.AiAnimationDirector.DirectorSession?,
+    )
+
     fun closeProjectAndSave(onSaved: () -> Unit = {}) {
+        openProjectJob?.cancel()
+        openProjectJob = null
         stopPlayback()
         audioPlayer.release()
         voiceoverPlayer.release()
         autoSaveJob?.cancel()
         val project = _uiState.value.project
         if (project == null) {
+            currentProjectId = null
             onSaved()
             return
         }

@@ -37,6 +37,24 @@ object ThumbnailCache {
         return "${project.id}:${layer.id}:$frameIndex:${widthPx}x${heightPx}:${project.backgroundColorArgb}:$elHash:$bgPathHash:$trHash:$staticHash"
     }
 
+    fun getIfCached(
+        project: ProjectData,
+        layerIndex: Int,
+        frameIndex: Int,
+        widthPx: Int,
+        heightPx: Int,
+    ): Bitmap? {
+        if (widthPx <= 0 || heightPx <= 0) return null
+        project.layers.getOrNull(layerIndex) ?: return null
+        val w = widthPx.coerceIn(16, 320)
+        val h = heightPx.coerceIn(16, 240)
+        val key = buildKey(project, layerIndex, frameIndex, w, h)
+        if (key.isEmpty()) return null
+        return synchronized(cache) {
+            cache.get(key)?.takeIf { !it.isRecycled }
+        }
+    }
+
     fun getOrRender(
         project: ProjectData,
         layerIndex: Int,

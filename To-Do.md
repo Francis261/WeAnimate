@@ -910,3 +910,37 @@ Transformed the existing **Native AI Artist** (`com.example.ai.artist.*`) into a
   - The 2 skipped tests are env-gated live API key tests: `LiveNvidiaParityTest.endToEndNvidiaNimPlanStepExecuteQcAndSerialize` and `LiveOpenRouterParityTest.endToEndOpenRouterPlanStepVisionExecuteQcAndSerialize`.
 - `compile_applet` → `Build succeeded - the applet is compiled`.
 - Remaining limitations: no live cloud LLM API keys, no physical Android device/emulator, and no offline Robolectric SDK 34 artifact cache in this container; live provider benchmarks and on-device QA remain to be run externally.
+
+## Studio Entry Hang Fixes (Low-End Device / Poco C64) — 2026-12-29
+
+### Root Causes Fixed
+1. **Main-thread blocking in `EditorViewModel.openProject` & thread-safe audio player:**
+   - Added `openProjectJob` cancellation in `openProject` and `closeProjectAndSave`, moved SharedPreferences/JSON reads (`getCustomPalette`, `isStylusOnlyMode`, `getPressureCurve`, `isAudioScrubEnabled`, `loadSymbols`, `getFavoriteBrushes`, `getRecentBrushes`, `loadFxPresets`, AI prefs) to `Dispatchers.IO`, emitted `isLoading = false` as soon as the project loads, and deferred heavy work (`CloudMediaInspector.inspect`, `audioPlayer.prepare`, `voiceoverPlayer.prepare`, `AiStudioMemoryManager.load`, `AiProviderStore.loadRegistry`, and `AiAnimationDirector.resumeAnimationTask`) to `Dispatchers.IO` with stale-project guards and `release()` on cancellation.
+   - Added `@Synchronized` to `TimelineAudioPlayer` methods (`prepare`, `startFrom`, `scrubSnippet`, `setGain`, `pause`, `release`).
+2. **Redundant WindowManager relayouts & heavy overlapping transition:**
+   - Replaced overlapping dual-screen `slideInHorizontally`/`slideOutHorizontally` transition in `MainActivity.kt` with a fast `fadeIn(tween(140)) togetherWith fadeOut(tween(90))`.
+   - Guarded fullscreen `LaunchedEffect` and `DisposableEffect` in `EditorScreen.kt` with `appliedFullscreenWindow` and value equality checks so normal studio entry/exit does not mutate `requestedOrientation`, `layoutInDisplayCutoutMode`, or system bars unnecessarily.
+3. **Eager timeline thumbnail storm & empty-frame bitmap waste:**
+   - Added read-only `ThumbnailCache.getIfCached(...)`.
+   - Updated `FrameThumbnailCanvas` in `DrawingCanvas.kt` to fast-path empty frames with a plain background `Box` (no `Bitmap` allocation) and render non-empty cache misses asynchronously on `Dispatchers.Default` via `produceState`.
+   - Windowed `FrameThumbnailCanvas` mounting in `EditorTimelineSection.kt` to `visibleFrameRange` (via `derivedStateOf` with a 240px scroll buffer) and removed per-cell `cellOriginInRoot` + `.onGloballyPositioned`, computing drag root coordinates from `gridOriginInRoot + Offset(cellX, cellY) + startOffset`.
+4. **Renderer cache thread-safety, unnecessary `saveLayer` FBOs & degenerate loop guards:**
+   - Guarded all reads/writes/clears of `bitmapCache` and `layerFxCache` in `CanvasRenderer.kt` with dedicated lock objects so background thumbnail rendering cannot corrupt LRU maps.
+   - Skipped `canvas.saveLayer(...)` in `CanvasRenderer.drawLayerFrame` when a layer is opaque (`alphaInt == 255`), `NORMAL` blend mode, untinted, unmasked, without color-matrix filter, and has no active/visible eraser strokes.
+   - Added finite/positive dimension guards, minimum step clamps, and iteration caps to `drawGrid`, `drawRulerGuideBody`, `SCANLINES`, and `HALFTONE`.
+
+### Files Modified
+- `app/src/main/java/com/example/engine/AudioEngine.kt`
+- `app/src/main/java/com/example/viewmodel/EditorViewModel.kt`
+- `app/src/main/java/com/example/MainActivity.kt`
+- `app/src/main/java/com/example/ui/screens/EditorScreen.kt`
+- `app/src/main/java/com/example/engine/ThumbnailCache.kt`
+- `app/src/main/java/com/example/ui/components/DrawingCanvas.kt`
+- `app/src/main/java/com/example/ui/screens/EditorTimelineSection.kt`
+- `app/src/main/java/com/example/engine/CanvasRenderer.kt`
+- `app/src/test/java/com/example/StudioEntryPerformanceTest.kt` (new)
+
+### Verification Results & Remaining Limitations
+- Focused Robolectric suite (`./gradlew :app:testDebugUnitTest --tests "com.example.StudioEntryPerformanceTest" --tests "com.example.FullFiveUpgradesTest" --tests "com.example.ProductionDirectorWorkflowTest" --console=plain`): **16/16 passed** (`StudioEntryPerformanceTest`: 3/3, `FullFiveUpgradesTest`: 6/6, `ProductionDirectorWorkflowTest`: 7/7; 0 failed, 0 skipped).
+- `compile_applet` → `Build succeeded - the applet is compiled`.
+- Remaining limitations: no physical Poco C64 device or Android emulator is available in this container; reinstall and retest studio creation/opening directly on the device.

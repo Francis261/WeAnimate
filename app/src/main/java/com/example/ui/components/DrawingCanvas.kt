@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -42,7 +43,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1568,38 +1572,74 @@ fun FrameThumbnailCanvas(
     modifier: Modifier = Modifier,
 ) {
     val layer = project.layers.getOrNull(layerIndex)
-    Canvas(modifier = modifier) {
-        val rev = revision
-        if (rev >= 0 && layer != null) {
-            val w = size.width.toInt().coerceAtLeast(1)
-            val h = size.height.toInt().coerceAtLeast(1)
-            val cached = com.example.engine.ThumbnailCache.getOrRender(
+    val frame = layer?.frames?.getOrNull(frameIndex)
+    val hasGradient = layer?.backgroundGradientTopArgb != null && layer.backgroundGradientBottomArgb != null
+    val isEmptyFrame = layer == null || (
+        !hasGradient &&
+            layer.staticImagePath == null &&
+            frame?.backgroundImagePath == null &&
+            (frame == null || frame.elements.isEmpty())
+        )
+    if (isEmptyFrame) {
+        Box(modifier = modifier.background(Color(project.backgroundColorArgb)))
+        return
+    }
+
+    var sizePx by remember { mutableStateOf(IntSize.Zero) }
+    val thumbKey = remember(project.id, layer.id, frameIndex, revision, sizePx.width, sizePx.height) {
+        if (sizePx.width <= 0 || sizePx.height <= 0) ""
+        else com.example.engine.ThumbnailCache.buildKey(
+            project = project,
+            layerIndex = layerIndex,
+            frameIndex = frameIndex,
+            widthPx = sizePx.width.coerceIn(16, 320),
+            heightPx = sizePx.height.coerceIn(16, 240),
+        )
+    }
+    val cachedNow = remember(thumbKey, sizePx) {
+        if (thumbKey.isEmpty()) null
+        else com.example.engine.ThumbnailCache.getIfCached(
+            project = project,
+            layerIndex = layerIndex,
+            frameIndex = frameIndex,
+            widthPx = sizePx.width,
+            heightPx = sizePx.height,
+        )
+    }
+    val renderedBitmap by produceState<android.graphics.Bitmap?>(
+        initialValue = cachedNow,
+        key1 = thumbKey,
+        key2 = sizePx,
+    ) {
+        if (thumbKey.isEmpty()) {
+            value = null
+            return@produceState
+        }
+        if (cachedNow != null && !cachedNow.isRecycled) {
+            value = cachedNow
+            return@produceState
+        }
+        val rendered = withContext(Dispatchers.Default) {
+            com.example.engine.ThumbnailCache.getOrRender(
                 project = project,
                 layerIndex = layerIndex,
                 frameIndex = frameIndex,
-                widthPx = w,
-                heightPx = h,
+                widthPx = sizePx.width,
+                heightPx = sizePx.height,
             )
-            if (cached != null) {
-                drawImage(
-                    image = cached.asImageBitmap(),
-                    dstSize = IntSize(w, h),
-                )
-            } else {
-                drawIntoCanvas { canvas ->
-                    val nc = canvas.nativeCanvas
-                    nc.drawColor(project.backgroundColorArgb.toInt())
-                    CanvasRenderer.drawLayerFrame(
-                        canvas = nc,
-                        layer = layer,
-                        frameIndex = frameIndex,
-                        width = size.width,
-                        height = size.height,
-                        tintColorArgb = null,
-                        alphaMultiplier = 1f,
-                    )
-                }
-            }
+        }
+        value = rendered
+    }
+    val bgColor = remember(project.backgroundColorArgb) { Color(project.backgroundColorArgb) }
+    Canvas(modifier = modifier.onSizeChanged { if (it != sizePx) sizePx = it }) {
+        val bmp = renderedBitmap
+        if (bmp != null && !bmp.isRecycled) {
+            drawImage(
+                image = bmp.asImageBitmap(),
+                dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
+            )
+        } else {
+            drawRect(color = bgColor)
         }
     }
 }

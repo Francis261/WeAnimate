@@ -482,48 +482,68 @@ fun EditorScreen(
     LaunchedEffect(state.currentFrameIndex, state.activeLayerIndex, state.project?.id) {
         vdcManager.cancelActiveStroke()
     }
+    var appliedFullscreenWindow by remember { mutableStateOf(false) }
     LaunchedEffect(state.isFullscreenPreview, fullscreenLandscapeRequested) {
-        val activity = findActivity(context)
         if (!state.isFullscreenPreview) {
             showFullscreenToolsSheet = false
             fullscreenLandscapeRequested = false
+            if (!appliedFullscreenWindow) return@LaunchedEffect
         }
-        if (activity != null) {
-            val controller = WindowCompat.getInsetsController(activity.window, view)
-            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            if (state.isFullscreenPreview) {
-                controller.hide(WindowInsetsCompat.Type.systemBars())
-            } else {
-                controller.show(WindowInsetsCompat.Type.systemBars())
-            }
-            activity.requestedOrientation = if (state.isFullscreenPreview && fullscreenLandscapeRequested) {
+        val activity = findActivity(context) ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(activity.window, view)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (state.isFullscreenPreview) {
+            appliedFullscreenWindow = true
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            val desiredOrientation = if (fullscreenLandscapeRequested) {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
+            if (activity.requestedOrientation != desiredOrientation) {
+                activity.requestedOrientation = desiredOrientation
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val lp = activity.window.attributes
-                lp.layoutInDisplayCutoutMode = if (state.isFullscreenPreview) {
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                } else {
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    activity.window.attributes = lp
                 }
-                activity.window.attributes = lp
+            }
+        } else {
+            appliedFullscreenWindow = false
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            if (activity.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val lp = activity.window.attributes
+                if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT) {
+                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                    activity.window.attributes = lp
+                }
             }
         }
     }
     DisposableEffect(vdcManager, context, view) {
         onDispose {
             vdcManager.cancelActiveStroke()
-            findActivity(context)?.let { activity ->
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val lp = activity.window.attributes
-                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
-                    activity.window.attributes = lp
+            if (appliedFullscreenWindow) {
+                appliedFullscreenWindow = false
+                findActivity(context)?.let { activity ->
+                    if (activity.requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val lp = activity.window.attributes
+                        if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT) {
+                            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                            activity.window.attributes = lp
+                        }
+                    }
+                    WindowCompat.getInsetsController(activity.window, view)
+                        .show(WindowInsetsCompat.Type.systemBars())
                 }
-                WindowCompat.getInsetsController(activity.window, view)
-                    .show(WindowInsetsCompat.Type.systemBars())
             }
         }
     }

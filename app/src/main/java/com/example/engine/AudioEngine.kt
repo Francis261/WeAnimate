@@ -206,6 +206,7 @@ class TimelineAudioPlayer {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingPause: Runnable? = null
 
+    @Synchronized
     fun prepare(track: com.example.data.model.AudioTrackData?) {
         if (track == null || !File(track.filePath).exists()) {
             release()
@@ -228,6 +229,7 @@ class TimelineAudioPlayer {
         }
     }
 
+    @Synchronized
     fun startFrom(positionMs: Long, track: com.example.data.model.AudioTrackData?) {
         cancelPendingPause()
         prepare(track)
@@ -243,6 +245,7 @@ class TimelineAudioPlayer {
     /**
      * Plays a brief audio snippet (~120ms) starting at [positionMs] during timeline scrubbing.
      */
+    @Synchronized
     fun scrubSnippet(
         positionMs: Long,
         track: com.example.data.model.AudioTrackData?,
@@ -265,6 +268,7 @@ class TimelineAudioPlayer {
         }
     }
 
+    @Synchronized
     fun setGain(multiplier: Float, track: com.example.data.model.AudioTrackData?) {
         val p = player ?: return
         if (track == null || track.isMuted) {
@@ -275,6 +279,7 @@ class TimelineAudioPlayer {
         runCatching { p.setVolume(vol, vol) }
     }
 
+    @Synchronized
     fun pause() {
         cancelPendingPause()
         runCatching { if (player?.isPlaying == true) player?.pause() }
@@ -285,6 +290,7 @@ class TimelineAudioPlayer {
         pendingPause = null
     }
 
+    @Synchronized
     fun release() {
         cancelPendingPause()
         runCatching {

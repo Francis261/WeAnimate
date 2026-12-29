@@ -55,12 +55,14 @@ import kotlin.math.sin
 
 object CanvasRenderer {
 
+    private val bitmapCacheLock = Any()
     private val bitmapCache = object : LinkedHashMap<String, Bitmap>(24, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean {
             return size > 24
         }
     }
 
+    private val layerFxCacheLock = Any()
     private val layerFxCache = object : LinkedHashMap<String, Bitmap>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean {
             return size > 8
@@ -68,15 +70,15 @@ object CanvasRenderer {
     }
 
     fun clearImageCache() {
-        bitmapCache.clear()
-        layerFxCache.clear()
+        synchronized(bitmapCacheLock) { bitmapCache.clear() }
+        synchronized(layerFxCacheLock) { layerFxCache.clear() }
     }
 
     internal fun clearLayerFxCache() {
-        layerFxCache.clear()
+        synchronized(layerFxCacheLock) { layerFxCache.clear() }
     }
 
-    internal fun layerFxCacheSize(): Int = layerFxCache.size
+    internal fun layerFxCacheSize(): Int = synchronized(layerFxCacheLock) { layerFxCache.size }
 
     private fun computeFrameElementsKey(
         layerId: String,
@@ -118,7 +120,9 @@ object CanvasRenderer {
     }
 
     private fun loadBitmapCached(path: String): Bitmap? {
-        bitmapCache[path]?.let { if (!it.isRecycled) return it }
+        synchronized(bitmapCacheLock) {
+            bitmapCache[path]?.let { if (!it.isRecycled) return it }
+        }
         val file = File(path)
         if (!file.exists()) return null
         return runCatching {
@@ -128,7 +132,11 @@ object CanvasRenderer {
             var sample = 1
             while (opts.outWidth / sample > maxDim || opts.outHeight / sample > maxDim) sample *= 2
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-            BitmapFactory.decodeFile(path, decodeOpts)?.also { bitmapCache[path] = it }
+            BitmapFactory.decodeFile(path, decodeOpts)?.also { bmp ->
+                synchronized(bitmapCacheLock) {
+                    bitmapCache[path] = bmp
+                }
+            }
         }.getOrNull()
     }
 
@@ -1008,18 +1016,22 @@ object CanvasRenderer {
                 }
             }
             ScreenOverlayMode.SCANLINES -> {
+                if (!width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f) return
                 val p = Paint().apply {
                     color = Color.argb((alpha * 0.34f).toInt(), 0, 0, 0)
                     strokeWidth = (height / 240f).coerceIn(1.5f, 3.5f)
                 }
                 val step = (height / 72f).coerceIn(5f, 12f)
                 var y = 0f
-                while (y < height) {
+                var count = 0
+                while (y < height && count < 400) {
                     canvas.drawLine(0f, y, width, y, p)
                     y += step
+                    count++
                 }
             }
             ScreenOverlayMode.HALFTONE -> {
+                if (!width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f) return
                 val step = (min(width, height) / 26f).coerceIn(14f, 28f)
                 val r = (step * 0.19f * config.intensity.coerceIn(0.3f, 1f)).coerceAtLeast(1.8f)
                 val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1028,11 +1040,13 @@ object CanvasRenderer {
                 }
                 var y = step / 2f
                 var row = 0
-                while (y < height) {
+                var drawn = 0
+                while (y < height && row < 200 && drawn < 5000) {
                     var x = if (row % 2 == 0) step / 2f else step
-                    while (x < width) {
+                    while (x < width && drawn < 5000) {
                         canvas.drawCircle(x, y, r, p)
                         x += step
+                        drawn++
                     }
                     y += step
                     row++
@@ -1233,14 +1247,17 @@ object CanvasRenderer {
         canvas.drawLine(-span, bodyDepth, span, bodyDepth, subtleEdge)
 
         // Ruler tick marks along the lower body edge
-        val tickStep = min(width, height) / 14f
-        var tx = -span
-        var ti = 0
-        while (tx <= span) {
-            val tLen = if (ti % 2 == 0) 13f else 7f
-            canvas.drawLine(tx, 2f, tx, 2f + tLen, subtleEdge)
-            tx += tickStep
-            ti++
+        val rawTickStep = min(width, height) / 14f
+        if (width.isFinite() && height.isFinite() && span.isFinite() && span > 0f && rawTickStep.isFinite()) {
+            val tickStep = rawTickStep.coerceAtLeast(8f)
+            var tx = -span
+            var ti = 0
+            while (tx <= span && ti < 256) {
+                val tLen = if (ti % 2 == 0) 13f else 7f
+                canvas.drawLine(tx, 2f, tx, 2f + tLen, subtleEdge)
+                tx += tickStep
+                ti++
+            }
         }
         canvas.restore()
     }
@@ -1653,14 +1670,16 @@ object CanvasRenderer {
     }
 
     private fun drawGrid(canvas: Canvas, width: Float, height: Float, bgArgb: Long) {
+        if (!width.isFinite() || !height.isFinite() || width <= 1f || height <= 1f) return
         val luminance = Color.luminance(bgArgb.toInt())
         val lineColor = if (luminance > 0.5f) Color.argb(38, 120, 130, 150) else Color.argb(36, 255, 255, 255)
         val majorColor = if (luminance > 0.5f) Color.argb(62, 100, 115, 140) else Color.argb(60, 255, 255, 255)
         val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 1.2f }
-        val step = min(width, height) / 12f
+        val step = (min(width, height) / 12f).coerceAtLeast(4f)
+        if (!step.isFinite() || step <= 0f) return
         var x = step
         var col = 1
-        while (x < width) {
+        while (x < width && col <= 256) {
             gridPaint.color = if (col % 3 == 0) majorColor else lineColor
             canvas.drawLine(x, 0f, x, height, gridPaint)
             x += step
@@ -1668,7 +1687,7 @@ object CanvasRenderer {
         }
         var y = step
         var row = 1
-        while (y < height) {
+        while (y < height && row <= 256) {
             gridPaint.color = if (row % 3 == 0) majorColor else lineColor
             canvas.drawLine(0f, y, width, y, gridPaint)
             y += step
@@ -1867,7 +1886,20 @@ object CanvasRenderer {
             }
         }
 
-        val saveCount = canvas.saveLayer(0f, 0f, width, height, layerPaint)
+        val hasColorMatrixFilter = hasEffects && !needsCreativeBmpPipeline && effAdj.hasColorMatrix
+        val hasEraser = renderedElements.any { it.isEraser && !it.isHidden } || activeStrokes.any { it.isEraser }
+        val needsSaveLayer = alphaInt != 255 ||
+            layer.blendMode != LayerBlendMode.NORMAL ||
+            tintColorArgb != null ||
+            maskSourceLayer != null ||
+            hasColorMatrixFilter ||
+            hasEraser
+        val saveCount: Int? = if (needsSaveLayer) {
+            canvas.saveLayer(0f, 0f, width, height, layerPaint)
+        } else {
+            canvas.save()
+            null
+        }
         try {
             val t = overrideTransform ?: frame.transform
             if (t.offsetX != 0f || t.offsetY != 0f || t.scale != 1f || t.scaleX != 1f || t.scaleY != 1f || t.rotationDeg != 0f) {
@@ -2015,7 +2047,9 @@ object CanvasRenderer {
                     }
                 }
 
-                var cachedBase = layerFxCache[cacheKey]?.takeIf { !it.isRecycled }
+                var cachedBase = synchronized(layerFxCacheLock) {
+                    layerFxCache[cacheKey]?.takeIf { !it.isRecycled }
+                }
                 if (cachedBase == null) {
                     cachedBase = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
                     val baseCanvas = Canvas(cachedBase)
@@ -2036,7 +2070,9 @@ object CanvasRenderer {
                     } finally {
                         baseCanvas.restore()
                     }
-                    layerFxCache[cacheKey] = cachedBase
+                    synchronized(layerFxCacheLock) {
+                        layerFxCache[cacheKey] = cachedBase
+                    }
                 }
 
                 if (activeStrokes.isEmpty()) {
@@ -2199,7 +2235,11 @@ object CanvasRenderer {
                 }
             }
         } finally {
-            canvas.restoreToCount(saveCount)
+            if (saveCount != null) {
+                canvas.restoreToCount(saveCount)
+            } else {
+                canvas.restore()
+            }
         }
 
         // Apply non-destructive clipping mask from the layer directly below
