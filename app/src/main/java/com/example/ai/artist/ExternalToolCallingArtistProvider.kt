@@ -95,6 +95,34 @@ class ExternalToolCallingArtistProvider(
         return FirebaseAiArtistProvider.parseStepJson(raw, "${config.name}/$modelId")
     }
 
+    override suspend fun reviewRenderedArtwork(
+        objective: String,
+        frameIndices: List<Int>,
+        componentIds: List<String>,
+        renderedBitmap: Bitmap,
+        projectRevision: Long,
+        geometrySummary: String,
+    ): com.example.ai.artist.director.VisionInspectionRecord? {
+        if (!effectiveSupportsVision || renderedBitmap.isRecycled) return null
+        val sys = "You are a strict 2D animation visual QA reviewer. Inspect ONLY the attached newly rendered image pixels and return raw JSON findings."
+        val userPrompt = buildString {
+            appendLine("POST_DRAWING_VISUAL_INSPECTION")
+            appendLine("OBJECTIVE: $objective")
+            appendLine("FRAMES_SHOWN: ${frameIndices.sorted().joinToString(",") { "F${it + 1}" }}")
+            appendLine("COMPONENTS: ${componentIds.joinToString(",")}")
+            if (geometrySummary.isNotBlank()) appendLine("GEOMETRY_SUMMARY: $geometrySummary")
+            appendLine("""Return ONLY raw JSON: {"passed":true,"summary":"...","findings":[{"frameIndex":0,"componentId":"","severity":"BLOCKER|WARNING|INFO","message":"...","suggestedFix":"..."}]}""")
+        }
+        return try {
+            val raw = transport(config, modelId, apiKey, sys, userPrompt, renderedBitmap)
+            FirebaseAiArtistProvider.parseVisionReviewJson(raw, projectRevision, frameIndices, componentIds)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     override suspend fun planAnimatic(
         storyIdea: String,
         sceneCount: Int,

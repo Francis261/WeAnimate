@@ -117,6 +117,20 @@ data class DirectorLayerSpec(
     val boundLayerId: String = "",
 )
 
+/**
+ * Authoritative 6-state per-frame completion lifecycle derived strictly from
+ * [DirectorComponentSpec]'s existing persisted frame sets and status.
+ * Prevents equating populated artwork with completed/verified/reviewed frames.
+ */
+enum class FrameCompletionState(val label: String) {
+    EMPTY("Empty"),
+    IN_PROGRESS("In progress"),
+    DRAWING_COMPLETE("Drawing complete"),
+    TECHNICALLY_VERIFIED("Technically verified"),
+    VISUALLY_REVIEWED("Visually reviewed"),
+    ACCEPTED("Accepted"),
+}
+
 data class DirectorComponentSpec(
     val id: String,
     val title: String,
@@ -147,7 +161,33 @@ data class DirectorComponentSpec(
     val totalFrames: Int get() = (frameEnd - frameStart + 1).coerceAtLeast(1)
     val allPlannedFrames: Set<Int> get() = (frameStart..frameEnd.coerceAtLeast(frameStart)).toSet()
     val hasAllFramesDrawnComplete: Boolean get() = purpose == "POLISH" || allPlannedFrames.all { it in drawnCompleteFrames }
+    val hasAllFramesTechnicallyVerified: Boolean
+        get() = purpose == "POLISH" || allPlannedFrames.all { it in drawnCompleteFrames && it in technicallyVerifiedFrames }
     val hasAllFramesVisuallyReviewed: Boolean get() = purpose == "POLISH" || allPlannedFrames.all { it in visuallyReviewedFrames }
+
+    val nextIncompleteFrame: Int?
+        get() = allPlannedFrames.sorted().firstOrNull {
+            it !in drawnCompleteFrames || it !in technicallyVerifiedFrames
+        }
+
+    fun frameCompletionState(frameIndex: Int): FrameCompletionState = when {
+        status == DirectorCompletionStatus.ACCEPTED &&
+            frameIndex in drawnCompleteFrames &&
+            frameIndex in technicallyVerifiedFrames &&
+            frameIndex in visuallyReviewedFrames -> FrameCompletionState.ACCEPTED
+        frameIndex in visuallyReviewedFrames &&
+            frameIndex in drawnCompleteFrames &&
+            frameIndex in technicallyVerifiedFrames -> FrameCompletionState.VISUALLY_REVIEWED
+        frameIndex in technicallyVerifiedFrames &&
+            frameIndex in drawnCompleteFrames -> FrameCompletionState.TECHNICALLY_VERIFIED
+        frameIndex in drawnCompleteFrames -> FrameCompletionState.DRAWING_COMPLETE
+        frameIndex in populatedFrames -> FrameCompletionState.IN_PROGRESS
+        else -> FrameCompletionState.EMPTY
+    }
+
+    fun frameStateSummary(): String = allPlannedFrames.sorted().joinToString(", ") { fi ->
+        "F${fi + 1}=${frameCompletionState(fi).name}"
+    }
 }
 
 /**
@@ -575,6 +615,40 @@ data class VerificationResult(
     val discrepancyNote: String = "",
 )
 
+data class VisionInspectionFinding(
+    val frameIndex: Int = -1,
+    val componentId: String = "",
+    val severity: String = "WARNING", // BLOCKER | WARNING | INFO
+    val message: String,
+    val suggestedFix: String = "",
+)
+
+/**
+ * Authoritative record separating vision capability, actual image delivery,
+ * and post-drawing vision model inspection from deterministic geometry analysis.
+ */
+data class VisionInspectionRecord(
+    val visualCapabilitySupported: Boolean,
+    val imageDelivered: Boolean,
+    val actualInspectionPerformed: Boolean,
+    val source: String, // VISION_MODEL | DETERMINISTIC_GEOMETRY | UNREVIEWED
+    val projectRevision: Long,
+    val frameIndices: List<Int> = emptyList(),
+    val affectedComponentIds: List<String> = emptyList(),
+    val passed: Boolean = true,
+    val summary: String = "",
+    val findings: List<VisionInspectionFinding> = emptyList(),
+) {
+    val isConfirmedVisionReviewForRevision: (Long) -> Boolean
+        get() = { expectedRev ->
+            visualCapabilitySupported &&
+                imageDelivered &&
+                actualInspectionPerformed &&
+                source == "VISION_MODEL" &&
+                projectRevision == expectedRev
+        }
+}
+
 data class AiDirectorQualityEvaluation(
     val projectRevision: Long,
     val technicalScore: Int,
@@ -589,6 +663,7 @@ data class AiDirectorQualityEvaluation(
     val defectSummary: List<String>,
     val suggestedFixes: List<String>,
     val visualReviewSource: String = "UNREVIEWED", // VISION_MODEL | DETERMINISTIC_GEOMETRY | UNREVIEWED
+    val visionInspection: VisionInspectionRecord? = null,
 ) {
     val overallPassed: Boolean get() = technicalPassed && artisticPassed && animationPassed
 }

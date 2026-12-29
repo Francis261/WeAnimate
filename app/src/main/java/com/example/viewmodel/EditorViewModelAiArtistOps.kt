@@ -108,6 +108,8 @@ internal object AiArtistRuntime {
     var visualImagesAttachedCount: Int = 0
     var visualUploadsSkippedCount: Int = 0
     var nonVisionFallbacksCount: Int = 0
+    var postDrawingVisionReviewsCount: Int = 0
+    var lastVisualReviewSource: String = "UNREVIEWED"
 }
 
 fun EditorViewModel.setAiArtistRunMode(mode: AiArtistRunMode) {
@@ -1082,12 +1084,16 @@ private fun EditorViewModel.resolveGuidedFrameAndLayer(
     val maxFrameIdx = (projBefore.frameCount - 1).coerceAtLeast(0)
     val uiFrameIdx = stBefore.currentFrameIndex.coerceIn(0, maxFrameIdx)
     val pendingAnimTask = AnimationTaskManager.nextActionableTask(task)
-    val nextIncomplete = pendingAnimTask?.nextIncompleteFrame?.coerceIn(0, maxFrameIdx)
+    val dirComp = AiArtistRuntime.activeDirectorSession?.plan?.components?.firstOrNull {
+        pendingAnimTask == null || it.id == pendingAnimTask.id
+    }
+    // Prefer authoritative incomplete frame (NOT merely empty frame!) so IN_PROGRESS frames are continued.
+    val nextIncomplete = (dirComp?.nextIncompleteFrame ?: pendingAnimTask?.nextIncompleteFrame)?.coerceIn(0, maxFrameIdx)
     val frameIdx = if (
         nextIncomplete != null &&
-        pendingAnimTask.totalPlannedFrames > 1 &&
+        ((dirComp?.totalFrames ?: pendingAnimTask?.totalPlannedFrames ?: 1) > 1) &&
         uiFrameIdx != nextIncomplete &&
-        uiFrameIdx in pendingAnimTask.completedFrames
+        (uiFrameIdx in (dirComp?.drawnCompleteFrames ?: pendingAnimTask?.completedFrames.orEmpty()))
     ) {
         nextIncomplete
     } else {
@@ -1117,6 +1123,8 @@ private suspend fun EditorViewModel.executeExpandedArtistCalls(
     stage: ArtistStage,
     confirmApproved: Boolean,
     execCtx: AiToolEditorContext,
+    expectedRevisionBeforeCall: Long = _uiState.value.revision.toLong(),
+    completedFramesHint: Set<Int> = emptySet(),
 ): NativeArtistExecOutcome {
     val progressiveCfg = AiArtistRuntime.progressiveConfig
     var workingProj = latestProj
@@ -1150,6 +1158,9 @@ private suspend fun EditorViewModel.executeExpandedArtistCalls(
 
     val memDir = File(getApplication<Application>().filesDir, "ai_artist_memory")
     var liveRev = _uiState.value.revision.toLong()
+    // Keep expectedRev pinned to expectedRevisionBeforeCall for the first call so any manual user
+    // edit that occurred while the provider was thinking triggers STALE_REVISION instead of overwriting!
+    var expectedRevForNextCall = expectedRevisionBeforeCall
     var directorSession = AiArtistRuntime.activeDirectorSession?.copy(task = workingTask) ?: run {
         val (initSession, _) = AiAnimationDirector.initializeSession(
             userRequest = workingTask.originalRequest.ifBlank { stage.goal },
@@ -1169,6 +1180,8 @@ private suspend fun EditorViewModel.executeExpandedArtistCalls(
         if (curTaskCheck.isStopped) break
 
         // SINGLE AUTHORITATIVE PRODUCTION PATH: execute through AiAnimationDirector.executeDirectedStep
+        val callTargetFrame = if (singleCall.frameIndex >= 0) singleCall.frameIndex else frameIdx
+        val markCallFrameComplete = callTargetFrame in completedFramesHint
         val stepSessionInput = directorSession.copy(
             task = workingTask.copy(activeFrameIndex = frameIdx),
         )
@@ -1179,7 +1192,7 @@ private suspend fun EditorViewModel.executeExpandedArtistCalls(
                 liveRevision = liveRev,
                 toolCalls = listOf(singleCall),
                 operationId = singleCall.operationId,
-                expectedRevision = liveRev,
+                expectedRevision = expectedRevForNextCall,
                 memoryDir = memDir,
                 renderPreviewBitmaps = false,
                 skipAutoVisualPreview = true,
@@ -1189,6 +1202,7 @@ private suspend fun EditorViewModel.executeExpandedArtistCalls(
                     selectedElementIds = aggSelectedIds ?: execCtx.selectedElementIds,
                     clipboardElements = aggCopiedElements ?: execCtx.clipboardElements,
                 ),
+                markFrameDrawingComplete = markCallFrameComplete,
             )
         }
         AiArtistRuntime.directorStepsExecuted++
@@ -1204,10 +1218,18 @@ private suspend fun EditorViewModel.executeExpandedArtistCalls(
         } else {
             maxOf(liveRev, directedResult.session.task.projectRevision)
         }
+        // Only advance expectedRevForNextCall after the Director allowed this AI call cleanly
+        if (directedResult.directive.canProceed || directedResult.directive.status != DirectorCompletionStatus.BLOCKED) {
+            expectedRevForNextCall = liveRev
+        }
         totalElementsAdded += stepExec.elementsAddedCount
         totalSkipped += stepExec.skippedDuplicates
         aggApplied.addAll(stepExec.appliedOps)
         aggErrors.addAll(stepExec.errors)
+        if (!directedResult.directive.canProceed && directedResult.directive.status == DirectorCompletionStatus.BLOCKED) {
+            // Stop executing remaining calls immediately when Director blocks (missing/locked layer or stale revision!)
+            break
+        }
         aggNewSymbols.addAll(stepExec.newSymbols)
         aggNewPalettes.addAll(stepExec.newPalettes)
         aggMediaRequests.addAll(stepExec.mediaRequestsToGenerate)
@@ -1401,9 +1423,10 @@ private data class ArtistStepFinalOutcome(
     val gateReason: String,
 )
 
-private fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
+private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
     exec: NativeArtistExecOutcome,
     stepResp: ArtistStepResponse,
+    provider: AiArtistProvider,
     projectForInspect: ProjectData,
     frameIdx: Int,
     mutated: Boolean,
@@ -1422,6 +1445,9 @@ private fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
     inspLabel: String,
     afterVisionPath: String,
     attachFrameForRetry: Boolean,
+    directorBlockedConflict: Boolean = false,
+    directorBlockReason: String = "",
+    completedFramesHint: Set<Int> = emptySet(),
 ): ArtistStepFinalOutcome {
     var nextTask = exec.updatedTask
     val updatedStages = nextTask.stages.toMutableList()
@@ -1433,30 +1459,160 @@ private fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
     val qcReport = AnimationQcEngine.evaluateProject(projectForInspect, frameIdx)
     val qcMessages = qcReport.findings.take(4).map { "[QC ${it.category.label}] ${it.message}" }
 
+    val memDir = File(getApplication<Application>().filesDir, "ai_artist_memory")
+    // P0: Validate explicit per-frame completion evidence ONLY for frames explicitly reported complete
+    // (never bulk-mark comp.allPlannedFrames complete just because stageComplete=true or populated!)
+    AiArtistRuntime.activeDirectorSession?.let { ds ->
+        var syncedDs = ds.copy(task = nextTask)
+        if (!directorBlockedConflict && completedFramesHint.isNotEmpty() && !forceQualityUpgrade && exec.errors.isEmpty()) {
+            val comp = syncedDs.plan.components.firstOrNull { it.id == curStage.id }
+            if (comp != null) {
+                val allowedFrames = completedFramesHint.filter { it in comp.allPlannedFrames }.toSet()
+                if (allowedFrames.isNotEmpty()) {
+                    syncedDs = AiAnimationDirector.markComponentFramesComplete(
+                        session = syncedDs,
+                        componentId = curStage.id,
+                        frameIndices = allowedFrames,
+                        project = projectForInspect,
+                        technicallyVerified = true,
+                    )
+                    nextTask = syncedDs.task
+                }
+            }
+        }
+        AiArtistRuntime.activeDirectorSession = syncedDs
+    }
+
     val gate = AiQcGatePolicy.evaluateStageGate(
         stage = curStage,
         nextAttempts = nextAttempts,
-        stageCompleteRequested = stepResp.stageComplete && !forceQualityUpgrade && !hasPendingReviewBmp,
+        stageCompleteRequested = !directorBlockedConflict && stepResp.stageComplete && !forceQualityUpgrade && !hasPendingReviewBmp,
         mutated = mutated || hasGeneratedMedia,
         qcReport = qcReport,
         qcDocumentRevision = currentDocRevision,
         currentDocumentRevision = currentDocRevision,
     )
 
-    val stageFramesComplete = AnimationTaskManager.canCompleteStage(nextTask, curStage.id, projectForInspect)
+    val stageFramesComplete = !directorBlockedConflict &&
+        AnimationTaskManager.canCompleteStage(nextTask, curStage.id, projectForInspect, requireVerified = true)
     val incompleteComp = nextTask.animationTasks.firstOrNull { it.id == curStage.id }
-    val canAdvanceStage = gate.canAdvance && stageFramesComplete
+    val directorComp = AiArtistRuntime.activeDirectorSession?.plan?.components?.firstOrNull { it.id == curStage.id }
+    val canAdvanceCandidate = gate.canAdvance && stageFramesComplete && !directorBlockedConflict
 
     var nextStageIdx = curIdx
     var finished = false
     var pauseForManualReview = false
     var extraObs = ""
-    if (canAdvanceStage) {
+    var actualReviewSource = "UNREVIEWED"
+    var reviewApproved = false
+    var reviewDefectSummary = emptyList<String>()
+
+    // P1: Run ACTUAL post-drawing vision inspection when a stage/task is ready for review!
+    // Never derive "VISION_MODEL" from provider.capabilities.supportsVision alone.
+    if (canAdvanceCandidate) {
+        val framesForReview = directorComp?.allPlannedFrames?.sorted()
+            ?: (incompleteComp?.let { (it.frameStart..it.frameEnd).toList() } ?: listOf(frameIdx))
+        val targetLayerIdForReview = directorComp?.let { dc ->
+            AiArtistRuntime.activeDirectorSession?.plan?.layerSpecs?.firstOrNull { it.specId == dc.layerSpecId }?.boundLayerId
+        }.orEmpty().ifBlank { incompleteComp?.layerId.orEmpty() }
+        val visionInspection = if (provider.capabilities.supportsVision) {
+            val postBmp = withContext(Dispatchers.Default) {
+                AiVisualContextEngine.renderPostDrawingReviewBitmap(
+                    project = projectForInspect,
+                    frameIndices = framesForReview,
+                    targetLayerId = targetLayerIdForReview,
+                )
+            }
+            try {
+                val geomSummary = "stage=\"${curStage.title}\" frames=${framesForReview.joinToString(",") { "F${it + 1}" }} rev=$currentDocRevision qc=${qcReport.score}"
+                val rec = runCatching {
+                    provider.reviewRenderedArtwork(
+                        objective = nextTask.mainObjective,
+                        frameIndices = framesForReview,
+                        componentIds = listOf(curStage.id),
+                        renderedBitmap = postBmp,
+                        projectRevision = currentDocRevision,
+                        geometrySummary = geomSummary,
+                    )
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                if (rec != null && rec.isConfirmedVisionReviewForRevision(currentDocRevision)) {
+                    AiArtistRuntime.postDrawingVisionReviewsCount++
+                    rec
+                } else {
+                    // Vision model unavailable / failed / stale -> report DETERMINISTIC_GEOMETRY honestly!
+                    com.example.ai.artist.director.VisionInspectionRecord(
+                        visualCapabilitySupported = true,
+                        imageDelivered = false,
+                        actualInspectionPerformed = false,
+                        source = "DETERMINISTIC_GEOMETRY",
+                        projectRevision = currentDocRevision,
+                        frameIndices = framesForReview,
+                        affectedComponentIds = listOf(curStage.id),
+                        passed = qcReport.passedGate,
+                        summary = "Post-drawing vision review unavailable or returned no structured critique; fell back to deterministic geometry.",
+                    )
+                }
+            } finally {
+                postBmp.recycle()
+            }
+        } else {
+            com.example.ai.artist.director.VisionInspectionRecord(
+                visualCapabilitySupported = false,
+                imageDelivered = false,
+                actualInspectionPerformed = false,
+                source = "DETERMINISTIC_GEOMETRY",
+                projectRevision = currentDocRevision,
+                frameIndices = framesForReview,
+                affectedComponentIds = listOf(curStage.id),
+                passed = qcReport.passedGate,
+                summary = "Configured provider does not support vision; deterministic geometry inspection only.",
+            )
+        }
+
+        AiArtistRuntime.activeDirectorSession?.let { ds ->
+            val (reviewed, eval) = AiAnimationDirector.runVisualReviewAndAdvance(
+                session = ds.copy(task = nextTask),
+                project = projectForInspect,
+                liveRevision = currentDocRevision,
+                memoryDir = memDir,
+                visualReviewSource = visionInspection.source,
+                expectedDocumentRevision = currentDocRevision,
+                visionInspection = visionInspection,
+            )
+            AiArtistRuntime.activeDirectorSession = reviewed
+            actualReviewSource = eval.visualReviewSource
+            AiArtistRuntime.lastVisualReviewSource = actualReviewSource
+            reviewApproved = eval.overallPassed
+            reviewDefectSummary = eval.defectSummary
+            if (!eval.overallPassed) {
+                nextTask = reviewed.task.copy(
+                    identifiedIssues = (nextTask.identifiedIssues + eval.defectSummary).distinct().takeLast(8),
+                )
+            }
+        } ?: run {
+            actualReviewSource = visionInspection.source
+            AiArtistRuntime.lastVisualReviewSource = actualReviewSource
+            reviewApproved = qcReport.passedGate && visionInspection.passed
+        }
+    }
+
+    val canAdvanceStage = canAdvanceCandidate && reviewApproved
+    if (directorBlockedConflict) {
+        val reason = directorBlockReason.ifBlank { "Director blocked — missing/locked target layer or user edit conflict." }
+        updatedStages[curIdx] = curStage.copy(
+            status = ArtistStageStatus.NEEDS_MANUAL_REVIEW,
+            attempts = curStage.attempts,
+            verified = false,
+            notes = reason.take(96),
+        )
+        pauseForManualReview = true
+        extraObs = reason
+    } else if (canAdvanceStage) {
         updatedStages[curIdx] = curStage.copy(
             status = ArtistStageStatus.COMPLETED,
             attempts = nextAttempts,
-            verified = qcReport.passedGate && (changeRatio > 0.002f || curStage.verified || exec.elementsAddedCount > 0),
-            notes = stepResp.correctionsNote.ifBlank { "QC ${qcReport.score}/100 · ${stepResp.observation.take(52)}" },
+            verified = qcReport.passedGate && (changeRatio > 0.002f || curStage.verified || exec.elementsAddedCount > 0 || stageFramesComplete),
+            notes = stepResp.correctionsNote.ifBlank { "QC ${qcReport.score}/100 [$actualReviewSource] · ${stepResp.observation.take(44)}" },
         )
         if (curIdx < updatedStages.lastIndex) {
             nextStageIdx = curIdx + 1
@@ -1464,20 +1620,46 @@ private fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
         } else if (AiQcGatePolicy.canFinalizeTask(updatedStages, qcReport, currentDocRevision, currentDocRevision)) {
             finished = true
         }
-    } else if (gate.canAdvance && !stageFramesComplete) {
-        val nextF = incompleteComp?.nextIncompleteFrame?.plus(1)
-        val progressNote = if (incompleteComp != null) {
-            "Keep drawing on \"${incompleteComp.layerName}\" (${incompleteComp.completedFrameCount}/${incompleteComp.totalPlannedFrames}F done; next F${nextF ?: 1})"
-        } else {
-            "Remaining frames incomplete — continue on current layer."
-        }
+    } else if (canAdvanceCandidate && !reviewApproved) {
+        val defectNote = reviewDefectSummary.firstOrNull().orEmpty().ifBlank { "Post-drawing review found defects requiring revision." }
         updatedStages[curIdx] = curStage.copy(
-            status = ArtistStageStatus.IN_PROGRESS,
-            attempts = curStage.attempts, // frame progression is expected, not a failed retry
+            status = ArtistStageStatus.NEEDS_REVISION,
+            attempts = nextAttempts,
             verified = false,
-            notes = progressNote.take(96),
+            notes = defectNote.take(96),
         )
-        extraObs = progressNote
+        extraObs = "Post-drawing review [$actualReviewSource] rejected stage \"${curStage.title}\": ${reviewDefectSummary.joinToString("; ")}. Fix the affected frames/components."
+    } else if (gate.canAdvance && !stageFramesComplete) {
+        val nextF = (directorComp?.nextIncompleteFrame ?: incompleteComp?.nextIncompleteFrame)?.plus(1)
+        val missingLayer = incompleteComp != null && incompleteComp.status == AnimationTaskStatus.BLOCKED
+        if (missingLayer) {
+            val blockNote = incompleteComp.outstandingCorrections.firstOrNull()
+                ?: "Target layer \"${incompleteComp.layerName}\" is missing or locked — manual review required."
+            updatedStages[curIdx] = curStage.copy(
+                status = ArtistStageStatus.NEEDS_MANUAL_REVIEW,
+                attempts = curStage.attempts,
+                verified = false,
+                notes = blockNote.take(96),
+            )
+            pauseForManualReview = true
+            extraObs = blockNote
+        } else {
+            val stateDesc = directorComp?.frameStateSummary().orEmpty()
+            val doneCount = directorComp?.drawnCompleteFrames?.size ?: incompleteComp?.completedFrameCount ?: 0
+            val totalCount = directorComp?.totalFrames ?: incompleteComp?.totalPlannedFrames ?: 1
+            val progressNote = if (incompleteComp != null) {
+                "Stage NOT advanced (frames still IN_PROGRESS/EMPTY): continue finishing \"${incompleteComp.title}\" on \"${incompleteComp.layerName}\" ($doneCount/$totalCount F done; next F${nextF ?: 1}). $stateDesc"
+            } else {
+                "Remaining frames incomplete or target layer unresolved — continue on current component."
+            }
+            updatedStages[curIdx] = curStage.copy(
+                status = ArtistStageStatus.IN_PROGRESS,
+                attempts = curStage.attempts, // frame progression is expected, not a failed retry
+                verified = false,
+                notes = progressNote.take(96),
+            )
+            extraObs = progressNote
+        }
     } else {
         updatedStages[curIdx] = curStage.copy(
             status = gate.nextStatus,
@@ -1492,7 +1674,8 @@ private fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
 
     val pendingConfirm: ArtistPendingConfirmation? = exec.pendingConfirmation
     val opSummary = when {
-        pauseForManualReview -> "Manual review required: ${gate.reason}"
+        directorBlockedConflict -> "Blocked: ${directorBlockReason.ifBlank { gate.reason }}"
+        pauseForManualReview -> "Manual review required: ${extraObs.ifBlank { gate.reason }}"
         pendingConfirm != null -> "Awaiting approval: ${pendingConfirm.title}"
         exec.appliedOps.isNotEmpty() -> exec.appliedOps.joinToString(" · ")
         else -> stepResp.observation.take(80).ifBlank { "Evaluating canvas…" }
@@ -1506,12 +1689,13 @@ private fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
             activeModelLabel = stepResp.modelLabel.ifBlank { nextTask.activeModelLabel },
             lastOperation = opSummary,
             lastCritique = stepResp.critique,
-            lastError = if (pauseForManualReview) gate.reason else exec.errors.firstOrNull(),
+            lastError = if (pauseForManualReview) extraObs.ifBlank { gate.reason } else exec.errors.firstOrNull(),
             pendingUserNotes = emptyList(),
             decisions = (nextTask.decisions + listOfNotNull(stepResp.decisionNote.takeIf { it.isNotBlank() })).takeLast(12),
             identifiedIssues = (if (stepResp.detectedIssues.isNotEmpty()) stepResp.detectedIssues else nextTask.identifiedIssues)
                 .plus(qcMessages)
                 .plus(sparseWarnings)
+                .plus(reviewDefectSummary)
                 .distinct()
                 .takeLast(8),
             correctionsApplied = (nextTask.correctionsApplied + listOfNotNull(stepResp.correctionsNote.takeIf { it.isNotBlank() })).takeLast(12),
@@ -1525,50 +1709,21 @@ private fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
     )
     nextTask = if (canAdvanceStage) {
         AnimationTaskManager.updateTaskStatus(reconciledAfterStep, curStage.id, AnimationTaskStatus.COMPLETED)
+    } else if (directorBlockedConflict) {
+        AnimationTaskManager.updateTaskStatus(reconciledAfterStep, curStage.id, AnimationTaskStatus.BLOCKED, correctionNote = directorBlockReason)
     } else {
         reconciledAfterStep
     }
 
     persistArtistTask(nextTask)
-    AiArtistRuntime.activeDirectorSession?.let { ds ->
-        val memDir = File(getApplication<Application>().filesDir, "ai_artist_memory")
-        var syncedDs = ds.copy(task = nextTask)
-        if (canAdvanceStage) {
-            val comp = syncedDs.plan.components.firstOrNull { it.id == curStage.id }
-            val framesToMark = comp?.allPlannedFrames ?: setOf(frameIdx)
-            syncedDs = AiAnimationDirector.markComponentFramesComplete(syncedDs, curStage.id, framesToMark, projectForInspect)
-        }
-        val reviewSource = if (AiArtistRuntime.provider.capabilities.supportsVision) "VISION_MODEL" else "DETERMINISTIC_GEOMETRY"
-        val updatedDs = if (finished || canAdvanceStage) {
-            val (reviewed, eval) = AiAnimationDirector.runVisualReviewAndAdvance(
-                session = syncedDs,
-                project = projectForInspect,
-                liveRevision = currentDocRevision,
-                memoryDir = memDir,
-                visualReviewSource = reviewSource,
-                expectedDocumentRevision = currentDocRevision,
-            )
-            if (eval.defectSummary.isNotEmpty() && !finished) {
-                nextTask = nextTask.copy(
-                    identifiedIssues = (nextTask.identifiedIssues + eval.defectSummary).distinct().takeLast(8),
-                )
-            }
-            if (finished && !eval.overallPassed) {
-                // Quality gate veto: cannot finish if Director evaluation failed!
-                finished = false
-                pauseForManualReview = true
-                nextTask = nextTask.copy(
-                    isCompleted = false,
-                    isPaused = true,
-                    lastOperation = "Blocked by Director quality gate (${eval.defectSummary.size} defect(s))",
-                )
-            }
-            reviewed
-        } else {
-            syncedDs
-        }
-        AiArtistRuntime.activeDirectorSession = updatedDs
-    }
+    AiArtistRuntime.activeDirectorSession = AiArtistRuntime.activeDirectorSession?.copy(
+        task = nextTask,
+        overallStatus = when {
+            directorBlockedConflict -> DirectorCompletionStatus.BLOCKED
+            finished -> DirectorCompletionStatus.ACCEPTED
+            else -> AiArtistRuntime.activeDirectorSession?.overallStatus ?: DirectorCompletionStatus.IN_PROGRESS
+        },
+    )
 
     val stepToolBlocks = buildArtistStepToolBlocks(stepResp, exec, extraToolBlocks, inspLabel)
     val stepChatMsg = AiChatMessage(
@@ -1708,6 +1863,44 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             val effectiveInspect = prepared.effectiveInspect
             val inspLabel = prepared.inspLabel
             if (prepared.shouldPersistTask) persistArtistTask(task)
+
+            // P0: If Director pre-flight detected a blocked state (e.g., deleted/missing planned layer
+            // or locked target layer), pause IMMEDIATELY for reconciliation / manual review —
+            // NEVER silently select an unrelated layer or mark the stage complete!
+            val preDirectorSession = AiArtistRuntime.activeDirectorSession
+            if (preDirectorSession?.overallStatus == DirectorCompletionStatus.BLOCKED &&
+                preDirectorSession.lastError?.code in setOf("LAYER_MISSING", "LAYER_LOCKED")
+            ) {
+                val blockMsg = preDirectorSession.lastError?.message
+                    ?: "Target layer is missing or locked — manual review required."
+                val blockedStages = task.stages.mapIndexed { idx, s ->
+                    if (idx == task.activeStageIndex) s.copy(status = ArtistStageStatus.NEEDS_MANUAL_REVIEW, verified = false, notes = blockMsg.take(96))
+                    else s
+                }
+                val blockedTask = task.copy(
+                    stages = blockedStages,
+                    isPaused = true,
+                    isCompleted = false,
+                    lastError = blockMsg,
+                    lastOperation = "Blocked: $blockMsg",
+                )
+                persistArtistTask(blockedTask)
+                AiArtistRuntime.activeDirectorSession = preDirectorSession.copy(task = blockedTask)
+                _uiState.update {
+                    it.copy(
+                        aiIsThinking = false,
+                        aiThinkingLabel = "",
+                        aiArtistState = it.aiArtistState.copy(
+                            isRunning = false,
+                            task = blockedTask,
+                            logFeed = (it.aiArtistState.logFeed + "Blocked: $blockMsg").takeLast(20),
+                            directorSummary = AiAnimationDirector.buildUiSummary(AiArtistRuntime.activeDirectorSession, projBefore),
+                        ),
+                    )
+                }
+                showStatus("AI Artist paused: ${blockMsg.take(64)}")
+                break
+            }
 
             val targetLayerIdForPreview = task.activeLayerId.orEmpty().ifBlank {
                 projBefore.layers.getOrNull(stEffective.activeLayerIndex)?.id.orEmpty()
@@ -1857,10 +2050,9 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
 
             val stLatest = _uiState.value
             val latestProj = stLatest.project ?: projBefore
-            if (stLatest.revision.toLong() > revisionBeforeCall) {
-                val (reconciledAfterFlight, flightReport) = AnimationTaskManager.reconcile(task, latestProj, stLatest.revision.toLong())
-                task = reconciledAfterFlight
-                Log.i(ARTIST_TAG, "Reconciled mid-flight project change: ${flightReport.toSummaryLine()}")
+            val userModifiedMidFlight = stLatest.revision.toLong() > revisionBeforeCall
+            if (userModifiedMidFlight) {
+                Log.i(ARTIST_TAG, "Detected mid-flight user edit (rev $revisionBeforeCall -> ${stLatest.revision}) — preserving user edit!")
             }
             if (AiArtistRuntime.checkpoints.size >= 16) AiArtistRuntime.checkpoints.removeFirst()
             AiArtistRuntime.checkpoints.addLast(latestProj)
@@ -1875,6 +2067,13 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                 stepResp.toolCalls
             }
 
+            // Explicit per-frame completion evidence ONLY from model's completedFrames or frameComplete
+            // (never inferred merely from stageComplete=true or tool execution success!)
+            val completedFramesHint = buildSet {
+                addAll(stepResp.completedFrames.filter { it >= 0 })
+                if (stepResp.frameComplete) add(frameIdx)
+            }
+
             val execCtx = buildAiToolEditorContext(latestProj, frameIdx, liveSamplerBmp = beforeBmp)
             val exec = executeExpandedArtistCalls(
                 expandedCalls = expandedCalls,
@@ -1885,8 +2084,21 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                 stage = stage,
                 confirmApproved = confirmApproved,
                 execCtx = execCtx,
+                expectedRevisionBeforeCall = revisionBeforeCall,
+                completedFramesHint = completedFramesHint,
             )
-            val mutated = applyPostArtistExecState(exec, latestProj, stage, expandedCalls.size)
+            val postExecSession = AiArtistRuntime.activeDirectorSession
+            val directorBlockedConflict = userModifiedMidFlight ||
+                (postExecSession?.overallStatus == DirectorCompletionStatus.BLOCKED &&
+                    postExecSession.lastError?.code in setOf("STALE_REVISION", "LAYER_MISSING", "LAYER_LOCKED"))
+            val directorBlockReason = when {
+                postExecSession?.lastError?.code in setOf("STALE_REVISION", "LAYER_MISSING", "LAYER_LOCKED") ->
+                    postExecSession?.lastError?.message.orEmpty()
+                userModifiedMidFlight ->
+                    "Project modified manually during AI turn (rev $revisionBeforeCall -> ${stLatest.revision}) — preserved user edit."
+                else -> ""
+            }
+            val mutated = if (directorBlockedConflict) false else applyPostArtistExecState(exec, latestProj, stage, expandedCalls.size)
 
             val extraToolBlocks = mutableListOf<AiToolCallBlockItem>()
             var generatedImagePath: String? = null
@@ -1998,6 +2210,7 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             val outcome = evaluateAndRecordArtistStepOutcome(
                 exec = exec,
                 stepResp = stepResp,
+                provider = provider,
                 projectForInspect = projectForInspect,
                 frameIdx = frameIdx,
                 mutated = mutated,
@@ -2016,6 +2229,9 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                 inspLabel = inspLabel,
                 afterVisionPath = afterVisionPath,
                 attachFrameForRetry = attachFrameForRetry,
+                directorBlockedConflict = directorBlockedConflict,
+                directorBlockReason = directorBlockReason,
+                completedFramesHint = completedFramesHint,
             )
             if (outcome.extraFallbackObservation.isNotBlank()) {
                 pendingFallbackObservation = listOf(pendingFallbackObservation, outcome.extraFallbackObservation).filter { it.isNotBlank() }.joinToString("\n")

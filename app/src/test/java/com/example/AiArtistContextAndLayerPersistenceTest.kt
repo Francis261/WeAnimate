@@ -327,6 +327,20 @@ class AiArtistContextAndLayerPersistenceTest {
                 )
                 project = r.updatedProject
                 task = r.updatedTask
+                assertTrue(
+                    "Raw executeBatch must NOT auto-mark frame complete without explicit completion evidence",
+                    fi !in task.layerEntries[bodyId]?.completedFrames.orEmpty(),
+                )
+                assertTrue(fi in task.layerEntries[bodyId]?.populatedFrames.orEmpty())
+                // Simulate explicit drawing completion of frame fi before interruption
+                task = AnimationTaskManager.recordFrameWork(
+                    task = task,
+                    layer = project.layers.first { it.id == bodyId },
+                    frameIndices = setOf(fi),
+                    frameCount = project.frameCount,
+                    markComplete = true,
+                    markVerified = true,
+                )
             }
             // Simulate interruption: persist & reload working memory
             AiArtistWorkingMemory.save(tmpDir, task)
@@ -406,7 +420,11 @@ class AiArtistContextAndLayerPersistenceTest {
         )
         val (reconciled, report) = AnimationTaskManager.reconcile(task, project, 1L)
         assertTrue("Existing Hero layer must be discovered", "Hero" in report.discoveredProjectLayers)
-        assertEquals(setOf(0, 1), reconciled.layerEntries[existingChar.id]?.completedFrames)
+        assertEquals(setOf(0, 1), reconciled.layerEntries[existingChar.id]?.populatedFrames)
+        assertTrue(
+            "Pre-existing populated frames must NOT automatically count as completed",
+            reconciled.layerEntries[existingChar.id]?.completedFrames.isNullOrEmpty(),
+        )
 
         val res = AiArtistNativeToolExecutor.executeBatch(
             project, reconciled, 2, 1,
@@ -470,6 +488,14 @@ class AiArtistContextAndLayerPersistenceTest {
                 val (p, t) = drawNinjaBodyFrame(project, task, bodyId, fi)
                 project = p; task = t
             }
+            task = AnimationTaskManager.recordFrameWork(
+                task = task,
+                layer = project.layers.first { it.id == bodyId },
+                frameIndices = 0 until 8,
+                frameCount = project.frameCount,
+                markComplete = true,
+                markVerified = true,
+            )
             val retryF6 = AiArtistNativeToolExecutor.executeBatch(
                 project, task, 5, 1,
                 listOf(ArtistNativeToolCall(tool = ArtistNativeToolKind.DRAW_ELEMENTS, layerId = bodyId, layerName = "Ninja Body", frameIndex = 5, operationId = "n_body_f5", elements = listOf(makeElement(0.5f, 0.5f)))),
@@ -528,7 +554,22 @@ class AiArtistContextAndLayerPersistenceTest {
                     ),
                 )
                 project = res.updatedProject
-                task = res.updatedTask
+                task = AnimationTaskManager.recordFrameWork(
+                    task = res.updatedTask,
+                    layer = project.layers.first { it.id == scarfId },
+                    frameIndices = setOf(fi),
+                    frameCount = project.frameCount,
+                    markComplete = true,
+                    markVerified = true,
+                )
+                task = AnimationTaskManager.recordFrameWork(
+                    task = task,
+                    layer = project.layers.first { it.id == fxId },
+                    frameIndices = setOf(fi),
+                    frameCount = project.frameCount,
+                    markComplete = true,
+                    markVerified = true,
+                )
                 assertTrue(res.errors.isEmpty())
             }
             task = AnimationTaskManager.updateTaskStatus(task, task.animationTasks[1].id, AnimationTaskStatus.COMPLETED)
@@ -886,9 +927,48 @@ class AiArtistContextAndLayerPersistenceTest {
             frames = List(8) { FrameData(elements = listOf(StrokeElement(points = listOf(NormalizedPoint(0.2f, 0.2f), NormalizedPoint(0.4f, 0.4f))))) }
         )
         val fullProject = project.copy(layers = listOf(fullLayer))
-        assertTrue(
-            "Stage may complete once all planned frames are populated",
+        assertFalse(
+            "Populated frames must NOT count as complete when completedFrames only contains {0,1,2}",
             AnimationTaskManager.canCompleteStage(task, stageId, fullProject),
+        )
+        // Missing target layer must block completion
+        val missingLayerProject = project.copy(layers = emptyList())
+        assertFalse(
+            "Missing target layer must block stage completion",
+            AnimationTaskManager.canCompleteStage(task, stageId, missingLayerProject),
+        )
+        // Locked target layer must block completion
+        val lockedLayerProject = project.copy(layers = listOf(fullLayer.copy(isLocked = true)))
+        assertFalse(
+            "Locked target layer must block stage completion",
+            AnimationTaskManager.canCompleteStage(task, stageId, lockedLayerProject),
+        )
+        val completedTask = task.copy(
+            animationTasks = listOf(
+                task.animationTasks.first().copy(
+                    completedFrames = (0..7).toSet(),
+                    populatedFrames = (0..7).toSet(),
+                )
+            )
+        )
+        assertTrue(
+            "Stage may complete once all planned frames are populated and explicitly completed",
+            AnimationTaskManager.canCompleteStage(completedTask, stageId, fullProject, requireVerified = false),
+        )
+        assertFalse(
+            "requireVerified=true must block until all frames are technically verified",
+            AnimationTaskManager.canCompleteStage(completedTask, stageId, fullProject, requireVerified = true),
+        )
+        val verifiedTask = completedTask.copy(
+            animationTasks = listOf(
+                completedTask.animationTasks.first().copy(
+                    verifiedFrames = (0..7).toSet(),
+                )
+            )
+        )
+        assertTrue(
+            "Stage may complete with requireVerified=true once all planned frames are completed and verified",
+            AnimationTaskManager.canCompleteStage(verifiedTask, stageId, fullProject, requireVerified = true),
         )
     }
 

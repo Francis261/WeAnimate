@@ -235,6 +235,47 @@ class FirebaseAiArtistProvider(
         return parseAnimaticPlanJson(rawJson, storyIdea, clampedCount)
     }
 
+    override suspend fun reviewRenderedArtwork(
+        objective: String,
+        frameIndices: List<Int>,
+        componentIds: List<String>,
+        renderedBitmap: Bitmap,
+        projectRevision: Long,
+        geometrySummary: String,
+    ): com.example.ai.artist.director.VisionInspectionRecord? {
+        if (!capabilities.supportsVision || renderedBitmap.isRecycled) return null
+        val prompt = content("user") {
+            image(renderedBitmap)
+            text(
+                buildString {
+                    appendLine("POST_DRAWING_VISUAL_INSPECTION (honest critique against the actual rendered post-drawing pixels):")
+                    appendLine("OBJECTIVE: $objective")
+                    appendLine("FRAMES_SHOWN: ${frameIndices.sorted().joinToString(",") { "F${it + 1}" }}")
+                    appendLine("COMPONENTS: ${componentIds.joinToString(",")}")
+                    if (geometrySummary.isNotBlank()) appendLine("GEOMETRY_SUMMARY: $geometrySummary")
+                    appendLine("Return ONLY raw JSON (no markdown fences):")
+                    appendLine("""{"passed":true,"summary":"...","findings":[{"frameIndex":0,"componentId":"","severity":"BLOCKER|WARNING|INFO","message":"...","suggestedFix":"..."}]}""")
+                }
+            )
+        }
+        return runCatching {
+            val (rawJson, _) = runWithFallback(primaryStepModel, fallbackStepModel, STEP_TIMEOUT_MS) { model ->
+                val buf = StringBuilder()
+                model.generateContentStream(prompt).collect { buf.append(it.text.orEmpty()) }
+                buf.toString()
+            }
+            parseVisionReviewJson(
+                rawJson = rawJson,
+                projectRevision = projectRevision,
+                frameIndices = frameIndices,
+                componentIds = componentIds,
+            )
+        }.onFailure {
+            if (it is CancellationException) throw it
+            Log.w(TAG, "Post-drawing vision review failed; reporting non-vision fallback honestly", it)
+        }.getOrNull()
+    }
+
     override suspend fun tryDirectImageGen(
         userRequest: String,
         projectAspectRatio: Float,
@@ -609,6 +650,9 @@ class FirebaseAiArtistProvider(
             val intentVal = if (qCard != null) "CHAT" else o.optString("intent", "ACT").trim().uppercase()
             val replyText = o.optString("reply", "").trim()
             val obsText = o.optString("observation", o.optString("thought", "")).trim()
+            val completedFramesList = parseIntList(
+                o.optJSONArray("completedFrames") ?: o.optJSONArray("completedFrameIndices")
+            ).filter { it >= 0 }.distinct()
             return ArtistStepResponse(
                 observation = obsText,
                 critique = o.optString("critique", "").trim(),
@@ -623,6 +667,49 @@ class FirebaseAiArtistProvider(
                 reply = replyText,
                 intent = intentVal,
                 questionCard = qCard,
+                completedFrames = completedFramesList,
+                frameComplete = o.optBoolean("frameComplete", false),
+            )
+        }
+
+        fun parseVisionReviewJson(
+            rawJson: String,
+            projectRevision: Long,
+            frameIndices: List<Int>,
+            componentIds: List<String>,
+        ): com.example.ai.artist.director.VisionInspectionRecord {
+            val repaired = com.example.ai.AiJsonRepair.extractAndRepairJsonObject(rawJson) ?: rawJson
+            val o = JSONObject(repaired)
+            val findingsArr = o.optJSONArray("findings") ?: JSONArray()
+            val findings = mutableListOf<com.example.ai.artist.director.VisionInspectionFinding>()
+            for (i in 0 until findingsArr.length()) {
+                val f = findingsArr.optJSONObject(i) ?: continue
+                val msg = f.optString("message", "").trim()
+                if (msg.isEmpty()) continue
+                findings.add(
+                    com.example.ai.artist.director.VisionInspectionFinding(
+                        frameIndex = f.optInt("frameIndex", -1),
+                        componentId = f.optString("componentId", "").trim(),
+                        severity = f.optString("severity", "WARNING").trim().uppercase()
+                            .let { if (it in setOf("BLOCKER", "WARNING", "INFO")) it else "WARNING" },
+                        message = msg,
+                        suggestedFix = f.optString("suggestedFix", "").trim(),
+                    )
+                )
+            }
+            val hasBlocker = findings.any { it.severity == "BLOCKER" }
+            val passed = o.optBoolean("passed", !hasBlocker) && !hasBlocker
+            return com.example.ai.artist.director.VisionInspectionRecord(
+                visualCapabilitySupported = true,
+                imageDelivered = true,
+                actualInspectionPerformed = true,
+                source = "VISION_MODEL",
+                projectRevision = projectRevision,
+                frameIndices = frameIndices,
+                affectedComponentIds = componentIds,
+                passed = passed,
+                summary = o.optString("summary", if (passed) "Visual inspection passed." else "Visual inspection found defects.").trim(),
+                findings = findings,
             )
         }
 

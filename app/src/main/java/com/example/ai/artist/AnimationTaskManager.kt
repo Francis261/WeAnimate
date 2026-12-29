@@ -33,6 +33,7 @@ data class LayerRegistryEntry(
     val frameStart: Int = 0,
     val frameEnd: Int = 0,
     val completedFrames: Set<Int> = emptySet(),
+    val populatedFrames: Set<Int> = emptySet(),
     val status: AnimationTaskStatus = AnimationTaskStatus.NOT_STARTED,
     val isVisible: Boolean = true,
     val isLocked: Boolean = false,
@@ -42,6 +43,13 @@ data class LayerRegistryEntry(
 /**
  * Logical animation work unit that survives model turns, retries, context compression,
  * and interruptions. Prevents abandoning unfinished components or duplicating layers.
+ *
+ * Frame state separation:
+ * - [populatedFrames] tracks frames that merely contain visible artwork (even 1 stroke).
+ * - [completedFrames] tracks frames whose intended drawing work is authoritatively finished.
+ * - [verifiedFrames] tracks frames that also passed technical execution verification.
+ * - [expectedLayerId] remembers the originally bound layer ID even if deleted so reconciliation
+ *   blocks instead of silently selecting an unrelated layer.
  */
 data class AnimationTaskComponent(
     val id: String = UUID.randomUUID().toString(),
@@ -54,6 +62,9 @@ data class AnimationTaskComponent(
     val frameEnd: Int = 0,
     val keyFrames: List<Int> = emptyList(),
     val completedFrames: Set<Int> = emptySet(),
+    val populatedFrames: Set<Int> = emptySet(),
+    val verifiedFrames: Set<Int> = emptySet(),
+    val expectedLayerId: String = "",
     val dependencies: List<String> = emptyList(),
     val requiresIndependentLayer: Boolean = false,
     val status: AnimationTaskStatus = AnimationTaskStatus.NOT_STARTED,
@@ -192,6 +203,7 @@ object AnimationTaskManager {
                 it.name.equals(st.targetLayerName.trim(), ignoreCase = true) ||
                     normalizeLayerKey(it.name) == normalizeLayerKey(st.targetLayerName)
             }?.let { l ->
+                val pop = populatedFrameIndices(l)
                 LayerRegistryEntry(
                     layerId = l.id,
                     name = l.name,
@@ -199,19 +211,21 @@ object AnimationTaskManager {
                     orderIndex = project.layers.indexOf(l),
                     frameStart = 0,
                     frameEnd = maxFrame,
-                    completedFrames = populatedFrameIndices(l),
+                    completedFrames = emptySet(),
+                    populatedFrames = pop,
+                    status = if (pop.isNotEmpty()) AnimationTaskStatus.IN_PROGRESS else AnimationTaskStatus.NOT_STARTED,
                     isVisible = l.isVisible,
                     isLocked = l.isLocked,
                     isEditable = !l.isLocked,
                 )
             }
+            val popFrames = match?.populatedFrames.orEmpty()
             val completed = match?.completedFrames.orEmpty()
             val status = when {
                 st.status == ArtistStageStatus.COMPLETED -> AnimationTaskStatus.COMPLETED
-                st.status == ArtistStageStatus.NEEDS_MANUAL_REVIEW -> AnimationTaskStatus.NEEDS_REVIEW
+                st.status == ArtistStageStatus.NEEDS_MANUAL_REVIEW -> AnimationTaskStatus.BLOCKED
                 st.status == ArtistStageStatus.NEEDS_REVISION -> AnimationTaskStatus.NEEDS_REVIEW
-                completed.size >= (maxFrame + 1) && maxFrame >= 0 && !isStaticBg -> AnimationTaskStatus.NEEDS_REVIEW
-                completed.isNotEmpty() || st.status == ArtistStageStatus.IN_PROGRESS -> AnimationTaskStatus.IN_PROGRESS
+                completed.isNotEmpty() || popFrames.isNotEmpty() || st.status == ArtistStageStatus.IN_PROGRESS -> AnimationTaskStatus.IN_PROGRESS
                 else -> AnimationTaskStatus.NOT_STARTED
             }
             val deps = if (idx > 0 && !isStaticBg) listOf(stages[idx - 1].id) else emptyList()
@@ -231,6 +245,8 @@ object AnimationTaskManager {
                     frameEnd = maxFrame,
                     keyFrames = keyFrames,
                     completedFrames = completed,
+                    populatedFrames = popFrames,
+                    expectedLayerId = match?.layerId.orEmpty(),
                     dependencies = deps,
                     requiresIndependentLayer = reqIndependent,
                     status = status,
@@ -277,19 +293,21 @@ object AnimationTaskManager {
                 actions.add("Synced layer rename \"${entry.name}\" -> \"${live.name}\"")
             }
             val liveFrames = populatedFrameIndices(live)
-            if (liveFrames != entry.completedFrames) {
-                driftedFrames.add("${live.name}: ${entry.completedFrames.size} -> ${liveFrames.size}F")
+            if (liveFrames != entry.populatedFrames) {
+                driftedFrames.add("${live.name}: ${entry.populatedFrames.size} -> ${liveFrames.size}F")
             }
             val fStart = entry.frameStart.coerceIn(0, maxFrame)
             val fEnd = if (entry.frameEnd > 0) entry.frameEnd.coerceIn(fStart, maxFrame) else maxFrame
             val needed = (fEnd - fStart + 1).coerceAtLeast(1)
-            val doneCount = liveFrames.count { it in fStart..fEnd }
+            // Keep completedFrames strictly as confirmed-complete frames still populated on disk!
+            val confirmedDone = entry.completedFrames.filter { it in liveFrames && it in fStart..fEnd }.toSet()
+            val doneCount = confirmedDone.size
             val nextStatus = when {
-                entry.status == AnimationTaskStatus.COMPLETED && doneCount > 0 -> AnimationTaskStatus.COMPLETED
-                doneCount >= needed && liveFrames.isNotEmpty() -> {
-                    if (entry.status == AnimationTaskStatus.COMPLETED) AnimationTaskStatus.COMPLETED else AnimationTaskStatus.NEEDS_REVIEW
-                }
-                doneCount > 0 -> AnimationTaskStatus.IN_PROGRESS
+                live.isLocked && entry.status != AnimationTaskStatus.COMPLETED -> AnimationTaskStatus.BLOCKED
+                entry.status == AnimationTaskStatus.COMPLETED && doneCount >= needed -> AnimationTaskStatus.COMPLETED
+                doneCount >= needed && liveFrames.isNotEmpty() -> AnimationTaskStatus.NEEDS_REVIEW
+                liveFrames.isNotEmpty() || doneCount > 0 -> AnimationTaskStatus.IN_PROGRESS
+                entry.status == AnimationTaskStatus.BLOCKED -> AnimationTaskStatus.NOT_STARTED
                 else -> entry.status
             }
             nextEntries[id] = entry.copy(
@@ -298,7 +316,8 @@ object AnimationTaskManager {
                 orderIndex = liveIdx,
                 frameStart = fStart,
                 frameEnd = fEnd,
-                completedFrames = liveFrames,
+                completedFrames = confirmedDone,
+                populatedFrames = liveFrames,
                 status = nextStatus,
                 isVisible = live.isVisible,
                 isLocked = live.isLocked,
@@ -318,7 +337,8 @@ object AnimationTaskManager {
                     orderIndex = idx,
                     frameStart = 0,
                     frameEnd = maxFrame,
-                    completedFrames = liveFrames,
+                    completedFrames = emptySet(),
+                    populatedFrames = liveFrames,
                     status = status,
                     isVisible = live.isVisible,
                     isLocked = live.isLocked,
@@ -349,38 +369,55 @@ object AnimationTaskManager {
             emptyList()
         }
         val nextTasks = baseTasks.map { comp ->
-            val boundLayer = comp.layerId.takeIf { it.isNotBlank() }?.let { layersById[it] }
-                ?: project.layers.firstOrNull { it.name.equals(comp.layerName.trim(), ignoreCase = true) }
-                ?: project.layers.firstOrNull { normalizeLayerKey(it.name) == normalizeLayerKey(comp.layerName) && comp.layerName.isNotBlank() }
+            val boundId = comp.expectedLayerId.ifBlank { comp.layerId }
+            val boundLayer = if (boundId.isNotBlank()) {
+                // Strict identity: if a layer ID was bound and removed, NEVER silently hijack another layer by name!
+                layersById[boundId]
+            } else {
+                project.layers.firstOrNull { it.name.equals(comp.layerName.trim(), ignoreCase = true) }
+                    ?: project.layers.firstOrNull { normalizeLayerKey(it.name) == normalizeLayerKey(comp.layerName) && comp.layerName.isNotBlank() }
+            }
             if (boundLayer != null) {
-                val liveFrames = populatedFrameIndices(boundLayer)
+                val livePopulated = populatedFrameIndices(boundLayer)
                 val fStart = comp.frameStart.coerceIn(0, maxFrame)
                 val fEnd = if (comp.frameEnd > 0) comp.frameEnd.coerceIn(fStart, maxFrame) else maxFrame
                 val needed = (fEnd - fStart + 1).coerceAtLeast(1)
-                val doneCount = liveFrames.count { it in fStart..fEnd }
+                // NEVER equate populated frames with completed frames!
+                val confirmedDone = comp.completedFrames.filter { it in livePopulated && it in fStart..fEnd }.toSet()
+                val confirmedVerified = comp.verifiedFrames.filter { it in livePopulated && it in fStart..fEnd }.toSet()
                 val nextStatus = when {
                     boundLayer.isLocked && comp.status != AnimationTaskStatus.COMPLETED -> AnimationTaskStatus.BLOCKED
-                    comp.status == AnimationTaskStatus.COMPLETED && doneCount > 0 -> AnimationTaskStatus.COMPLETED
+                    comp.status == AnimationTaskStatus.COMPLETED && confirmedDone.size >= needed -> AnimationTaskStatus.COMPLETED
                     comp.outstandingCorrections.isNotEmpty() -> AnimationTaskStatus.NEEDS_REVIEW
-                    doneCount >= needed && liveFrames.isNotEmpty() -> AnimationTaskStatus.NEEDS_REVIEW
-                    doneCount > 0 -> AnimationTaskStatus.IN_PROGRESS
+                    confirmedDone.size >= needed && confirmedVerified.size >= needed -> AnimationTaskStatus.NEEDS_REVIEW
+                    livePopulated.any { it in fStart..fEnd } || confirmedDone.isNotEmpty() -> AnimationTaskStatus.IN_PROGRESS
                     comp.status == AnimationTaskStatus.BLOCKED -> AnimationTaskStatus.NOT_STARTED
                     else -> comp.status
                 }
                 comp.copy(
                     layerId = boundLayer.id,
+                    expectedLayerId = comp.expectedLayerId.ifBlank { boundLayer.id },
                     layerName = boundLayer.name,
                     frameStart = fStart,
                     frameEnd = fEnd,
-                    completedFrames = liveFrames,
+                    completedFrames = confirmedDone,
+                    populatedFrames = livePopulated.filter { it in fStart..fEnd }.toSet(),
+                    verifiedFrames = confirmedVerified,
                     status = nextStatus,
                 )
-            } else if (comp.layerId.isNotBlank()) {
-                // Previously bound layer disappeared
+            } else if (boundId.isNotBlank()) {
+                // Previously bound layer disappeared: ALWAYS BLOCK, preserve expectedLayerId, and never select another layer!
+                val missingNote = "Missing target layer \"${comp.layerName}\" ($boundId) — reconciliation or manual review required."
+                if (boundId !in missingIds) missingIds.add(boundId)
+                actions.add("Blocked component \"${comp.title}\" — target layer $boundId missing")
                 comp.copy(
                     layerId = "",
+                    expectedLayerId = boundId,
                     completedFrames = emptySet(),
-                    status = if (comp.status == AnimationTaskStatus.COMPLETED) AnimationTaskStatus.BLOCKED else comp.status,
+                    populatedFrames = emptySet(),
+                    verifiedFrames = emptySet(),
+                    status = AnimationTaskStatus.BLOCKED,
+                    outstandingCorrections = (comp.outstandingCorrections + missingNote).distinct().takeLast(6),
                 )
             } else {
                 comp.copy(
@@ -390,8 +427,10 @@ object AnimationTaskManager {
             }
         }
 
+        val hasBlockedMissingTask = nextTasks.any { it.status == AnimationTaskStatus.BLOCKED && it.expectedLayerId.isNotBlank() && it.layerId.isBlank() }
         val resolvedActiveLayerId = when {
             task.activeLayerId != null && task.activeLayerId in layersById -> task.activeLayerId
+            hasBlockedMissingTask -> null // Never silently fall back to an unrelated layer!
             else -> nextTasks.firstOrNull { it.status == AnimationTaskStatus.IN_PROGRESS && it.layerId in layersById }?.layerId
                 ?: project.layers.lastOrNull()?.id
         }
@@ -495,23 +534,56 @@ object AnimationTaskManager {
     }
 
     /**
-     * Returns true when a stage's linked [AnimationTaskComponent] has populated all planned frames
-     * (or has no multi-frame component requiring additional frames). Prevents prematurely marking
-     * multi-frame animation stages COMPLETED while frames remain empty.
+     * Authoritative completion gate for a stage's linked [AnimationTaskComponent].
+     *
+     * Rules (P0 correctness):
+     * - NEVER returns `true` for a missing, deleted, locked, or unresolved target layer.
+     * - NEVER equates populated frames (e.g. 1 accidental stroke per frame) with completed frames.
+     * - Requires every planned frame to be authoritatively present in [AnimationTaskComponent.completedFrames]
+     *   AND still populated on the live [LayerData].
+     * - When [requireVerified] is true, every planned frame must also be in [AnimationTaskComponent.verifiedFrames].
      */
-    fun canCompleteStage(task: ArtistTaskState, stageId: String, project: ProjectData): Boolean {
-        val comp = task.animationTasks.firstOrNull { it.id == stageId } ?: return true
-        val boundLayer = comp.layerId.takeIf { it.isNotBlank() }?.let { id ->
-            project.layers.firstOrNull { it.id == id }
-        } ?: project.layers.firstOrNull { it.name.equals(comp.layerName.trim(), ignoreCase = true) }
-            ?: return true
-        if (boundLayer.isBackgroundFill) return true
-        if (comp.totalPlannedFrames <= 1) return true
+    fun canCompleteStage(
+        task: ArtistTaskState,
+        stageId: String,
+        project: ProjectData,
+        requireVerified: Boolean = false,
+    ): Boolean {
+        val comp = task.animationTasks.firstOrNull { it.id == stageId }
+        if (comp == null) {
+            val stage = task.stages.firstOrNull { it.id == stageId } ?: return false
+            if (stage.layerRole == ArtistLayerRole.POLISH) return true
+            val stageLayer = project.layers.firstOrNull {
+                it.name.equals(stage.targetLayerName.trim(), ignoreCase = true)
+            } ?: return false
+            return !stageLayer.isLocked
+        }
+        if (comp.purpose.equals("POLISH", ignoreCase = true)) return true
+        if (comp.status == AnimationTaskStatus.BLOCKED) return false
+        val expectedId = comp.expectedLayerId.ifBlank { comp.layerId }
+        val boundLayer = if (expectedId.isNotBlank()) {
+            project.layers.firstOrNull { it.id == expectedId } ?: return false
+        } else {
+            project.layers.firstOrNull { it.name.equals(comp.layerName.trim(), ignoreCase = true) } ?: return false
+        }
+        if (boundLayer.isLocked) return false
+        if (boundLayer.isBackgroundFill) {
+            val livePop = populatedFrameIndices(boundLayer)
+            return livePop.isNotEmpty() || comp.completedFrames.isNotEmpty()
+        }
+        val maxFrame = (project.frameCount - 1).coerceAtLeast(0)
+        val fStart = comp.frameStart.coerceIn(0, maxFrame)
+        val fEnd = comp.frameEnd.coerceIn(fStart, maxFrame)
         val livePopulated = populatedFrameIndices(boundLayer)
-        val fStart = comp.frameStart.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
-        val fEnd = comp.frameEnd.coerceIn(fStart, (project.frameCount - 1).coerceAtLeast(fStart))
-        val doneCount = livePopulated.count { it in fStart..fEnd }
-        return doneCount >= (fEnd - fStart + 1)
+        val plannedRange = fStart..fEnd
+        val allDrawnComplete = plannedRange.all { fi ->
+            fi in livePopulated && fi in comp.completedFrames
+        }
+        if (!allDrawnComplete) return false
+        if (requireVerified) {
+            return plannedRange.all { fi -> fi in comp.verifiedFrames }
+        }
+        return true
     }
 
     /**
@@ -543,6 +615,7 @@ object AnimationTaskManager {
         val resolvedTaskId = taskId.ifBlank { existing?.taskId.orEmpty() }
             .ifBlank { task.currentStage?.id.orEmpty() }
         val liveFrames = populatedFrameIndices(layer)
+        val preservedDone = existing?.completedFrames.orEmpty().filter { it in liveFrames }.toSet()
         val entry = LayerRegistryEntry(
             layerId = layer.id,
             name = layer.name,
@@ -552,8 +625,10 @@ object AnimationTaskManager {
             taskId = resolvedTaskId,
             frameStart = existing?.frameStart?.coerceIn(0, maxFrame) ?: 0,
             frameEnd = existing?.frameEnd?.takeIf { it > 0 }?.coerceIn(0, maxFrame) ?: maxFrame,
-            completedFrames = liveFrames,
+            completedFrames = preservedDone,
+            populatedFrames = liveFrames,
             status = when {
+                layer.isLocked && existing?.status != AnimationTaskStatus.COMPLETED -> AnimationTaskStatus.BLOCKED
                 existing?.status == AnimationTaskStatus.COMPLETED -> AnimationTaskStatus.COMPLETED
                 liveFrames.isNotEmpty() -> AnimationTaskStatus.IN_PROGRESS
                 else -> existing?.status ?: AnimationTaskStatus.NOT_STARTED
@@ -570,9 +645,9 @@ object AnimationTaskManager {
         }
         val nextTasks = task.animationTasks.map { comp ->
             val matches = (resolvedTaskId.isNotBlank() && comp.id == resolvedTaskId) ||
-                (comp.layerId.isBlank() && normalizeLayerKey(comp.layerName) == normalizeLayerKey(layer.name))
-            if (matches && comp.layerId.isBlank()) {
-                comp.copy(layerId = layer.id, layerName = layer.name)
+                (comp.layerId.isBlank() && comp.expectedLayerId.isBlank() && normalizeLayerKey(comp.layerName) == normalizeLayerKey(layer.name))
+            if (matches && comp.layerId.isBlank() && comp.expectedLayerId.isBlank()) {
+                comp.copy(layerId = layer.id, expectedLayerId = layer.id, layerName = layer.name)
             } else comp
         }
         return task.copy(
@@ -590,17 +665,25 @@ object AnimationTaskManager {
         frameIndices: Iterable<Int>,
         frameCount: Int,
         taskId: String = "",
+        markComplete: Boolean = false,
+        markVerified: Boolean = false,
     ): ArtistTaskState {
         val maxFrame = (frameCount - 1).coerceAtLeast(0)
         val existing = task.layerEntries[layer.id]
-        val mergedFrames = (existing?.completedFrames.orEmpty() + populatedFrameIndices(layer) + frameIndices.filter { it in 0..maxFrame }).toSortedSet()
+        val livePopulated = populatedFrameIndices(layer)
+        val validIndices = frameIndices.filter { it in 0..maxFrame && it in livePopulated }
+        val mergedDone = if (markComplete) {
+            (existing?.completedFrames.orEmpty().filter { it in livePopulated } + validIndices).toSortedSet()
+        } else {
+            existing?.completedFrames.orEmpty().filter { it in livePopulated }.toSortedSet()
+        }
         val fStart = existing?.frameStart?.coerceIn(0, maxFrame) ?: 0
         val fEnd = existing?.frameEnd?.takeIf { it > 0 }?.coerceIn(fStart, maxFrame) ?: maxFrame
         val needed = (fEnd - fStart + 1).coerceAtLeast(1)
-        val nextLayerStatus = if (mergedFrames.count { it in fStart..fEnd } >= needed) {
-            AnimationTaskStatus.NEEDS_REVIEW
-        } else {
-            AnimationTaskStatus.IN_PROGRESS
+        val nextLayerStatus = when {
+            existing?.status == AnimationTaskStatus.COMPLETED -> AnimationTaskStatus.COMPLETED
+            mergedDone.count { it in fStart..fEnd } >= needed -> AnimationTaskStatus.NEEDS_REVIEW
+            else -> AnimationTaskStatus.IN_PROGRESS
         }
         val updatedEntry = (existing ?: LayerRegistryEntry(
             layerId = layer.id,
@@ -610,8 +693,9 @@ object AnimationTaskManager {
             frameEnd = fEnd,
         )).copy(
             name = layer.name,
-            completedFrames = mergedFrames,
-            status = if (existing?.status == AnimationTaskStatus.COMPLETED) AnimationTaskStatus.COMPLETED else nextLayerStatus,
+            completedFrames = mergedDone,
+            populatedFrames = livePopulated,
+            status = nextLayerStatus,
             isVisible = layer.isVisible,
             isLocked = layer.isLocked,
             isEditable = !layer.isLocked,
@@ -619,20 +703,33 @@ object AnimationTaskManager {
         val nextEntries = task.layerEntries.toMutableMap().apply { put(layer.id, updatedEntry) }
         val nextTasks = task.animationTasks.map { comp ->
             val ownsLayer = comp.layerId == layer.id ||
-                (taskId.isNotBlank() && comp.id == taskId) ||
-                (comp.layerId.isBlank() && normalizeLayerKey(comp.layerName) == normalizeLayerKey(layer.name))
+                (comp.expectedLayerId.isBlank() && taskId.isNotBlank() && comp.id == taskId) ||
+                (comp.layerId.isBlank() && comp.expectedLayerId.isBlank() && normalizeLayerKey(comp.layerName) == normalizeLayerKey(layer.name))
             if (!ownsLayer) comp
             else {
-                val compDone = (comp.completedFrames + mergedFrames).filter { it in comp.frameStart..comp.frameEnd }.toSet()
+                val compPop = livePopulated.filter { it in comp.frameStart..comp.frameEnd }.toSet()
+                val compDone = if (markComplete) {
+                    (comp.completedFrames.filter { it in livePopulated } + validIndices.filter { it in comp.frameStart..comp.frameEnd }).toSet()
+                } else {
+                    comp.completedFrames.filter { it in livePopulated && it in comp.frameStart..comp.frameEnd }.toSet()
+                }
+                val compVerified = if (markVerified) {
+                    (comp.verifiedFrames.filter { it in livePopulated } + validIndices.filter { it in comp.frameStart..comp.frameEnd }).toSet()
+                } else {
+                    comp.verifiedFrames.filter { it in livePopulated && it in comp.frameStart..comp.frameEnd }.toSet()
+                }
                 val compStatus = when {
-                    comp.status == AnimationTaskStatus.COMPLETED -> AnimationTaskStatus.COMPLETED
-                    compDone.size >= comp.totalPlannedFrames -> AnimationTaskStatus.NEEDS_REVIEW
+                    comp.status == AnimationTaskStatus.COMPLETED && compDone.size >= comp.totalPlannedFrames -> AnimationTaskStatus.COMPLETED
+                    compDone.size >= comp.totalPlannedFrames && compVerified.size >= comp.totalPlannedFrames -> AnimationTaskStatus.NEEDS_REVIEW
                     else -> AnimationTaskStatus.IN_PROGRESS
                 }
                 comp.copy(
                     layerId = layer.id,
+                    expectedLayerId = comp.expectedLayerId.ifBlank { layer.id },
                     layerName = layer.name,
                     completedFrames = compDone,
+                    populatedFrames = compPop,
+                    verifiedFrames = compVerified,
                     status = compStatus,
                 )
             }

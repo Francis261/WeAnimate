@@ -15,16 +15,21 @@ import com.example.ai.artist.ArtistPlanResponse
 import com.example.ai.artist.ArtistPoint
 import com.example.ai.artist.ArtistStage
 import com.example.ai.artist.ArtistStepResponse
+import com.example.ai.artist.ArtistStageStatus
 import com.example.ai.artist.director.AiAnimationDirector
 import com.example.ai.artist.director.AiRecoveryManager
 import com.example.ai.artist.director.AiVisualContextEngine
 import com.example.ai.artist.director.DirectorCompletionStatus
+import com.example.ai.artist.director.FrameCompletionState
+import com.example.ai.artist.director.VisionInspectionFinding
+import com.example.ai.artist.director.VisionInspectionRecord
 import com.example.data.model.FrameData
 import com.example.data.model.LayerData
 import com.example.data.model.NormalizedPoint
 import com.example.data.model.ProjectData
 import com.example.data.model.StrokeElement
 import com.example.viewmodel.AiArtistRuntime
+import com.example.viewmodel.EditorUiState
 import com.example.viewmodel.EditorViewModel
 import com.example.viewmodel.startAutonomousAiArtist
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +84,8 @@ class ProductionDirectorWorkflowTest {
         AiArtistRuntime.visualImagesAttachedCount = 0
         AiArtistRuntime.visualUploadsSkippedCount = 0
         AiArtistRuntime.nonVisionFallbacksCount = 0
+        AiArtistRuntime.postDrawingVisionReviewsCount = 0
+        AiArtistRuntime.lastVisualReviewSource = "UNREVIEWED"
         AiArtistRuntime.activeDirectorSession = null
         AiArtistRuntime.transactions.clear()
         AiArtistRuntime.checkpoints.clear()
@@ -399,6 +406,8 @@ class ProductionDirectorWorkflowTest {
                                 elements = heroStrokeSpecs(0.52f, 0.50f, "Hero"),
                             ),
                         ),
+                        completedFrames = listOf(0, 1),
+                        frameComplete = true,
                         stageComplete = true,
                         taskFinished = true,
                         modelLabel = "Test-Dir-v1",
@@ -498,5 +507,724 @@ class ProductionDirectorWorkflowTest {
         val recovered = AiAnimationDirector.resumeAnimationTask(memDir, finalProj, vm.uiState.value.revision.toLong())
         assertNotNull("Expected resumeAnimationTask to recover interrupted Director session", recovered)
         assertEquals(finalProj.id, recovered!!.plan.projectId)
+        // PROVE 6: Fake provider did NOT implement reviewRenderedArtwork -> MUST report DETERMINISTIC_GEOMETRY, never VISION_MODEL!
+        assertEquals(
+            "Provider without actual post-drawing vision review must NOT claim VISION_MODEL",
+            "DETERMINISTIC_GEOMETRY",
+            AiArtistRuntime.lastVisualReviewSource,
+        )
+        assertEquals(0, AiArtistRuntime.postDrawingVisionReviewsCount)
+    }
+
+    private fun uiStateFlow(): kotlinx.coroutines.flow.MutableStateFlow<EditorUiState> {
+        val stateField = EditorViewModel::class.java.getDeclaredField("_uiState")
+        stateField.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        return stateField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<EditorUiState>
+    }
+
+    private fun invokeProductionLoop(provider: AiArtistProvider, memDir: File) {
+        val opsKtClass = Class.forName("com.example.viewmodel.EditorViewModelAiArtistOpsKt")
+        val execMethod = opsKtClass.declaredMethods.firstOrNull { it.name.contains("runArtistExecutionLoop") }
+        assertNotNull("Expected production runArtistExecutionLoop to exist", execMethod)
+        execMethod!!.isAccessible = true
+        val prevProvider = AiArtistRuntime.provider
+        val prevProgressive = AiArtistRuntime.progressiveConfig
+        AiArtistRuntime.provider = provider
+        AiArtistRuntime.progressiveConfig = com.example.ai.artist.ProgressiveExecutionConfig(enabled = false)
+        try {
+            val outcome = kotlinx.coroutines.runBlocking {
+                kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn<Any?> { cont ->
+                    execMethod.invoke(null, vm, memDir, provider, false, cont)
+                }
+            }
+            assertNull("Loop completed cleanly without uncaught throw", if (outcome is Throwable) outcome else null)
+        } finally {
+            AiArtistRuntime.provider = prevProvider
+            AiArtistRuntime.progressiveConfig = prevProgressive
+        }
+    }
+
+    private fun bitmapPixelSignature(bitmap: Bitmap?): Long {
+        if (bitmap == null || bitmap.isRecycled) return 0L
+        var hash = 1125899906842597L
+        val stepX = (bitmap.width / 32).coerceAtLeast(1)
+        val stepY = (bitmap.height / 32).coerceAtLeast(1)
+        for (y in 0 until bitmap.height step stepY) {
+            for (x in 0 until bitmap.width step stepX) {
+                hash = 31L * hash + bitmap.getPixel(x, y).toLong()
+            }
+        }
+        return hash
+    }
+
+    @Test
+    fun testA_partialFrames_blocksPrematureStageAdvance_andContinuesUntilComplete() = runTest {
+        val memDir = File(app.filesDir, "ai_artist_memory")
+        val frameCount = 8
+        val project = ProjectData(
+            id = "proj_test_a",
+            title = "Test A Partial Frames",
+            frameCount = frameCount,
+            fps = 12,
+            layers = listOf(LayerData(id = "bg", name = "Background", isBackgroundFill = true, frames = List(frameCount) { FrameData() })),
+        )
+        val stateFlow = uiStateFlow()
+        stateFlow.value = stateFlow.value.copy(
+            isLoading = false,
+            project = project,
+            currentFrameIndex = 0,
+            activeLayerIndex = 0,
+            revision = 1,
+        )
+
+        val turnCounter = AtomicInteger(0)
+        var midRunSnapshotVerified = false
+        var midRunStates = emptyList<FrameCompletionState>()
+        var continuationDirectivePrompt = ""
+        var midRunStageStatus: ArtistStageStatus? = null
+
+        val fakeProvider = object : AiArtistProvider {
+            override val capabilities = testCapabilities(supportsVision = false)
+
+            override suspend fun planArtwork(userRequest: String, studioSnapshot: String, currentCanvasBitmap: Bitmap?): ArtistPlanResponse =
+                ArtistPlanResponse(
+                    mainObjective = "8 frame running hero",
+                    styleNotes = "Clean ink",
+                    paletteHexes = listOf("#EF4444", "#1E293B"),
+                    completionCriteria = listOf("All 8 frames completely drawn and verified"),
+                    summary = "8-frame run",
+                    stages = listOf(
+                        ArtistStage(
+                            id = "comp_body",
+                            title = "Hero Body",
+                            layerRole = ArtistLayerRole.LINE_ART,
+                            targetLayerName = "Hero Body",
+                            goal = "Draw complete hero body on frames 1-8",
+                        ),
+                    ),
+                )
+
+            override suspend fun executeArtistStep(
+                workingMemorySummary: String,
+                studioSnapshot: String,
+                canvasBitmap: Bitmap?,
+                stageInstruction: String,
+            ): ArtistStepResponse {
+                val n = turnCounter.incrementAndGet()
+                return when (n) {
+                    // Turn 1: Create layer + draw ONLY 1 rough stroke on EVERY frame (0..7),
+                    // then falsely claim stageComplete=true and even completedFrames=(0..7)!
+                    1 -> ArtistStepResponse(
+                        observation = "Sketched 1 rough stroke on all 8 frames",
+                        critique = "Rough only",
+                        detectedIssues = emptyList(),
+                        correctionsNote = "",
+                        decisionNote = "Claiming finished prematurely",
+                        toolCalls = listOf(
+                            ArtistNativeToolCall(
+                                tool = ArtistNativeToolKind.CREATE_LAYER,
+                                layerName = "Hero Body",
+                                layerRole = "LINE_ART",
+                                operationId = "testa_create_body",
+                            ),
+                        ) + (0 until frameCount).map { fi ->
+                            ArtistNativeToolCall(
+                                tool = ArtistNativeToolKind.DRAW_ELEMENTS,
+                                layerName = "Hero Body",
+                                frameIndex = fi,
+                                operationId = "testa_rough_f$fi",
+                                elements = listOf(
+                                    ArtistElementSpec(
+                                        points = listOf(ArtistPoint(0.45f, 0.4f), ArtistPoint(0.50f, 0.6f)),
+                                        colorHex = "#EF4444",
+                                        strokeWidth = 0.01f,
+                                        label = "Rough Stroke",
+                                    ),
+                                ),
+                            )
+                        },
+                        completedFrames = (0 until frameCount).toList(),
+                        frameComplete = true,
+                        stageComplete = true,
+                        taskFinished = true,
+                        modelLabel = "Test-Dir-v1",
+                    )
+                    // Turn 2: Verify the stage did NOT advance, all 8 frames remain IN_PROGRESS,
+                    // and the Director instructed continuation of the same component!
+                    // Then complete the intended multi-part drawing work on all 8 frames.
+                    2 -> {
+                        val session = AiArtistRuntime.activeDirectorSession
+                        val bodyComp = session?.plan?.components?.firstOrNull { it.id == "comp_body" }
+                        midRunStates = (0 until frameCount).map { fi ->
+                            bodyComp?.frameCompletionState(fi) ?: FrameCompletionState.EMPTY
+                        }
+                        midRunStageStatus = vm.uiState.value.aiArtistState.task?.stages?.firstOrNull()?.status
+                        continuationDirectivePrompt = stageInstruction
+                        midRunSnapshotVerified = true
+
+                        ArtistStepResponse(
+                            observation = "Completing full multi-part hero artwork on all 8 frames",
+                            critique = "Full silhouette and anatomy now present",
+                            detectedIssues = emptyList(),
+                            correctionsNote = "Added torso, arms, legs, head, hair, scarf to all 8 frames",
+                            decisionNote = "Complete component now that real artwork is drawn",
+                            toolCalls = (0 until frameCount).map { fi ->
+                                ArtistNativeToolCall(
+                                    tool = ArtistNativeToolKind.DRAW_ELEMENTS,
+                                    layerName = "Hero Body",
+                                    frameIndex = fi,
+                                    operationId = "testa_full_f$fi",
+                                    elements = heroStrokeSpecs(0.40f + fi * 0.025f, 0.50f, "HeroF${fi + 1}"),
+                                )
+                            },
+                            completedFrames = (0 until frameCount).toList(),
+                            frameComplete = true,
+                            stageComplete = true,
+                            taskFinished = true,
+                            modelLabel = "Test-Dir-v1",
+                        )
+                    }
+                    else -> ArtistStepResponse(
+                        observation = "No more work",
+                        critique = "Complete",
+                        detectedIssues = emptyList(),
+                        correctionsNote = "",
+                        decisionNote = "Stop",
+                        toolCalls = emptyList(),
+                        stageComplete = true,
+                        taskFinished = true,
+                        modelLabel = "Test-Dir-v1",
+                    )
+                }
+            }
+        }
+
+        val plan = fakeProvider.planArtwork("8 frame running hero", "", null)
+        val (initSession, sizedProj) = AiAnimationDirector.initializeSession(
+            userRequest = "8 frame running hero",
+            project = project,
+            projectRevision = 1L,
+            modelPlan = plan,
+            memoryDir = memDir,
+        )
+        AiArtistRuntime.activeDirectorSession = initSession
+        stateFlow.value = stateFlow.value.copy(
+            project = sizedProj,
+            aiArtistState = stateFlow.value.aiArtistState.copy(
+                isActive = true,
+                isRunning = true,
+                runMode = AiArtistRunMode.AUTO,
+                task = initSession.task,
+            ),
+        )
+
+        invokeProductionLoop(fakeProvider, memDir)
+
+        // Premature completion MUST have been rejected, triggering Turn 2
+        assertTrue("Expected loop to continue to Turn 2 after premature rough-stroke stageComplete=true", midRunSnapshotVerified)
+        assertEquals("Stage must NOT have advanced after 1 rough stroke per frame", ArtistStageStatus.IN_PROGRESS, midRunStageStatus)
+        assertEquals(
+            "All 8 partially drawn frames must remain IN_PROGRESS",
+            List(frameCount) { FrameCompletionState.IN_PROGRESS },
+            midRunStates,
+        )
+        assertTrue(
+            "Director must instruct model to continue the same component (got: $continuationDirectivePrompt)",
+            continuationDirectivePrompt.contains("comp_body") || continuationDirectivePrompt.contains("Hero Body"),
+        )
+        assertTrue(
+            "Continuation prompt must indicate frames are incomplete / IN_PROGRESS",
+            continuationDirectivePrompt.contains("IN_PROGRESS") || continuationDirectivePrompt.contains("incomplete") || continuationDirectivePrompt.contains("continue", ignoreCase = true),
+        )
+
+        // After Turn 2 completes full multi-part artwork, progression & completion MUST succeed
+        val finalTask = vm.uiState.value.aiArtistState.task!!
+        assertTrue("Task should complete only after real multi-part artwork is finished and verified", finalTask.isCompleted)
+        assertEquals(ArtistStageStatus.COMPLETED, finalTask.stages.first().status)
+        val finalHero = vm.uiState.value.project!!.layers.first { it.name == "Hero Body" }
+        for (fi in 0 until frameCount) {
+            assertEquals("Expected 1 rough + 6 hero elements on F${fi + 1}", 7, finalHero.frames[fi].elements.size)
+        }
+    }
+
+    @Test
+    fun testB_missingTargetLayer_blocksDirector_andNeverSelectsUnrelatedLayer() = runTest {
+        val memDir = File(app.filesDir, "ai_artist_memory")
+        val unrelatedStroke = StrokeElement(
+            id = "user_keep_stroke",
+            points = listOf(NormalizedPoint(0.1f, 0.8f), NormalizedPoint(0.2f, 0.8f)),
+            creationSource = "user",
+        )
+        val unrelatedUserLayer = LayerData(
+            id = "user_keep_layer",
+            name = "User Keep",
+            frames = List(4) { FrameData(elements = listOf(unrelatedStroke)) },
+        )
+        val plannedHeroLayer = LayerData(
+            id = "planned_hero_id",
+            name = "Hero Body",
+            frames = List(4) { FrameData() },
+        )
+        val initialProject = ProjectData(
+            id = "proj_test_b",
+            title = "Test B Missing Layer",
+            frameCount = 4,
+            fps = 12,
+            layers = listOf(
+                LayerData(id = "bg", name = "Background", isBackgroundFill = true, frames = List(4) { FrameData() }),
+                unrelatedUserLayer,
+                plannedHeroLayer,
+            ),
+        )
+
+        val provider = object : AiArtistProvider {
+            override val capabilities = testCapabilities(supportsVision = false)
+            var stepCalls = 0
+            override suspend fun planArtwork(userRequest: String, studioSnapshot: String, currentCanvasBitmap: Bitmap?): ArtistPlanResponse =
+                ArtistPlanResponse(
+                    mainObjective = "4 frame hero walk",
+                    styleNotes = "Ink",
+                    paletteHexes = listOf("#EF4444"),
+                    completionCriteria = listOf("Walk cycle drawn on Hero Body"),
+                    summary = "Hero walk",
+                    stages = listOf(
+                        ArtistStage(id = "comp_body", title = "Hero Body", layerRole = ArtistLayerRole.LINE_ART, targetLayerName = "Hero Body", goal = "Draw hero walk"),
+                    ),
+                )
+
+            override suspend fun executeArtistStep(
+                workingMemorySummary: String,
+                studioSnapshot: String,
+                canvasBitmap: Bitmap?,
+                stageInstruction: String,
+            ): ArtistStepResponse {
+                stepCalls++
+                return ArtistStepResponse(
+                    observation = "Trying to draw",
+                    critique = "",
+                    detectedIssues = emptyList(),
+                    correctionsNote = "",
+                    decisionNote = "Should never draw on unrelated layer",
+                    toolCalls = listOf(
+                        ArtistNativeToolCall(
+                            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
+                            layerName = "Hero Body",
+                            frameIndex = 0,
+                            operationId = "testb_draw_f0",
+                            elements = heroStrokeSpecs(0.5f, 0.5f, "Ghost"),
+                        )
+                    ),
+                    completedFrames = listOf(0),
+                    frameComplete = true,
+                    stageComplete = true,
+                    modelLabel = "Test-Dir-v1",
+                )
+            }
+        }
+
+        val plan = provider.planArtwork("4 frame hero walk", "", null)
+        val (initSession, sizedProj) = AiAnimationDirector.initializeSession(
+            userRequest = "4 frame hero walk",
+            project = initialProject,
+            projectRevision = 1L,
+            modelPlan = plan,
+            memoryDir = memDir,
+        )
+        // Confirm the Director session actually bound comp_body to planned_hero_id
+        val boundComp = initSession.plan.components.first { it.id == "comp_body" }
+        val boundSpec = initSession.plan.layerSpecs.first { it.specId == boundComp.layerSpecId }
+        val boundSession = initSession.copy(
+            plan = initSession.plan.copy(
+                layerSpecs = initSession.plan.layerSpecs.map {
+                    if (it.specId == boundSpec.specId) it.copy(boundLayerId = plannedHeroLayer.id) else it
+                }
+            ),
+            task = initSession.task.copy(
+                layerRegistry = initSession.task.layerRegistry + (plannedHeroLayer.name to plannedHeroLayer.id),
+                animationTasks = initSession.task.animationTasks.map {
+                    if (it.id == "comp_body") it.copy(layerId = plannedHeroLayer.id, expectedLayerId = plannedHeroLayer.id) else it
+                },
+            ),
+        )
+        AiArtistRuntime.activeDirectorSession = boundSession
+
+        // DELETE the planned target layer BEFORE execution!
+        val projectWithoutHero = sizedProj.copy(
+            layers = sizedProj.layers.filterNot { it.id == plannedHeroLayer.id }
+        )
+        val stateFlow = uiStateFlow()
+        stateFlow.value = stateFlow.value.copy(
+            isLoading = false,
+            project = projectWithoutHero,
+            currentFrameIndex = 0,
+            activeLayerIndex = 1, // points at unrelatedUserLayer
+            revision = 2,
+            aiArtistState = stateFlow.value.aiArtistState.copy(
+                isActive = true,
+                isRunning = true,
+                runMode = AiArtistRunMode.AUTO,
+                task = boundSession.task,
+            ),
+        )
+
+        invokeProductionLoop(provider, memDir)
+
+        val finalTask = vm.uiState.value.aiArtistState.task!!
+        val finalSession = AiArtistRuntime.activeDirectorSession!!
+        val finalProj = vm.uiState.value.project!!
+        assertEquals("Director must be BLOCKED when target layer is missing", DirectorCompletionStatus.BLOCKED, finalSession.overallStatus)
+        assertEquals("LAYER_MISSING", finalSession.lastError?.code)
+        assertFalse("Task must NOT complete when target layer is missing", finalTask.isCompleted)
+        assertTrue("Task must pause for reconciliation/manual review", finalTask.isPaused)
+        assertNotNull("Stage must NOT be COMPLETED", finalTask.stages.firstOrNull())
+        assertFalse("Stage must NOT be COMPLETED", finalTask.stages.first().status == ArtistStageStatus.COMPLETED)
+        assertEquals("Provider must not silently draw before reconciliation", 0, provider.stepCalls)
+        // Unrelated user layer MUST remain untouched
+        val keptLayer = finalProj.layers.first { it.id == unrelatedUserLayer.id }
+        for (fi in 0 until 4) {
+            assertEquals("Unrelated user layer must keep exact original element on F${fi + 1}", listOf(unrelatedStroke), keptLayer.frames[fi].elements)
+        }
+    }
+
+    @Test
+    fun testC_visionReporting_distinguishesPrePostBitmaps_andReportsUnavailableHonestly() = runTest {
+        val memDir = File(app.filesDir, "ai_artist_memory")
+        val stateFlow = uiStateFlow()
+
+        fun seedProject(id: String): ProjectData = ProjectData(
+            id = id,
+            title = "Vision Test $id",
+            frameCount = 2,
+            fps = 12,
+            layers = listOf(LayerData(id = "bg", name = "Background", isBackgroundFill = true, frames = List(2) { FrameData() })),
+        )
+
+        // Subcase 1: Vision-capable provider that ACTUALLY receives and inspects the post-drawing bitmap
+        var preDrawSig = 0L
+        var postDrawSig = 0L
+        var reviewCalls = 0
+        var reviewReceivedRevision = -1L
+
+        val visionProvider = object : AiArtistProvider {
+            override val capabilities = testCapabilities(supportsVision = true)
+            override suspend fun planArtwork(userRequest: String, studioSnapshot: String, currentCanvasBitmap: Bitmap?): ArtistPlanResponse =
+                ArtistPlanResponse(
+                    mainObjective = "2 frame waving hero",
+                    styleNotes = "Ink",
+                    paletteHexes = listOf("#EF4444"),
+                    completionCriteria = listOf("Both frames complete and vision-reviewed"),
+                    summary = "Vision E2E",
+                    stages = listOf(
+                        ArtistStage(id = "comp_body", title = "Hero Body", layerRole = ArtistLayerRole.LINE_ART, targetLayerName = "Hero Body", goal = "Draw hero"),
+                    ),
+                )
+
+            override suspend fun executeArtistStep(
+                workingMemorySummary: String,
+                studioSnapshot: String,
+                canvasBitmap: Bitmap?,
+                stageInstruction: String,
+            ): ArtistStepResponse {
+                preDrawSig = bitmapPixelSignature(canvasBitmap)
+                return ArtistStepResponse(
+                    observation = "Drawing hero on F1 and F2",
+                    critique = "Clean layout",
+                    detectedIssues = emptyList(),
+                    correctionsNote = "",
+                    decisionNote = "Finish both frames",
+                    toolCalls = listOf(
+                        ArtistNativeToolCall(tool = ArtistNativeToolKind.CREATE_LAYER, layerName = "Hero Body", layerRole = "LINE_ART", operationId = "tc1_create"),
+                        ArtistNativeToolCall(tool = ArtistNativeToolKind.DRAW_ELEMENTS, layerName = "Hero Body", frameIndex = 0, operationId = "tc1_f0", elements = heroStrokeSpecs(0.45f, 0.50f, "V1")),
+                        ArtistNativeToolCall(tool = ArtistNativeToolKind.DRAW_ELEMENTS, layerName = "Hero Body", frameIndex = 1, operationId = "tc1_f1", elements = heroStrokeSpecs(0.55f, 0.50f, "V2")),
+                    ),
+                    completedFrames = listOf(0, 1),
+                    frameComplete = true,
+                    stageComplete = true,
+                    taskFinished = true,
+                    modelLabel = "VisionFake-v1",
+                )
+            }
+
+            override suspend fun reviewRenderedArtwork(
+                objective: String,
+                frameIndices: List<Int>,
+                componentIds: List<String>,
+                renderedBitmap: Bitmap,
+                projectRevision: Long,
+                geometrySummary: String,
+            ): VisionInspectionRecord {
+                reviewCalls++
+                postDrawSig = bitmapPixelSignature(renderedBitmap)
+                reviewReceivedRevision = projectRevision
+                return VisionInspectionRecord(
+                    visualCapabilitySupported = true,
+                    imageDelivered = true,
+                    actualInspectionPerformed = true,
+                    source = "VISION_MODEL",
+                    projectRevision = projectRevision,
+                    frameIndices = frameIndices,
+                    affectedComponentIds = componentIds,
+                    passed = true,
+                    summary = "Post-drawing bitmap inspected; hero clearly visible on F1 and F2.",
+                    findings = emptyList<VisionInspectionFinding>(),
+                )
+            }
+        }
+
+        val p1 = seedProject("proj_test_c1")
+        val (s1, sp1) = AiAnimationDirector.initializeSession("2 frame waving hero", p1, 1L, visionProvider.planArtwork("", "", null), memDir)
+        AiArtistRuntime.activeDirectorSession = s1
+        stateFlow.value = stateFlow.value.copy(
+            isLoading = false,
+            project = sp1,
+            currentFrameIndex = 0,
+            activeLayerIndex = 0,
+            revision = 1,
+            aiArtistState = stateFlow.value.aiArtistState.copy(isActive = true, isRunning = true, runMode = AiArtistRunMode.AUTO, task = s1.task),
+        )
+        invokeProductionLoop(visionProvider, memDir)
+
+        assertEquals("Expected post-drawing reviewRenderedArtwork once per completed stage", s1.task.stages.size, reviewCalls)
+        assertTrue("Expected non-zero pre-draw and post-draw bitmap signatures", preDrawSig != 0L && postDrawSig != 0L)
+        assertTrue("Post-drawing bitmap MUST differ from pre-drawing bitmap (updated artwork delivered)", preDrawSig != postDrawSig)
+        assertEquals(vm.uiState.value.revision.toLong(), reviewReceivedRevision)
+        assertEquals("VISION_MODEL", AiArtistRuntime.lastVisualReviewSource)
+        assertEquals(reviewCalls, AiArtistRuntime.postDrawingVisionReviewsCount)
+        assertTrue("Director session must record visualReviewCompleted=true", AiArtistRuntime.activeDirectorSession?.visualReviewCompleted == true)
+        assertEquals("VISION_MODEL", AiArtistRuntime.activeDirectorSession?.lastVisionReviewSource)
+
+        // Subcase 2: Non-vision provider MUST honestly report DETERMINISTIC_GEOMETRY
+        AiArtistRuntime.postDrawingVisionReviewsCount = 0
+        AiArtistRuntime.lastVisualReviewSource = "UNREVIEWED"
+        AiVisualContextEngine.clearCache()
+        val nonVisionProvider = object : AiArtistProvider {
+            override val capabilities = testCapabilities(supportsVision = false)
+            override suspend fun planArtwork(userRequest: String, studioSnapshot: String, currentCanvasBitmap: Bitmap?): ArtistPlanResponse =
+                visionProvider.planArtwork(userRequest, studioSnapshot, currentCanvasBitmap)
+            override suspend fun executeArtistStep(
+                workingMemorySummary: String,
+                studioSnapshot: String,
+                canvasBitmap: Bitmap?,
+                stageInstruction: String,
+            ): ArtistStepResponse = ArtistStepResponse(
+                observation = "Drawing without vision",
+                critique = "",
+                detectedIssues = emptyList(),
+                correctionsNote = "",
+                decisionNote = "Finish",
+                toolCalls = listOf(
+                    ArtistNativeToolCall(tool = ArtistNativeToolKind.CREATE_LAYER, layerName = "Hero Body", layerRole = "LINE_ART", operationId = "tc2_create"),
+                    ArtistNativeToolCall(tool = ArtistNativeToolKind.DRAW_ELEMENTS, layerName = "Hero Body", frameIndex = 0, operationId = "tc2_f0", elements = heroStrokeSpecs(0.45f, 0.50f, "NV1")),
+                    ArtistNativeToolCall(tool = ArtistNativeToolKind.DRAW_ELEMENTS, layerName = "Hero Body", frameIndex = 1, operationId = "tc2_f1", elements = heroStrokeSpecs(0.55f, 0.50f, "NV2")),
+                ),
+                completedFrames = listOf(0, 1),
+                frameComplete = true,
+                stageComplete = true,
+                taskFinished = true,
+                modelLabel = "NonVision-v1",
+            )
+        }
+
+        val p2 = seedProject("proj_test_c2")
+        val (s2, sp2) = AiAnimationDirector.initializeSession("2 frame waving hero", p2, 1L, nonVisionProvider.planArtwork("", "", null), memDir)
+        AiArtistRuntime.activeDirectorSession = s2
+        stateFlow.value = stateFlow.value.copy(
+            project = sp2,
+            currentFrameIndex = 0,
+            activeLayerIndex = 0,
+            revision = 1,
+            aiArtistState = stateFlow.value.aiArtistState.copy(isActive = true, isRunning = true, runMode = AiArtistRunMode.AUTO, task = s2.task),
+        )
+        invokeProductionLoop(nonVisionProvider, memDir)
+
+        assertEquals("DETERMINISTIC_GEOMETRY", AiArtistRuntime.lastVisualReviewSource)
+        assertEquals(0, AiArtistRuntime.postDrawingVisionReviewsCount)
+        assertFalse("Non-vision run must NOT mark visualReviewCompleted=true", AiArtistRuntime.activeDirectorSession?.visualReviewCompleted == true)
+        assertEquals("DETERMINISTIC_GEOMETRY", AiArtistRuntime.activeDirectorSession?.lastVisionReviewSource)
+
+        // Subcase 3: Vision-capable provider whose reviewRenderedArtwork fails/returns null
+        // MUST honestly fall back to DETERMINISTIC_GEOMETRY (never claim VISION_MODEL!)
+        AiArtistRuntime.postDrawingVisionReviewsCount = 0
+        AiArtistRuntime.lastVisualReviewSource = "UNREVIEWED"
+        AiVisualContextEngine.clearCache()
+        val failingVisionProvider = object : AiArtistProvider {
+            override val capabilities = testCapabilities(supportsVision = true)
+            override suspend fun planArtwork(userRequest: String, studioSnapshot: String, currentCanvasBitmap: Bitmap?): ArtistPlanResponse =
+                visionProvider.planArtwork(userRequest, studioSnapshot, currentCanvasBitmap)
+            override suspend fun executeArtistStep(
+                workingMemorySummary: String,
+                studioSnapshot: String,
+                canvasBitmap: Bitmap?,
+                stageInstruction: String,
+            ): ArtistStepResponse = ArtistStepResponse(
+                observation = "Drawing with vision provider whose review endpoint fails",
+                critique = "",
+                detectedIssues = emptyList(),
+                correctionsNote = "",
+                decisionNote = "Finish",
+                toolCalls = listOf(
+                    ArtistNativeToolCall(tool = ArtistNativeToolKind.CREATE_LAYER, layerName = "Hero Body", layerRole = "LINE_ART", operationId = "tc3_create"),
+                    ArtistNativeToolCall(tool = ArtistNativeToolKind.DRAW_ELEMENTS, layerName = "Hero Body", frameIndex = 0, operationId = "tc3_f0", elements = heroStrokeSpecs(0.45f, 0.50f, "FV1")),
+                    ArtistNativeToolCall(tool = ArtistNativeToolKind.DRAW_ELEMENTS, layerName = "Hero Body", frameIndex = 1, operationId = "tc3_f1", elements = heroStrokeSpecs(0.55f, 0.50f, "FV2")),
+                ),
+                completedFrames = listOf(0, 1),
+                frameComplete = true,
+                stageComplete = true,
+                taskFinished = true,
+                modelLabel = "VisionFail-v1",
+            )
+            override suspend fun reviewRenderedArtwork(
+                objective: String,
+                frameIndices: List<Int>,
+                componentIds: List<String>,
+                renderedBitmap: Bitmap,
+                projectRevision: Long,
+                geometrySummary: String,
+            ): VisionInspectionRecord? = null
+        }
+
+        val p3 = seedProject("proj_test_c3")
+        val (s3, sp3) = AiAnimationDirector.initializeSession("2 frame waving hero", p3, 1L, failingVisionProvider.planArtwork("", "", null), memDir)
+        AiArtistRuntime.activeDirectorSession = s3
+        stateFlow.value = stateFlow.value.copy(
+            project = sp3,
+            currentFrameIndex = 0,
+            activeLayerIndex = 0,
+            revision = 1,
+            aiArtistState = stateFlow.value.aiArtistState.copy(isActive = true, isRunning = true, runMode = AiArtistRunMode.AUTO, task = s3.task),
+        )
+        invokeProductionLoop(failingVisionProvider, memDir)
+
+        assertEquals("DETERMINISTIC_GEOMETRY", AiArtistRuntime.lastVisualReviewSource)
+        assertEquals(0, AiArtistRuntime.postDrawingVisionReviewsCount)
+        assertFalse(AiArtistRuntime.activeDirectorSession?.visualReviewCompleted == true)
+    }
+
+    @Test
+    fun testD_userIntervention_midFlightRevisionChange_preservesUserEdit() = runTest {
+        val memDir = File(app.filesDir, "ai_artist_memory")
+        val heroLayer = LayerData(
+            id = "hero_existing",
+            name = "Hero Body",
+            frames = List(2) { FrameData() },
+        )
+        val project = ProjectData(
+            id = "proj_test_d",
+            title = "Test D User Intervention",
+            frameCount = 2,
+            fps = 12,
+            layers = listOf(
+                LayerData(id = "bg", name = "Background", isBackgroundFill = true, frames = List(2) { FrameData() }),
+                heroLayer,
+            ),
+        )
+        val stateFlow = uiStateFlow()
+        val userManualStroke = StrokeElement(
+            id = "user_manual_midflight_stroke",
+            points = listOf(NormalizedPoint(0.15f, 0.25f), NormalizedPoint(0.35f, 0.25f)),
+            colorArgb = 0xFF22C55E,
+            creationSource = "user",
+        )
+
+        val provider = object : AiArtistProvider {
+            override val capabilities = testCapabilities(supportsVision = false)
+            override suspend fun planArtwork(userRequest: String, studioSnapshot: String, currentCanvasBitmap: Bitmap?): ArtistPlanResponse =
+                ArtistPlanResponse(
+                    mainObjective = "2 frame hero",
+                    styleNotes = "Ink",
+                    paletteHexes = listOf("#EF4444"),
+                    completionCriteria = listOf("Both frames complete"),
+                    summary = "2-frame hero",
+                    stages = listOf(
+                        ArtistStage(id = "comp_body", title = "Hero Body", layerRole = ArtistLayerRole.LINE_ART, targetLayerName = "Hero Body", goal = "Draw hero"),
+                    ),
+                )
+
+            override suspend fun executeArtistStep(
+                workingMemorySummary: String,
+                studioSnapshot: String,
+                canvasBitmap: Bitmap?,
+                stageInstruction: String,
+            ): ArtistStepResponse {
+                // Simulate the user manually editing frame 0 while the AI call is in flight!
+                val cur = stateFlow.value
+                val curProj = cur.project!!
+                val editedLayers = curProj.layers.map { l ->
+                    if (l.id == heroLayer.id) {
+                        val updatedFrames = l.frames.mapIndexed { idx, f ->
+                            if (idx == 0) f.copy(elements = f.elements + userManualStroke) else f
+                        }
+                        l.copy(frames = updatedFrames)
+                    } else l
+                }
+                stateFlow.value = cur.copy(
+                    project = curProj.copy(layers = editedLayers),
+                    revision = cur.revision + 1,
+                )
+
+                // AI returns stale drawing calls intending to modify frame 0 and finish
+                return ArtistStepResponse(
+                    observation = "Drawing hero based on stale snapshot",
+                    critique = "",
+                    detectedIssues = emptyList(),
+                    correctionsNote = "",
+                    decisionNote = "Attempt stale write",
+                    toolCalls = listOf(
+                        ArtistNativeToolCall(
+                            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
+                            layerName = "Hero Body",
+                            frameIndex = 0,
+                            operationId = "testd_stale_f0",
+                            elements = heroStrokeSpecs(0.50f, 0.50f, "StaleAI"),
+                        ),
+                    ),
+                    completedFrames = listOf(0),
+                    frameComplete = true,
+                    stageComplete = true,
+                    taskFinished = true,
+                    modelLabel = "Test-Dir-v1",
+                )
+            }
+        }
+
+        val (initSession, sizedProj) = AiAnimationDirector.initializeSession(
+            userRequest = "2 frame hero",
+            project = project,
+            projectRevision = 1L,
+            modelPlan = provider.planArtwork("", "", null),
+            memoryDir = memDir,
+        )
+        AiArtistRuntime.activeDirectorSession = initSession
+        stateFlow.value = stateFlow.value.copy(
+            isLoading = false,
+            project = sizedProj,
+            currentFrameIndex = 0,
+            activeLayerIndex = 1,
+            revision = 1,
+            aiArtistState = stateFlow.value.aiArtistState.copy(
+                isActive = true,
+                isRunning = true,
+                runMode = AiArtistRunMode.AUTO,
+                task = initSession.task,
+            ),
+        )
+
+        invokeProductionLoop(provider, memDir)
+
+        val finalProj = vm.uiState.value.project!!
+        val finalHero = finalProj.layers.first { it.id == heroLayer.id }
+        val finalTask = vm.uiState.value.aiArtistState.task!!
+        val finalSession = AiArtistRuntime.activeDirectorSession!!
+        // User's manual stroke MUST be preserved untouched, and AI's stale strokes MUST NOT be written
+        assertEquals(
+            "Only the user's mid-flight stroke should exist on F1; AI stale write must be rejected",
+            listOf(userManualStroke),
+            finalHero.frames[0].elements,
+        )
+        assertEquals(DirectorCompletionStatus.BLOCKED, finalSession.overallStatus)
+        assertEquals("STALE_REVISION", finalSession.lastError?.code)
+        assertEquals(ArtistStageStatus.NEEDS_MANUAL_REVIEW, finalTask.stages.first().status)
+        assertFalse("Stage must NOT complete after mid-flight user intervention", finalTask.isCompleted)
     }
 }

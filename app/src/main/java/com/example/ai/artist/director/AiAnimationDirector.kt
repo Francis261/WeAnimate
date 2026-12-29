@@ -40,8 +40,31 @@ object AiAnimationDirector {
         val lastQualityEvaluation: AiDirectorQualityEvaluation? = null,
         val lastError: DirectorError? = null,
         val visualReviewCompleted: Boolean = false,
+        val lastVisionReviewRevision: Long = -1L,
+        val lastVisionReviewSource: String = "UNREVIEWED",
         val verifications: List<VerificationResult> = emptyList(),
     )
+
+    private val NON_CHARACTER_EXEMPT_PURPOSES = setOf(
+        "BACKGROUND", "PROP", "POLISH", "FX", "SHADING", "HIGHLIGHT", "SHADOW", "SKETCH",
+    )
+
+    /**
+     * Authoritative check distinguishing a real completed frame drawing from a single
+     * accidental rough stroke (reusing [AiArtistQualityPolicy] sparse-draw standards).
+     */
+    fun hasMeaningfulFrameArtwork(frame: FrameData, purpose: String): Boolean {
+        if (!AnimationTaskManager.frameHasVisibleArtwork(frame)) return false
+        if (!frame.backgroundImagePath.isNullOrBlank()) return true
+        val normPurpose = purpose.trim().uppercase()
+        if (normPurpose in NON_CHARACTER_EXEMPT_PURPOSES) return true
+        val visibleEls = frame.elements.filter { !it.isHidden && !it.isEraser && it.points.isNotEmpty() }
+        if (visibleEls.isEmpty()) return false
+        if (visibleEls.all { !it.textContent.isNullOrBlank() }) return true
+        // Require at least 3 visible elements (matching AiArtistQualityPolicy sparse threshold 1..2)
+        // or a multi-point filled illustration shape/bitmap fill.
+        return visibleEls.size >= 3 || visibleEls.any { it.fillBitmapPath != null }
+    }
 
     data class DirectedStepResult(
         val session: DirectorSession,
@@ -167,14 +190,36 @@ object AiAnimationDirector {
         if (activeComp == null) {
             val allAccepted = syncedPlan.components.all { it.status == DirectorCompletionStatus.ACCEPTED }
             val nextStatus = if (allAccepted) DirectorCompletionStatus.ACCEPTED else DirectorCompletionStatus.BLOCKED
-            val blockMsg = if (allAccepted) "" else "No runnable components — check blocked dependencies or locked layers."
-            val updated = session.copy(plan = syncedPlan, task = reconciledTask, overallStatus = nextStatus)
+            val blockedComp = syncedPlan.components.firstOrNull { it.status == DirectorCompletionStatus.BLOCKED }
+            val blockMsg = when {
+                allAccepted -> ""
+                blockedComp != null -> blockedComp.outstandingCorrections.firstOrNull()
+                    ?: "Blocked on \"${blockedComp.title}\" — layer missing, locked, or awaiting reconciliation."
+                else -> "No runnable components — check blocked dependencies or locked layers."
+            }
+            val errCode = when {
+                blockMsg.contains("locked", ignoreCase = true) -> "LAYER_LOCKED"
+                blockMsg.contains("missing", ignoreCase = true) || blockMsg.contains("deleted", ignoreCase = true) -> "LAYER_MISSING"
+                else -> "DIRECTIVE_BLOCKED"
+            }
+            val blockErr = if (allAccepted) null else {
+                session.lastError?.takeIf { it.code in setOf("LAYER_MISSING", "LAYER_LOCKED", "STALE_REVISION") }
+                    ?: DirectorError(
+                        code = errCode,
+                        message = blockMsg,
+                        recoverable = true,
+                        relatedLayerId = blockedComp?.let { bc ->
+                            syncedPlan.layerSpecs.firstOrNull { it.specId == bc.layerSpecId }?.boundLayerId
+                        }.orEmpty(),
+                    )
+            }
+            val updated = session.copy(plan = syncedPlan, task = reconciledTask, overallStatus = nextStatus, lastError = blockErr)
             return updated to DirectorStepDirective(
                 canProceed = false,
                 status = nextStatus,
-                component = null,
+                component = blockedComp,
                 targetLayerId = "",
-                targetLayerName = "",
+                targetLayerName = blockedComp?.targetLayerName.orEmpty(),
                 targetFrameIndex = editorFrameIndex.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0)),
                 recommendedInspectMode = ArtistViewportMode.CONTACT_SHEET,
                 poseInstruction = "",
@@ -183,28 +228,101 @@ object AiAnimationDirector {
             )
         }
 
+        // Strict target resolution: if a layer ID was already bound to this component and disappeared,
+        // BLOCK immediately — NEVER silently rebind to an unrelated layer!
+        val boundSpec = syncedPlan.layerSpecs.firstOrNull { it.specId == activeComp.layerSpecId }
+        val taskComp = reconciledTask.animationTasks.firstOrNull { it.id == activeComp.id }
+        val expectedBoundId = boundSpec?.boundLayerId.orEmpty()
+            .ifBlank { taskComp?.expectedLayerId.orEmpty() }
+            .ifBlank { taskComp?.layerId.orEmpty() }
+        if (expectedBoundId.isNotBlank()) {
+            val liveBound = project.layers.firstOrNull { it.id == expectedBoundId }
+            if (liveBound == null) {
+                val msg = "Missing target layer \"${activeComp.targetLayerName}\" ($expectedBoundId) — reconciliation or manual review required."
+                val blockedPlan = syncedPlan.copy(
+                    components = syncedPlan.components.map { c ->
+                        if (c.id == activeComp.id) c.copy(
+                            status = DirectorCompletionStatus.BLOCKED,
+                            outstandingCorrections = (c.outstandingCorrections + msg).distinct().takeLast(6),
+                        ) else c
+                    }
+                )
+                val blockedTask = AnimationTaskManager.updateTaskStatus(
+                    reconciledTask,
+                    activeComp.id,
+                    AnimationTaskStatus.BLOCKED,
+                    correctionNote = msg,
+                )
+                val blockedSession = session.copy(
+                    plan = blockedPlan,
+                    task = blockedTask.copy(lastError = msg),
+                    overallStatus = DirectorCompletionStatus.BLOCKED,
+                    lastError = DirectorError("LAYER_MISSING", msg, recoverable = true, relatedLayerId = expectedBoundId),
+                )
+                return blockedSession to DirectorStepDirective(
+                    canProceed = false,
+                    status = DirectorCompletionStatus.BLOCKED,
+                    component = activeComp.copy(status = DirectorCompletionStatus.BLOCKED),
+                    targetLayerId = expectedBoundId,
+                    targetLayerName = activeComp.targetLayerName,
+                    targetFrameIndex = editorFrameIndex.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0)),
+                    recommendedInspectMode = ArtistViewportMode.FULL_CANVAS,
+                    poseInstruction = "",
+                    progressLabel = "Blocked on \"${activeComp.targetLayerName}\"",
+                    blockReason = msg,
+                )
+            }
+            if (liveBound.isLocked) {
+                val msg = "Target layer \"${liveBound.name}\" is locked by the user — unlock or manually review before continuing."
+                val blockedSession = session.copy(
+                    plan = syncedPlan,
+                    task = reconciledTask.copy(lastError = msg),
+                    overallStatus = DirectorCompletionStatus.BLOCKED,
+                    lastError = DirectorError("LAYER_LOCKED", msg, recoverable = true, relatedLayerId = liveBound.id),
+                )
+                return blockedSession to DirectorStepDirective(
+                    canProceed = false,
+                    status = DirectorCompletionStatus.BLOCKED,
+                    component = activeComp.copy(status = DirectorCompletionStatus.BLOCKED),
+                    targetLayerId = liveBound.id,
+                    targetLayerName = liveBound.name,
+                    targetFrameIndex = editorFrameIndex.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0)),
+                    recommendedInspectMode = ArtistViewportMode.FULL_CANVAS,
+                    poseInstruction = "",
+                    progressLabel = "Blocked on \"${liveBound.name}\"",
+                    blockReason = msg,
+                )
+            }
+        }
+
         // Resolve target layer deterministically via AiLayerManager (never duplicate!)
-        val resolvedLayer = AiLayerManager.findExistingLayer(
-            project = project,
-            task = reconciledTask,
-            purpose = activeComp.purpose,
-            characterId = activeComp.characterId,
-            sceneId = syncedPlan.sceneId,
-            taskId = activeComp.id,
-            layerName = activeComp.targetLayerName,
-        )
+        val resolvedLayer = if (expectedBoundId.isNotBlank()) {
+            project.layers.firstOrNull { it.id == expectedBoundId }
+        } else {
+            AiLayerManager.findExistingLayer(
+                project = project,
+                task = reconciledTask,
+                purpose = activeComp.purpose,
+                characterId = activeComp.characterId,
+                sceneId = syncedPlan.sceneId,
+                taskId = activeComp.id,
+                layerName = activeComp.targetLayerName,
+            )
+        }
         val targetLayerId = resolvedLayer?.id.orEmpty()
         val targetLayerName = resolvedLayer?.name ?: activeComp.targetLayerName
 
-        // Compute the true next frame to work on (finish missing frames on active layer first!)
+        // Compute the true next frame to work on using authoritative drawn/verified state
+        // (NEVER skip partially drawn IN_PROGRESS frames merely because they are populated!)
         val maxF = (project.frameCount - 1).coerceAtLeast(0)
         val fStart = activeComp.frameStart.coerceIn(0, maxF)
         val fEnd = activeComp.frameEnd.coerceIn(fStart, maxF)
-        val populated = resolvedLayer?.let(AnimationTaskManager::populatedFrameIndices).orEmpty()
-        val nextMissingFrame = (fStart..fEnd).firstOrNull { it !in populated }
+        val nextIncompleteFrame = (fStart..fEnd).firstOrNull {
+            it !in activeComp.drawnCompleteFrames || it !in activeComp.technicallyVerifiedFrames
+        }
         val targetFrame = when {
             activeComp.purpose == "POLISH" -> fStart
-            nextMissingFrame != null -> nextMissingFrame
+            nextIncompleteFrame != null -> nextIncompleteFrame
             else -> editorFrameIndex.coerceIn(fStart, fEnd)
         }
 
@@ -229,10 +347,14 @@ object AiAnimationDirector {
             else -> ArtistViewportMode.FULL_CANVAS
         }
         val poseSpec = activeComp.poses.firstOrNull { it.frameIndex == targetFrame }
+        val frameState = activeComp.frameCompletionState(targetFrame)
         val poseInstruction = buildString {
             append("${activeComp.title} — Layer \"$targetLayerName\"")
             if (targetLayerId.isNotBlank()) append(" (id=$targetLayerId)")
-            append(" · Frame ${targetFrame + 1}/${activeComp.totalFrames}")
+            append(" · Frame ${targetFrame + 1}/${activeComp.totalFrames} [${frameState.name}]")
+            if (frameState == FrameCompletionState.IN_PROGRESS) {
+                append(" (CONTINUE unfinished work on this same frame — do NOT skip or mark stageComplete)")
+            }
             if (poseSpec != null) {
                 append(" · ${poseSpec.phase.label}: ${poseSpec.description}")
             }
@@ -300,18 +422,53 @@ object AiAnimationDirector {
             editorActiveLayerId = session.task.activeLayerId,
         )
 
-        // Check revision conflict before mutating
+        // Check directive block first (e.g., missing planned layer or locked layer detected during reconciliation)
+        if (!directive.canProceed && directive.status == DirectorCompletionStatus.BLOCKED) {
+            val blockMsg = directive.blockReason.ifBlank { "Task blocked — reconciliation or manual review required." }
+            val err = preSession.lastError ?: DirectorError("DIRECTIVE_BLOCKED", blockMsg, recoverable = true, directive.targetLayerId, directive.targetFrameIndex)
+            val blockedSession = preSession.copy(
+                lastError = err,
+                overallStatus = DirectorCompletionStatus.BLOCKED,
+                task = preSession.task.copy(lastError = blockMsg),
+            )
+            val emptyOutcome = NativeArtistExecOutcome(
+                updatedProject = project,
+                updatedTask = blockedSession.task,
+                activeLayerIndex = 0,
+                appliedOps = emptyList(),
+                skippedDuplicates = 0,
+                nextInspection = null,
+                pendingConfirmation = null,
+                newPalette = null,
+                newSymbols = emptyList(),
+                requestedJumpToFrame = null,
+                requestedUndo = false,
+                requestedExportFormat = null,
+                elementsAddedCount = 0,
+                errors = listOf(blockMsg),
+            )
+            return DirectedStepResult(
+                session = blockedSession,
+                project = project,
+                execOutcome = emptyOutcome,
+                verification = null,
+                adjacentPreview = null,
+                directive = directive,
+            )
+        }
+
+        // Check revision & target-layer conflicts before mutating (block on LAYER_LOCKED, LAYER_MISSING, AND STALE_REVISION!)
         val conflict = AiWorkspaceAwareness.detectRevisionConflict(
             expectedRevision = expectedRevision,
             currentRevision = liveRevision,
             targetLayerId = directive.targetLayerId,
             project = project,
         )
-        if (conflict != null && conflict.code == "LAYER_LOCKED") {
+        if (conflict != null) {
             val blockedSession = preSession.copy(
                 lastError = conflict,
                 overallStatus = DirectorCompletionStatus.BLOCKED,
-                task = preSession.task.copy(lastError = conflict.message),
+                task = preSession.task.copy(lastError = conflict.message, isPaused = true),
             )
             val emptyOutcome = NativeArtistExecOutcome(
                 updatedProject = project,
@@ -407,13 +564,14 @@ object AiAnimationDirector {
 
         // Separate Intent -> Execution -> Verification check
         val verification = enrichedCalls.firstOrNull()?.let { primaryCall ->
+            val targetFrameForVer = primaryCall.frameIndex.takeIf { it >= 0 } ?: directive.targetFrameIndex
             val intent = DirectorOperationIntent(
-                operationId = primaryCall.operationId.ifBlank { "${activeComp?.id ?: "op"}_f${directive.targetFrameIndex}" },
+                operationId = primaryCall.operationId.ifBlank { "${activeComp?.id ?: "op"}_f$targetFrameForVer" },
                 taskId = preSession.task.taskId,
                 componentId = activeComp?.id.orEmpty(),
                 sceneId = preSession.plan.sceneId,
                 targetLayerId = resultingLayerId,
-                targetFrameIndex = directive.targetFrameIndex,
+                targetFrameIndex = targetFrameForVer,
                 expectedRevision = liveRevision,
                 description = directive.progressLabel,
                 toolCall = primaryCall,
@@ -422,7 +580,7 @@ object AiAnimationDirector {
                 beforeProject = project,
                 afterProject = exec.updatedProject,
                 layerId = resultingLayerId,
-                frameIndex = directive.targetFrameIndex,
+                frameIndex = targetFrameForVer,
                 intent = intent,
                 resultingRevision = nextRev,
             )
@@ -435,41 +593,91 @@ object AiAnimationDirector {
             }
         }
 
-        // Record explicit frame completion & technical verification per frame
-        val verifiedFrameSet = if (verification?.verified == true && verification.phase != OperationPhase.FAILED) {
-            exec.affectedFrameIndices
+        // Record explicit frame completion & technical verification per frame.
+        // Never mark a frame drawn-complete unless the layer exists, is unlocked, verification succeeded,
+        // no tool errors occurred, AND the frame passes meaningful-artwork checks!
+        val stepVerifiedOk = verification?.verified == true && verification.phase != OperationPhase.FAILED && exec.errors.isEmpty()
+        val resultingLayer = exec.updatedProject.layers.firstOrNull { it.id == resultingLayerId && !it.isLocked }
+        val targetCompForLayer = preSession.plan.layerSpecs.firstOrNull { it.boundLayerId == resultingLayerId }
+            ?.let { spec -> preSession.plan.components.firstOrNull { it.layerSpecId == spec.specId } }
+            ?: activeComp
+        val verifiedFrameSet = if (stepVerifiedOk && resultingLayer != null) {
+            exec.affectedFrameIndices.filter { fi ->
+                resultingLayer.frames.getOrNull(fi)?.let(AnimationTaskManager::frameHasVisibleArtwork) == true
+            }.toSet()
         } else emptySet()
+
         val drawnDoneByCall = mutableSetOf<Int>()
-        if (markFrameDrawingComplete) {
-            drawnDoneByCall.addAll(exec.affectedFrameIndices)
-            if (drawnDoneByCall.isEmpty() && directive.targetFrameIndex >= 0) {
-                drawnDoneByCall.add(directive.targetFrameIndex)
+        if (stepVerifiedOk && resultingLayer != null) {
+            val purpose = targetCompForLayer?.purpose.orEmpty()
+            if (markFrameDrawingComplete) {
+                val candidateFrames = exec.affectedFrameIndices.ifEmpty {
+                    if (verification.targetFrameIndex >= 0) setOf(verification.targetFrameIndex) else emptySet()
+                }
+                candidateFrames.forEach { fi ->
+                    val fData = resultingLayer.frames.getOrNull(fi)
+                    if (fData != null && hasMeaningfulFrameArtwork(fData, purpose)) {
+                        drawnDoneByCall.add(fi)
+                    }
+                }
+            }
+            // Multi-frame generative tools that synthesize complete ranges mark those verified generated frames done
+            enrichedCalls.forEach { c ->
+                if (c.tool == com.example.ai.artist.ArtistNativeToolKind.CREATE_PRODUCTION ||
+                    c.tool == com.example.ai.artist.ArtistNativeToolKind.TWEEN_FRAMES ||
+                    c.tool == com.example.ai.artist.ArtistNativeToolKind.COPY_FRAME_ELEMENTS
+                ) {
+                    val endF = if (c.endFrameIndex >= c.frameIndex) c.endFrameIndex else exec.updatedProject.frameCount - 1
+                    val range = (c.frameIndex.coerceAtLeast(0))..endF.coerceAtMost((exec.updatedProject.frameCount - 1).coerceAtLeast(0))
+                    range.forEach { fi ->
+                        val fData = resultingLayer.frames.getOrNull(fi)
+                        if (fData != null && hasMeaningfulFrameArtwork(fData, purpose)) {
+                            drawnDoneByCall.add(fi)
+                        }
+                    }
+                }
             }
         }
-        // Multi-frame generative tools that synthesize complete ranges mark those generated frames done
-        enrichedCalls.forEach { c ->
-            if (c.tool == com.example.ai.artist.ArtistNativeToolKind.CREATE_PRODUCTION ||
-                c.tool == com.example.ai.artist.ArtistNativeToolKind.TWEEN_FRAMES ||
-                c.tool == com.example.ai.artist.ArtistNativeToolKind.COPY_FRAME_ELEMENTS
-            ) {
-                val endF = if (c.endFrameIndex >= c.frameIndex) c.endFrameIndex else exec.updatedProject.frameCount - 1
-                drawnDoneByCall.addAll((c.frameIndex.coerceAtLeast(0))..endF.coerceAtMost((exec.updatedProject.frameCount - 1).coerceAtLeast(0)))
-            }
-        }
+        // Only count frames as technically verified in this step if they actually passed verification
+        // and meaningful completion check when drawn-done is requested (keeps incomplete frames from advancing).
+        val effectiveVerifiedFrames = verifiedFrameSet
 
         // Reconcile state & update plan component statuses (never auto-completing partially drawn frames!)
-        val (reconciledTask, _) = AnimationTaskManager.reconcile(exec.updatedTask, exec.updatedProject, nextRev)
+        var taskWithFrameEvidence = exec.updatedTask
+        if (resultingLayer != null && effectiveVerifiedFrames.isNotEmpty()) {
+            taskWithFrameEvidence = AnimationTaskManager.recordFrameWork(
+                task = taskWithFrameEvidence,
+                layer = resultingLayer,
+                frameIndices = effectiveVerifiedFrames,
+                frameCount = exec.updatedProject.frameCount,
+                taskId = targetCompForLayer?.id.orEmpty(),
+                markComplete = false,
+                markVerified = true,
+            )
+        }
+        if (resultingLayer != null && drawnDoneByCall.isNotEmpty()) {
+            taskWithFrameEvidence = AnimationTaskManager.recordFrameWork(
+                task = taskWithFrameEvidence,
+                layer = resultingLayer,
+                frameIndices = drawnDoneByCall,
+                frameCount = exec.updatedProject.frameCount,
+                taskId = targetCompForLayer?.id.orEmpty(),
+                markComplete = true,
+                markVerified = false,
+            )
+        }
+        val (reconciledTask, _) = AnimationTaskManager.reconcile(taskWithFrameEvidence, exec.updatedProject, nextRev)
         var updatedPlan = syncPlanFromLiveState(
             plan = preSession.plan,
             task = reconciledTask,
             project = exec.updatedProject,
             newlyDrawnCompleteFrames = drawnDoneByCall,
-            newlyVerifiedFrames = verifiedFrameSet,
+            newlyVerifiedFrames = effectiveVerifiedFrames,
             mutatedFrames = if (exec.elementsAddedCount > 0) exec.affectedFrameIndices else emptySet(),
             targetLayerIdHint = resultingLayerId,
         )
 
-        // Check if active component just completed all its planned frames -> save checkpoint!
+        // Check if active component just completed AND verified all its planned frames -> save checkpoint!
         var checkpoints = preSession.checkpoints
         val updatedActiveComp = activeComp?.let { ac -> updatedPlan.components.firstOrNull { it.id == ac.id } }
         val completedComponentNow = updatedActiveComp != null &&
@@ -482,15 +690,15 @@ object AiAnimationDirector {
             reconciledTask
         }
 
-        // Keep ArtistTaskState.stages synchronized for UI compatibility
+        // Keep ArtistTaskState.stages synchronized honestly for UI compatibility
         val syncedStages = finalTask.stages.map { st ->
             val pc = updatedPlan.components.firstOrNull { it.id == st.id }
             when (pc?.status) {
-                DirectorCompletionStatus.ACCEPTED,
+                DirectorCompletionStatus.ACCEPTED -> st.copy(status = ArtistStageStatus.COMPLETED, verified = true)
                 DirectorCompletionStatus.VISUALLY_REVIEWED -> st.copy(status = ArtistStageStatus.COMPLETED, verified = true)
                 DirectorCompletionStatus.TECHNICALLY_COMPLETE,
-                DirectorCompletionStatus.NEEDS_REVIEW -> st.copy(status = ArtistStageStatus.IN_PROGRESS)
-                DirectorCompletionStatus.BLOCKED -> st.copy(status = ArtistStageStatus.NEEDS_MANUAL_REVIEW)
+                DirectorCompletionStatus.NEEDS_REVIEW -> st.copy(status = ArtistStageStatus.IN_PROGRESS, verified = false)
+                DirectorCompletionStatus.BLOCKED -> st.copy(status = ArtistStageStatus.NEEDS_MANUAL_REVIEW, verified = false)
                 else -> st
             }
         }
@@ -550,19 +758,28 @@ object AiAnimationDirector {
         memoryDir: File? = null,
         visualReviewSource: String = "DETERMINISTIC_GEOMETRY",
         expectedDocumentRevision: Long = liveRevision,
+        visionInspection: VisionInspectionRecord? = null,
+        requireVisionReview: Boolean = false,
     ): Pair<DirectorSession, AiDirectorQualityEvaluation> {
+        // Guard: Stale vision inspection or stale quality revision must NEVER approve a newer revision!
+        val effectiveEvalRevision = when {
+            visionInspection != null && visionInspection.projectRevision < liveRevision -> visionInspection.projectRevision
+            else -> expectedDocumentRevision
+        }
         val eval = AiVisualContextEngine.evaluateQuality(
             project = project,
             plan = session.plan,
             frameIndex = session.task.activeFrameIndex,
-            projectRevision = expectedDocumentRevision,
+            projectRevision = effectiveEvalRevision,
             visualReviewPerformed = true,
-            visualReviewSource = visualReviewSource,
+            visualReviewSource = if (visualReviewSource == "VISION_MODEL") "DETERMINISTIC_GEOMETRY" else visualReviewSource,
+            visionInspection = visionInspection,
         )
-        // Guard: Stale quality evaluation must NEVER approve a newer document revision!
         if (eval.projectRevision < liveRevision) {
             return session.copy(
                 lastQualityEvaluation = eval,
+                lastVisionReviewRevision = eval.projectRevision,
+                lastVisionReviewSource = eval.visualReviewSource,
                 lastError = DirectorError(
                     code = "STALE_QUALITY_RESULT",
                     message = "Quality evaluation for revision ${eval.projectRevision} is stale (current revision=$liveRevision).",
@@ -574,32 +791,58 @@ object AiAnimationDirector {
             )
         }
 
+        val actualReviewSource = eval.visualReviewSource
+        val confirmedVisionReview = actualReviewSource == "VISION_MODEL"
+        val missingRequiredVision = requireVisionReview && !confirmedVisionReview
+
         val defectsByLayerId = eval.continuityReports.associate { it.layerId to it.defects }
+        val visionFindings = if (confirmedVisionReview) eval.visionInspection?.findings.orEmpty() else emptyList()
         val syncedBasePlan = syncPlanFromLiveState(session.plan, session.task, project)
 
         val updatedComps = syncedBasePlan.components.map { comp ->
             val boundLayerId = syncedBasePlan.layerSpecs.firstOrNull { it.specId == comp.layerSpecId }?.boundLayerId.orEmpty()
+                .ifBlank { session.task.animationTasks.firstOrNull { it.id == comp.id }?.expectedLayerId.orEmpty() }
                 .ifBlank { session.task.animationTasks.firstOrNull { it.id == comp.id }?.layerId.orEmpty() }
             val layerDefects = defectsByLayerId[boundLayerId].orEmpty()
             val blockers = layerDefects.filter { it.severity == "BLOCKER" }
+            val compVisionFindings = visionFindings.filter { f ->
+                (f.componentId.isNotBlank() && f.componentId == comp.id) ||
+                    (f.componentId.isBlank() && (f.frameIndex < 0 || f.frameIndex in comp.allPlannedFrames))
+            }
+            val visionBlockers = compVisionFindings.filter { it.severity == "BLOCKER" }
+            val allFixes = (layerDefects.map { it.suggestedFix } +
+                compVisionFindings.map { it.suggestedFix.ifBlank { it.message } })
+                .filter { it.isNotBlank() }
+                .distinct()
 
             when {
-                comp.purpose == "POLISH" -> if (eval.overallPassed && blockers.isEmpty()) {
+                comp.status == DirectorCompletionStatus.BLOCKED -> comp
+
+                comp.purpose == "POLISH" -> if (eval.overallPassed && blockers.isEmpty() && visionBlockers.isEmpty() && !missingRequiredVision) {
                     comp.copy(status = DirectorCompletionStatus.ACCEPTED, outstandingCorrections = emptyList())
                 } else {
-                    comp.copy(status = DirectorCompletionStatus.NEEDS_REVIEW, outstandingCorrections = eval.suggestedFixes.take(4))
+                    val notes = if (missingRequiredVision) {
+                        (eval.suggestedFixes + "Post-drawing vision review required but unavailable ($actualReviewSource).").distinct().take(4)
+                    } else {
+                        eval.suggestedFixes.take(4)
+                    }
+                    comp.copy(status = DirectorCompletionStatus.NEEDS_REVIEW, outstandingCorrections = notes)
                 }
 
-                blockers.isNotEmpty() -> {
+                blockers.isNotEmpty() || visionBlockers.isNotEmpty() -> {
                     val nextAttempts = comp.attempts + 1
+                    val corr = (blockers.map { it.suggestedFix } + visionBlockers.map { it.suggestedFix.ifBlank { it.message } })
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                        .take(4)
                     comp.copy(
                         status = if (nextAttempts >= comp.maxAttempts) DirectorCompletionStatus.BLOCKED else DirectorCompletionStatus.NEEDS_REVIEW,
                         attempts = nextAttempts,
-                        outstandingCorrections = blockers.map { it.suggestedFix }.distinct().take(4),
+                        outstandingCorrections = corr,
                     )
                 }
 
-                // Never skip incomplete components or auto-accept partially drawn frames!
+                // Never skip incomplete components or auto-accept partially drawn/unverified frames!
                 !comp.hasAllFramesDrawnComplete -> {
                     val missing = (comp.allPlannedFrames - comp.drawnCompleteFrames).sorted()
                     val note = "Incomplete frame task(s): ${missing.take(6).joinToString(",") { "F${it + 1}" }}"
@@ -609,10 +852,27 @@ object AiAnimationDirector {
                     )
                 }
 
+                !comp.hasAllFramesTechnicallyVerified -> {
+                    val unverified = (comp.allPlannedFrames - comp.technicallyVerifiedFrames).sorted()
+                    val note = "Unverified frame(s): ${unverified.take(6).joinToString(",") { "F${it + 1}" }}"
+                    comp.copy(
+                        status = DirectorCompletionStatus.NEEDS_REVIEW,
+                        outstandingCorrections = (comp.outstandingCorrections + note).distinct().take(4),
+                    )
+                }
+
+                missingRequiredVision -> {
+                    val note = "Required post-drawing vision review was not executed (reported source: $actualReviewSource)."
+                    comp.copy(
+                        status = DirectorCompletionStatus.NEEDS_REVIEW,
+                        outstandingCorrections = (comp.outstandingCorrections + note).distinct().take(4),
+                    )
+                }
+
                 comp.status == DirectorCompletionStatus.TECHNICALLY_COMPLETE ||
                     comp.status == DirectorCompletionStatus.VISUALLY_REVIEWED ||
                     comp.status == DirectorCompletionStatus.NEEDS_REVIEW -> {
-                    val clean = eval.overallPassed && blockers.isEmpty()
+                    val clean = eval.overallPassed && blockers.isEmpty() && visionBlockers.isEmpty()
                     val target = when {
                         clean -> DirectorCompletionStatus.ACCEPTED
                         eval.overallPassed -> DirectorCompletionStatus.VISUALLY_REVIEWED
@@ -621,7 +881,7 @@ object AiAnimationDirector {
                     comp.copy(
                         status = target,
                         visuallyReviewedFrames = if (clean) comp.allPlannedFrames else comp.visuallyReviewedFrames,
-                        outstandingCorrections = layerDefects.map { it.suggestedFix }.distinct().take(3),
+                        outstandingCorrections = allFixes.take(3),
                     )
                 }
 
@@ -631,12 +891,12 @@ object AiAnimationDirector {
         val nextPlan = syncedBasePlan.copy(components = updatedComps)
         val hasBlockers = nextPlan.components.any { it.status == DirectorCompletionStatus.BLOCKED }
         val hasNeedsReview = nextPlan.components.any { it.status == DirectorCompletionStatus.NEEDS_REVIEW }
-        val hasIncomplete = nextPlan.components.any { !it.hasAllFramesDrawnComplete }
+        val hasIncomplete = nextPlan.components.any { !it.hasAllFramesDrawnComplete || !it.hasAllFramesTechnicallyVerified }
         val allAccepted = nextPlan.components.all { it.status == DirectorCompletionStatus.ACCEPTED }
         val overallStatus = when {
-            allAccepted && eval.overallPassed && !hasBlockers && !hasIncomplete -> DirectorCompletionStatus.ACCEPTED
+            allAccepted && eval.overallPassed && !hasBlockers && !hasIncomplete && !missingRequiredVision -> DirectorCompletionStatus.ACCEPTED
             hasBlockers -> DirectorCompletionStatus.BLOCKED
-            hasNeedsReview || !eval.overallPassed -> DirectorCompletionStatus.NEEDS_REVIEW
+            hasNeedsReview || !eval.overallPassed || missingRequiredVision -> DirectorCompletionStatus.NEEDS_REVIEW
             hasIncomplete -> DirectorCompletionStatus.IN_PROGRESS
             eval.overallPassed -> DirectorCompletionStatus.VISUALLY_REVIEWED
             else -> DirectorCompletionStatus.NEEDS_REVIEW
@@ -663,6 +923,9 @@ object AiAnimationDirector {
                     DirectorCompletionStatus.IN_PROGRESS -> AnimationTaskStatus.IN_PROGRESS
                     DirectorCompletionStatus.NOT_STARTED -> AnimationTaskStatus.NOT_STARTED
                 },
+                completedFrames = pc.drawnCompleteFrames,
+                populatedFrames = pc.populatedFrames,
+                verifiedFrames = pc.technicallyVerifiedFrames,
                 outstandingCorrections = pc.outstandingCorrections,
             )
         }
@@ -675,9 +938,9 @@ object AiAnimationDirector {
             projectRevision = liveRevision,
             identifiedIssues = (session.task.identifiedIssues + eval.defectSummary).distinct().takeLast(8),
             lastOperation = if (overallStatus == DirectorCompletionStatus.ACCEPTED) {
-                "Accepted — Tech ${eval.technicalScore} / Art ${eval.artisticScore} / Anim ${eval.animationScore}"
+                "Accepted ($actualReviewSource) — Tech ${eval.technicalScore} / Art ${eval.artisticScore} / Anim ${eval.animationScore}"
             } else {
-                "Review: ${overallStatus.label} (${eval.defectSummary.size} finding(s))"
+                "Review [$actualReviewSource]: ${overallStatus.label} (${eval.defectSummary.size} finding(s))"
             },
         )
         var checkpoints = session.checkpoints
@@ -688,7 +951,7 @@ object AiAnimationDirector {
                 memoryDir,
                 DirectorCheckpoint(
                     kind = DirectorCheckpointKind.VISUAL_INSPECTION_COMPLETE,
-                    label = "Visual review (${overallStatus.label})",
+                    label = "Review [$actualReviewSource] (${overallStatus.label})",
                     projectId = project.id,
                     projectRevision = liveRevision,
                     taskSnapshot = updatedTask,
@@ -704,7 +967,9 @@ object AiAnimationDirector {
             overallStatus = overallStatus,
             checkpoints = checkpoints,
             lastQualityEvaluation = eval,
-            visualReviewCompleted = true,
+            visualReviewCompleted = confirmedVisionReview,
+            lastVisionReviewRevision = liveRevision,
+            lastVisionReviewSource = actualReviewSource,
         ) to eval
     }
 
@@ -758,27 +1023,49 @@ object AiAnimationDirector {
         componentId: String,
         frameIndices: Set<Int>,
         project: ProjectData,
+        technicallyVerified: Boolean = true,
     ): DirectorSession {
-        val nextPlan = session.plan.copy(
-            components = session.plan.components.map { comp ->
-                if (comp.id != componentId) comp else {
-                    val valid = frameIndices.filter { it in comp.allPlannedFrames }.toSet()
-                    val mergedDone = comp.drawnCompleteFrames + valid
-                    val allDone = comp.allPlannedFrames.all { it in mergedDone }
-                    comp.copy(
-                        drawnCompleteFrames = mergedDone,
-                        status = when {
-                            comp.status == DirectorCompletionStatus.ACCEPTED -> DirectorCompletionStatus.ACCEPTED
-                            allDone && comp.outstandingCorrections.isEmpty() -> DirectorCompletionStatus.TECHNICALLY_COMPLETE
-                            mergedDone.isNotEmpty() || comp.populatedFrames.isNotEmpty() -> DirectorCompletionStatus.IN_PROGRESS
-                            else -> comp.status
-                        },
-                    )
-                }
-            },
+        val layersById = project.layers.associateBy { it.id }
+        val targetComp = session.plan.components.firstOrNull { it.id == componentId } ?: return session
+        val boundSpec = session.plan.layerSpecs.firstOrNull { it.specId == targetComp.layerSpecId }
+        val taskComp = session.task.animationTasks.firstOrNull { it.id == componentId }
+        val expectedId = boundSpec?.boundLayerId.orEmpty()
+            .ifBlank { taskComp?.expectedLayerId.orEmpty() }
+            .ifBlank { taskComp?.layerId.orEmpty() }
+        val layer = if (expectedId.isNotBlank()) layersById[expectedId] else {
+            project.layers.firstOrNull { it.name.equals(targetComp.targetLayerName.trim(), ignoreCase = true) }
+        }
+        // Refuse to mark frames complete for missing or locked target layers!
+        if (layer == null || layer.isLocked) {
+            val synced = syncPlanFromLiveState(session.plan, session.task, project)
+            return session.copy(plan = synced)
+        }
+        val validFrames = frameIndices.filter { fi ->
+            fi in targetComp.allPlannedFrames &&
+                layer.frames.getOrNull(fi)?.let { f -> hasMeaningfulFrameArtwork(f, targetComp.purpose) } == true
+        }.toSet()
+        val nextTask = if (validFrames.isNotEmpty()) {
+            AnimationTaskManager.recordFrameWork(
+                task = session.task,
+                layer = layer,
+                frameIndices = validFrames,
+                frameCount = project.frameCount,
+                taskId = componentId,
+                markComplete = true,
+                markVerified = technicallyVerified,
+            )
+        } else {
+            session.task
+        }
+        val synced = syncPlanFromLiveState(
+            plan = session.plan,
+            task = nextTask,
+            project = project,
+            newlyDrawnCompleteFrames = validFrames,
+            newlyVerifiedFrames = if (technicallyVerified) validFrames else emptySet(),
+            targetLayerIdHint = layer.id,
         )
-        val synced = syncPlanFromLiveState(nextPlan, session.task, project)
-        return session.copy(plan = synced)
+        return session.copy(plan = synced, task = nextTask)
     }
 
     private fun syncPlanFromLiveState(
@@ -792,20 +1079,38 @@ object AiAnimationDirector {
     ): AnimationPlan {
         val layersById = project.layers.associateBy { it.id }
         val updatedSpecs = plan.layerSpecs.map { spec ->
-            val matched = spec.boundLayerId.takeIf { it.isNotBlank() }?.let { layersById[it] }
-                ?: AiLayerManager.findExistingLayer(project, task, purpose = spec.purpose, characterId = spec.characterId, layerName = spec.layerName)
-            if (matched != null) spec.copy(boundLayerId = matched.id, layerName = matched.name) else spec
+            if (spec.boundLayerId.isNotBlank()) {
+                // Strict identity: if a previously bound layer disappeared, DO NOT silently rebind to another layer!
+                val live = layersById[spec.boundLayerId]
+                if (live != null) spec.copy(layerName = live.name) else spec
+            } else {
+                val matched = AiLayerManager.findExistingLayer(project, task, purpose = spec.purpose, characterId = spec.characterId, layerName = spec.layerName)
+                if (matched != null) spec.copy(boundLayerId = matched.id, layerName = matched.name) else spec
+            }
         }
         val specById = updatedSpecs.associateBy { it.specId }
         val updatedComps = plan.components.map { comp ->
             val spec = specById[comp.layerSpecId]
-            val layer = spec?.boundLayerId?.takeIf { it.isNotBlank() }?.let { layersById[it] }
-                ?: task.animationTasks.firstOrNull { it.id == comp.id }?.layerId?.takeIf { it.isNotBlank() }?.let { layersById[it] }
+            val taskComp = task.animationTasks.firstOrNull { it.id == comp.id }
+            val expectedBoundId = spec?.boundLayerId.orEmpty()
+                .ifBlank { taskComp?.expectedLayerId.orEmpty() }
+                .ifBlank { taskComp?.layerId.orEmpty() }
+            val layer = if (expectedBoundId.isNotBlank()) layersById[expectedBoundId] else null
             if (comp.purpose == "POLISH") {
                 comp
             } else if (layer == null) {
-                // Missing/deleted layer: never silently stay ACCEPTED
-                if (comp.status == DirectorCompletionStatus.ACCEPTED) {
+                if (expectedBoundId.isNotBlank()) {
+                    // Missing/deleted planned layer: ALWAYS BLOCK and clear verification/acceptance!
+                    val missingNote = "Missing target layer \"${comp.targetLayerName}\" ($expectedBoundId) — reconciliation or manual review required."
+                    comp.copy(
+                        status = DirectorCompletionStatus.BLOCKED,
+                        populatedFrames = emptySet(),
+                        drawnCompleteFrames = emptySet(),
+                        technicallyVerifiedFrames = emptySet(),
+                        visuallyReviewedFrames = emptySet(),
+                        outstandingCorrections = (comp.outstandingCorrections + missingNote).distinct().takeLast(6),
+                    )
+                } else if (comp.status == DirectorCompletionStatus.ACCEPTED) {
                     comp.copy(
                         status = DirectorCompletionStatus.IN_PROGRESS,
                         populatedFrames = emptySet(),
@@ -824,9 +1129,9 @@ object AiAnimationDirector {
                 val livePopulated = AnimationTaskManager.populatedFrameIndices(layer).filter { it in rangeSet }.toSet()
                 val isTargetedLayer = targetLayerIdHint.isNotBlank() && layer.id == targetLayerIdHint
                 val nextDrawnComplete = (comp.drawnCompleteFrames.filter { it in livePopulated }.toSet()) +
-                    if (isTargetedLayer) newlyDrawnCompleteFrames.filter { it in rangeSet } else emptySet()
+                    if (isTargetedLayer) newlyDrawnCompleteFrames.filter { it in rangeSet && it in livePopulated } else emptySet()
                 val nextVerified = (comp.technicallyVerifiedFrames.filter { it in livePopulated }.toSet()) +
-                    if (isTargetedLayer) newlyVerifiedFrames.filter { it in rangeSet } else emptySet()
+                    if (isTargetedLayer) newlyVerifiedFrames.filter { it in rangeSet && it in livePopulated } else emptySet()
                 val nextReviewed = if (isTargetedLayer && mutatedFrames.isNotEmpty()) {
                     comp.visuallyReviewedFrames - mutatedFrames
                 } else {
@@ -834,12 +1139,14 @@ object AiAnimationDirector {
                 }.filter { it in livePopulated }.toSet()
 
                 val allDrawnDone = rangeSet.all { it in nextDrawnComplete }
+                val allVerified = rangeSet.all { it in nextVerified }
                 val allReviewed = rangeSet.all { it in nextReviewed }
                 val nextStatus = when {
-                    comp.status == DirectorCompletionStatus.ACCEPTED && allDrawnDone && allReviewed -> DirectorCompletionStatus.ACCEPTED
-                    comp.status == DirectorCompletionStatus.VISUALLY_REVIEWED && allDrawnDone && allReviewed -> DirectorCompletionStatus.VISUALLY_REVIEWED
+                    comp.status == DirectorCompletionStatus.ACCEPTED && allDrawnDone && allVerified && allReviewed -> DirectorCompletionStatus.ACCEPTED
+                    comp.status == DirectorCompletionStatus.VISUALLY_REVIEWED && allDrawnDone && allVerified && allReviewed -> DirectorCompletionStatus.VISUALLY_REVIEWED
                     comp.outstandingCorrections.isNotEmpty() -> DirectorCompletionStatus.NEEDS_REVIEW
-                    allDrawnDone -> DirectorCompletionStatus.TECHNICALLY_COMPLETE
+                    allDrawnDone && allVerified -> DirectorCompletionStatus.TECHNICALLY_COMPLETE
+                    allDrawnDone -> DirectorCompletionStatus.NEEDS_REVIEW
                     livePopulated.isNotEmpty() -> DirectorCompletionStatus.IN_PROGRESS
                     else -> if (comp.status == DirectorCompletionStatus.BLOCKED) DirectorCompletionStatus.NOT_STARTED else comp.status
                 }
@@ -866,13 +1173,14 @@ object AiAnimationDirector {
         if (directive.component != null) {
             appendLine("  ACTIVE_COMPONENT: \"${directive.component.title}\" (layer=\"${directive.targetLayerName}\", id=${directive.targetLayerId.ifBlank { "CREATE_ONCE" }})")
             appendLine("  TARGET_FRAME: F${directive.targetFrameIndex + 1}/${session.plan.totalFrames}")
+            appendLine("  FRAME_STATES: ${directive.component.frameStateSummary()}")
             appendLine("  INSTRUCTION: ${directive.poseInstruction}")
         }
         if (directive.discrepancyResolvedNote.isNotBlank()) {
             appendLine("  STATE_SYNCED: ${directive.discrepancyResolvedNote}")
         }
         session.lastQualityEvaluation?.let { ev ->
-            appendLine("  LAST_QUALITY: Tech=${ev.technicalScore} Art=${ev.artisticScore} Anim=${ev.animationScore} (${ev.defectSummary.size} defect(s))")
+            appendLine("  LAST_QUALITY [${ev.visualReviewSource}]: Tech=${ev.technicalScore} Art=${ev.artisticScore} Anim=${ev.animationScore} (${ev.defectSummary.size} defect(s))")
         }
         val activePurpose = directive.component?.purpose.orEmpty().uppercase()
         if (activePurpose == "FX" || activePurpose == "SECONDARY_MOTION") {
@@ -911,6 +1219,7 @@ object AiAnimationDirector {
             canRollback = canRollback,
             aiLayerCount = aiLayerCount,
             taggedElementCount = taggedElementCount,
+            visualReviewSource = eval?.visualReviewSource ?: session.lastVisionReviewSource,
         )
     }
 }

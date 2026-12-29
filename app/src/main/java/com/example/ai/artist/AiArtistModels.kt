@@ -530,6 +530,10 @@ data class ArtistStepResponse(
     val reply: String = "",
     val intent: String = "ACT",
     val questionCard: com.example.ai.AiQuestionCardData? = null,
+    // Explicit per-frame drawing completion evidence reported by the model (0-based indices).
+    // Never trusted blindly — always validated against live ProjectData and technical verification.
+    val completedFrames: List<Int> = emptyList(),
+    val frameComplete: Boolean = false,
 )
 
 /**
@@ -546,6 +550,7 @@ data class DirectorUiSummary(
     val canRollback: Boolean = false,
     val aiLayerCount: Int = 0,
     val taggedElementCount: Int = 0,
+    val visualReviewSource: String = "UNREVIEWED",
 )
 
 /**
@@ -581,6 +586,23 @@ interface AiArtistProvider {
         canvasBitmap: Bitmap?,
         stageInstruction: String,
     ): ArtistStepResponse
+
+    /**
+     * Post-drawing visual inspection against the actual newly rendered bitmap.
+     * Providers without vision support or unable to execute the inspection return null;
+     * the caller must NEVER report "VISION_MODEL" unless a non-null record confirms
+     * [com.example.ai.artist.director.VisionInspectionRecord.actualInspectionPerformed]
+     * and [com.example.ai.artist.director.VisionInspectionRecord.imageDelivered] for the
+     * current document revision.
+     */
+    suspend fun reviewRenderedArtwork(
+        objective: String,
+        frameIndices: List<Int>,
+        componentIds: List<String>,
+        renderedBitmap: Bitmap,
+        projectRevision: Long,
+        geometrySummary: String,
+    ): com.example.ai.artist.director.VisionInspectionRecord? = null
 
     suspend fun planAnimatic(
         storyIdea: String,

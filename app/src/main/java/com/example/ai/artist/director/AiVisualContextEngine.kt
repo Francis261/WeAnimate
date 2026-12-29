@@ -82,6 +82,31 @@ object AiVisualContextEngine {
     }
 
     /**
+     * Renders a fresh (non-cached) post-drawing frame or contact sheet directly from the
+     * newly updated [ProjectData] for post-drawing vision inspection.
+     * Caller owns the returned [Bitmap] and must recycle it when done.
+     */
+    fun renderPostDrawingReviewBitmap(
+        project: ProjectData,
+        frameIndices: List<Int>,
+        targetLayerId: String = "",
+    ): Bitmap {
+        val maxFrame = (project.frameCount - 1).coerceAtLeast(0)
+        val uniqueFrames = frameIndices.map { it.coerceIn(0, maxFrame) }.distinct().sorted()
+        val mode = if (uniqueFrames.size > 1) ArtistViewportMode.CONTACT_SHEET else ArtistViewportMode.FULL_CANVAS
+        val focusFrame = uniqueFrames.firstOrNull() ?: 0
+        return AiStudioInspector.renderInspectionBitmap(
+            project = project,
+            frameIndex = focusFrame,
+            request = ArtistInspectionRequest(
+                mode = mode,
+                layerName = targetLayerId,
+                reason = "Post-drawing visual inspection",
+            ),
+        )
+    }
+
+    /**
      * Authoritative visual-context payload prepared for a single AI provider call.
      * Distinguishes honestly between an image actually attached to the model request
      * vs. a structured text/geometry fallback (non-vision model or unchanged frame skip).
@@ -437,6 +462,7 @@ object AiVisualContextEngine {
         projectRevision: Long,
         visualReviewPerformed: Boolean,
         visualReviewSource: String = if (visualReviewPerformed) "DETERMINISTIC_GEOMETRY" else "UNREVIEWED",
+        visionInspection: VisionInspectionRecord? = null,
     ): AiDirectorQualityEvaluation {
         val qcReport = AnimationQcEngine.evaluateProject(project, frameIndex)
         val nonBgLayers = project.layers.filter { !it.isBackgroundFill && it.isVisible }
@@ -457,20 +483,55 @@ object AiVisualContextEngine {
         val animationScore = if (continuityReports.isEmpty()) 100 else continuityReports.map { it.score }.average().toInt()
         val animationPassed = animBlockers.isEmpty() && animationScore >= 60
 
+        // NEVER report VISION_MODEL unless a confirmed post-drawing VisionInspectionRecord
+        // proves capability + actual image delivery + actual inspection for this exact revision!
+        val confirmedVision = visionInspection != null &&
+            visionInspection.isConfirmedVisionReviewForRevision(projectRevision)
+        val honestSource = when {
+            confirmedVision -> "VISION_MODEL"
+            visualReviewPerformed -> if (visualReviewSource == "UNREVIEWED") "UNREVIEWED" else "DETERMINISTIC_GEOMETRY"
+            else -> "UNREVIEWED"
+        }
+        val visionFindings = if (confirmedVision) visionInspection!!.findings else emptyList()
+        val visionBlockers = visionFindings.filter { it.severity == "BLOCKER" }
+        val visionPassed = if (confirmedVision) visionInspection!!.passed && visionBlockers.isEmpty() else true
+
         val colorDefects = animDefects.count { it.kind == ContinuityDefectKind.COLOR_SHIFT || it.kind == ContinuityDefectKind.PROPORTION_DRIFT }
-        val artisticScore = (technicalScore - colorDefects * 12).coerceIn(0, 100)
-        val artisticPassed = artisticScore >= 60 && (nonBgLayers.isNotEmpty() || plan?.actionKind == DirectorActionKind.SCENE)
+        val visionPenalty = visionBlockers.size * 25 + visionFindings.count { it.severity == "WARNING" } * 8
+        val artisticScore = (technicalScore - colorDefects * 12 - visionPenalty).coerceIn(0, 100)
+        val artisticPassed = visionPassed && artisticScore >= 60 && (nonBgLayers.isNotEmpty() || plan?.actionKind == DirectorActionKind.SCENE)
 
         val allDefects = buildList {
             techBlockers.forEach { add("[Technical] ${it.message}") }
             animDefects.forEach { add("[Continuity/${it.severity}] ${it.message}") }
+            visionFindings.forEach { f ->
+                val fTag = if (f.frameIndex >= 0) " F${f.frameIndex + 1}" else ""
+                add("[Vision/${f.severity}$fTag] ${f.message}")
+            }
         }
-        val suggestedFixes = animDefects.map { it.suggestedFix }.distinct().take(6)
+        val suggestedFixes = (animDefects.map { it.suggestedFix } + visionFindings.map { it.suggestedFix })
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(6)
+
+        val effectiveRecord = visionInspection ?: VisionInspectionRecord(
+            visualCapabilitySupported = false,
+            imageDelivered = false,
+            actualInspectionPerformed = false,
+            source = honestSource,
+            projectRevision = projectRevision,
+            passed = technicalPassed && artisticPassed && animationPassed,
+            summary = when (honestSource) {
+                "DETERMINISTIC_GEOMETRY" -> "Deterministic geometry & QC inspection only (no post-drawing vision model inspection executed)."
+                else -> "Unreviewed."
+            },
+        )
 
         val status = when {
             !technicalPassed || !animationPassed -> DirectorCompletionStatus.NEEDS_REVIEW
             !artisticPassed -> DirectorCompletionStatus.NEEDS_REVIEW
-            visualReviewPerformed -> DirectorCompletionStatus.ACCEPTED
+            confirmedVision -> DirectorCompletionStatus.ACCEPTED
+            visualReviewPerformed && honestSource == "DETERMINISTIC_GEOMETRY" -> DirectorCompletionStatus.ACCEPTED
             else -> DirectorCompletionStatus.TECHNICALLY_COMPLETE
         }
         return AiDirectorQualityEvaluation(
@@ -486,7 +547,8 @@ object AiVisualContextEngine {
             status = status,
             defectSummary = allDefects,
             suggestedFixes = suggestedFixes,
-            visualReviewSource = visualReviewSource,
+            visualReviewSource = honestSource,
+            visionInspection = effectiveRecord.copy(source = honestSource),
         )
     }
 

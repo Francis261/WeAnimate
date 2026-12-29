@@ -871,4 +871,42 @@ Transformed the existing **Native AI Artist** (`com.example.ai.artist.*`) into a
 - `git status --short`: workspace is not a git repository (`fatal: not a git repository`).
 - Remaining limitations: no live cloud LLM API keys and no physical Android device/emulator in this container; live provider benchmarks and on-device visual/performance QA remain to be run externally.
 
+## Final Critical AI Animation Director Correctness Fixes — 2026-12-29
 
+### Corrections Implemented
+1. **P0 — Authoritative per-frame completion gate & missing/locked layer blocking:**
+   - Added `FrameCompletionState` (`EMPTY`, `IN_PROGRESS`, `DRAWING_COMPLETE`, `TECHNICALLY_VERIFIED`, `VISUALLY_REVIEWED`, `ACCEPTED`), `hasAllFramesTechnicallyVerified`, `nextIncompleteFrame`, `frameCompletionState(frameIndex)`, and `frameStateSummary()` on existing `DirectorComponentSpec` (zero duplicate state systems).
+   - Added explicit `completedFrames: List<Int>` and `frameComplete: Boolean` fields on `ArtistStepResponse` (with system prompt & provider JSON parsing updates).
+   - Fixed `AnimationTaskManager` (`buildInitialAnimationTasks`, `reconcile`, `registerLayer`, `recordFrameWork`, `canCompleteStage`) so populated frames are **never** copied into `completedFrames`; missing/deleted/locked/unresolved layers always block progression (`BLOCKED`, preserved `expectedLayerId`, no silent fallback to unrelated layers); and `canCompleteStage(..., requireVerified = true)` requires every planned frame to be live-populated, explicitly completed, and technically verified.
+   - Fixed `AiAnimationDirector` (`hasMeaningfulFrameArtwork`, `prepareNextStepDirective`, `executeDirectedStep`, `markComponentFramesComplete`, `syncPlanFromLiveState`) to reject 1–2 rough strokes on character/detail layers, continue `IN_PROGRESS` frames instead of skipping them, block on `LAYER_MISSING` / `LAYER_LOCKED` / `STALE_REVISION` conflicts before mutation, preserve `LAYER_MISSING` / `LAYER_LOCKED` error codes in `prepareNextStepDirective` when blocked components exist, verify `primaryCall.frameIndex` (when non-negative) instead of stale `directive.targetFrameIndex`, and record frame work under `targetCompForLayer`.
+   - Fixed `EditorViewModelAiArtistOps.kt` to remove bulk completion of `comp.allPlannedFrames`, pause immediately on pre-flight `LAYER_MISSING` / `LAYER_LOCKED` blocks, keep `expectedRevisionBeforeCall` through batch execution so mid-flight user edits trigger `STALE_REVISION` without overwriting user art, and pass only explicit `completedFramesHint`.
+2. **P1 — Honest post-drawing vision-review reporting:**
+   - Added `VisionInspectionFinding`, `VisionInspectionRecord`, and `AiArtistProvider.reviewRenderedArtwork(...)` (implemented in `FirebaseAiArtistProvider` and `ExternalToolCallingArtistProvider`, returning `null` when unavailable/failed).
+   - Added `AiVisualContextEngine.renderPostDrawingReviewBitmap(...)` (fresh non-cached render: `FULL_CANVAS` for 1 frame, `CONTACT_SHEET` for >1 frame) and updated `evaluateQuality(...)` so `"VISION_MODEL"` is recorded **only** when a confirmed `VisionInspectionRecord` matches the live `projectRevision`; otherwise `"DETERMINISTIC_GEOMETRY"` or `"UNREVIEWED"` is reported honestly.
+   - Updated `EditorViewModelAiArtistOps.kt` and `AiAnimationDirector.runVisualReviewAndAdvance(...)` to run actual post-drawing vision inspection before advancing, associate findings with affected frames/components, reject stale revisions, and track `postDrawingVisionReviewsCount` and `lastVisualReviewSource` on `AiArtistRuntime`.
+3. **P2 — Production regression tests & existing test alignment:**
+   - Updated `ProductionDirectorWorkflowTest.kt` (now 7 tests) to add **Test A** (8-frame partial rough strokes with premature `stageComplete=true` blocked as `IN_PROGRESS`, continued on same component, then completed after full artwork), **Test B** (deleted planned target layer blocks Director with `LAYER_MISSING`, pauses before calling provider, leaves unrelated user layer untouched), **Test C** (vision-capable provider receives distinct post-drawing bitmap vs pre-drawing bitmap and reports `"VISION_MODEL"`; non-vision and failing-vision providers report `"DETERMINISTIC_GEOMETRY"`), and **Test D** (mid-flight user stroke + revision bump triggers `STALE_REVISION`, pauses for manual review, and preserves user's stroke without overwriting).
+   - Updated `AiArtistContextAndLayerPersistenceTest.kt` (`regression_canCompleteStage_blocksPrematureMultiFrameCompletion`, `testF`, `testH`, and `acceptance_eightFrameRunningNinjaE2E_deterministicExecutor`) and `AiAnimationDirectorTest.kt` (`simpleStrokeElements` emitting 3 coordinated strokes + diagnostic step verification assertion) to validate the strict P0 contract without weakening production checks.
+
+### Files Modified
+- `app/src/main/java/com/example/ai/artist/director/AiDirectorModels.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistModels.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistSystemPrompts.kt`
+- `app/src/main/java/com/example/ai/artist/AnimationTaskManager.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistWorkingMemory.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistProviders.kt`
+- `app/src/main/java/com/example/ai/artist/ExternalToolCallingArtistProvider.kt`
+- `app/src/main/java/com/example/ai/artist/director/AiVisualContextEngine.kt`
+- `app/src/main/java/com/example/ai/artist/director/AiAnimationDirector.kt`
+- `app/src/main/java/com/example/viewmodel/EditorViewModelAiArtistOps.kt`
+- `app/src/test/java/com/example/ProductionDirectorWorkflowTest.kt`
+- `app/src/test/java/com/example/AiArtistContextAndLayerPersistenceTest.kt`
+- `app/src/test/java/com/example/AiAnimationDirectorTest.kt`
+
+### Verification Results & Remaining Limitations
+- Focused suites (`./gradlew :app:testDebugUnitTest --tests "com.example.AiArtistContextAndLayerPersistenceTest" --tests "com.example.AiAnimationDirectorTest" --tests "com.example.ProductionDirectorWorkflowTest" --console=plain`): **28/28 passed** (`AiAnimationDirectorTest`: 6/6, `AiArtistContextAndLayerPersistenceTest`: 15/15, `ProductionDirectorWorkflowTest`: 7/7; 0 failed, 0 skipped).
+- Full unit test run (`./gradlew :app:testDebugUnitTest --console=plain`): XML totals `TOTAL=342 PASSED=336 FAILED=4 ERRORS=0 SKIPPED=2`.
+  - The 4 failures (`AiArtistEngineTest`, `AiStudioUpgradesTest`, `PrePublishAuditTest`, `ReleaseSmokeAndCloudParityTest`) all failed at `classMethod` in `MavenArtifactFetcher.java:129` because those 4 classes specify `@Config(sdk = [34])` and this offline sandbox only has Robolectric SDK 36 cached (not a code regression).
+  - The 2 skipped tests are env-gated live API key tests: `LiveNvidiaParityTest.endToEndNvidiaNimPlanStepExecuteQcAndSerialize` and `LiveOpenRouterParityTest.endToEndOpenRouterPlanStepVisionExecuteQcAndSerialize`.
+- `compile_applet` → `Build succeeded - the applet is compiled`.
+- Remaining limitations: no live cloud LLM API keys, no physical Android device/emulator, and no offline Robolectric SDK 34 artifact cache in this container; live provider benchmarks and on-device QA remain to be run externally.

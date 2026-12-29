@@ -138,10 +138,26 @@ class AiAnimationDirectorTest {
                 shape = "PATH",
                 colorHex = colorHex,
                 strokeWidth = 0.014f,
-                label = label,
+                label = "${label}_main",
                 characterId = "char_ninja",
                 points = listOf(ArtistPoint(x, y), ArtistPoint(x + 0.06f, y + 0.02f), ArtistPoint(x + 0.12f, y - 0.01f)),
-            )
+            ),
+            ArtistElementSpec(
+                shape = "PATH",
+                colorHex = colorHex,
+                strokeWidth = 0.010f,
+                label = "${label}_detail",
+                characterId = "char_ninja",
+                points = listOf(ArtistPoint(x + 0.01f, y + 0.03f), ArtistPoint(x + 0.07f, y + 0.04f), ArtistPoint(x + 0.11f, y + 0.02f)),
+            ),
+            ArtistElementSpec(
+                shape = "PATH",
+                colorHex = colorHex,
+                strokeWidth = 0.008f,
+                label = "${label}_edge",
+                characterId = "char_ninja",
+                points = listOf(ArtistPoint(x + 0.02f, y - 0.02f), ArtistPoint(x + 0.08f, y - 0.01f)),
+            ),
         )
 
     @Test
@@ -536,6 +552,10 @@ class AiAnimationDirectorTest {
                 session = res.session
                 project = res.project
                 rev = session.task.projectRevision
+                assertTrue(
+                    "Step $layerName F${fi + 1} failed: dirComp=${res.directive.component?.id} dirFrame=${res.directive.targetFrameIndex} dirLayer=${res.directive.targetLayerId} createdId=$createdId ver=${res.verification?.phase}:${res.verification?.verified}:${res.verification?.discrepancyNote} errs=${res.execOutcome.errors} drawn=${res.session.plan.components.map { "${it.id}:${it.drawnCompleteFrames.size}" }}",
+                    res.verification?.verified == true && res.execOutcome.errors.isEmpty(),
+                )
             }
         }
 

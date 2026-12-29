@@ -221,9 +221,12 @@ object AiArtistSystemPrompts {
           "reply": "Short friendly status update for the user",
           "intent": "ACT",
           "tools": [{"tool":"DRAW_ELEMENTS","layerName":"Hero","elements":[...]}],
+          "completedFrames": [],
+          "frameComplete": false,
           "stageComplete": false,
           "taskFinished": false
         }
+        Set `frameComplete=true` or include 0-based indices in `completedFrames` ONLY for frames whose intended drawing work is genuinely finished (never for rough single-stroke starts). Set `stageComplete=true` ONLY when every planned frame of the active component is finished.
         Optional key when asking the user to choose: "question": {"title":"Style","question":"...","options":["Anime","Cartoon"],"allowCustom":true}.
         """.trimIndent()
     }

@@ -101,11 +101,16 @@ object AiArtistWorkingMemory {
             state.animationTasks.forEach { t ->
                 val mark = if (nextTask?.id == t.id) "-> " else "   "
                 val doneStr = if (t.completedFrames.isEmpty()) "none" else t.completedFrames.sorted().joinToString(",") { "F${it + 1}" }
-                val idStr = if (t.layerId.isNotBlank()) "id=${t.layerId}" else "id=UNBOUND"
+                val popStr = if (t.populatedFrames.isEmpty()) "none" else t.populatedFrames.sorted().joinToString(",") { "F${it + 1}" }
+                val idStr = when {
+                    t.layerId.isNotBlank() -> "id=${t.layerId}"
+                    t.expectedLayerId.isNotBlank() -> "MISSING_LAYER_ID=${t.expectedLayerId}"
+                    else -> "id=UNBOUND"
+                }
                 val depStr = if (t.dependencies.isNotEmpty()) " deps=${t.dependencies.size}" else ""
                 val indepStr = if (t.requiresIndependentLayer) " [independent]" else " [shared]"
                 val corrStr = if (t.outstandingCorrections.isNotEmpty()) " fixes=[${t.outstandingCorrections.joinToString("; ")}]" else ""
-                appendLine("$mark\"${t.title}\" layer=\"${t.layerName}\" ($idStr, role=${t.purpose}$indepStr) F${t.frameStart + 1}-F${t.frameEnd + 1} done=[$doneStr] : ${t.status.name}$depStr$corrStr")
+                appendLine("$mark\"${t.title}\" layer=\"${t.layerName}\" ($idStr, role=${t.purpose}$indepStr) F${t.frameStart + 1}-F${t.frameEnd + 1} populated=[$popStr] done=[$doneStr] : ${t.status.name}$depStr$corrStr")
             }
         }
         if (state.pendingUserNotes.isNotEmpty()) {
@@ -211,6 +216,7 @@ object AiArtistWorkingMemory {
                     put("frameStart", e.frameStart)
                     put("frameEnd", e.frameEnd)
                     put("completedFrames", JSONArray(e.completedFrames.sorted()))
+                    put("populatedFrames", JSONArray(e.populatedFrames.sorted()))
                     put("status", e.status.name)
                     put("isVisible", e.isVisible)
                     put("isLocked", e.isLocked)
@@ -227,6 +233,7 @@ object AiArtistWorkingMemory {
                     put("id", t.id)
                     put("title", t.title)
                     put("layerId", t.layerId)
+                    put("expectedLayerId", t.expectedLayerId)
                     put("layerName", t.layerName)
                     put("purpose", t.purpose)
                     put("characterOrObject", t.characterOrObject)
@@ -234,6 +241,8 @@ object AiArtistWorkingMemory {
                     put("frameEnd", t.frameEnd)
                     put("keyFrames", JSONArray(t.keyFrames))
                     put("completedFrames", JSONArray(t.completedFrames.sorted()))
+                    put("populatedFrames", JSONArray(t.populatedFrames.sorted()))
+                    put("verifiedFrames", JSONArray(t.verifiedFrames.sorted()))
                     put("dependencies", JSONArray(t.dependencies))
                     put("requiresIndependentLayer", t.requiresIndependentLayer)
                     put("status", t.status.name)
@@ -314,6 +323,7 @@ object AiArtistWorkingMemory {
                 frameStart = e.optInt("frameStart", 0),
                 frameEnd = e.optInt("frameEnd", 0),
                 completedFrames = e.optIntList("completedFrames").toSet(),
+                populatedFrames = e.optIntList("populatedFrames").toSet(),
                 status = runCatching { AnimationTaskStatus.valueOf(e.optString("status")) }.getOrDefault(AnimationTaskStatus.NOT_STARTED),
                 isVisible = e.optBoolean("isVisible", true),
                 isLocked = e.optBoolean("isLocked", false),
@@ -329,6 +339,7 @@ object AiArtistWorkingMemory {
                     id = t.optString("id"),
                     title = t.optString("title", "Task ${i + 1}"),
                     layerId = t.optString("layerId", ""),
+                    expectedLayerId = t.optString("expectedLayerId", ""),
                     layerName = t.optString("layerName", ""),
                     purpose = t.optString("purpose", ""),
                     characterOrObject = t.optString("characterOrObject", ""),
@@ -336,6 +347,8 @@ object AiArtistWorkingMemory {
                     frameEnd = t.optInt("frameEnd", 0),
                     keyFrames = t.optIntList("keyFrames"),
                     completedFrames = t.optIntList("completedFrames").toSet(),
+                    populatedFrames = t.optIntList("populatedFrames").toSet(),
+                    verifiedFrames = t.optIntList("verifiedFrames").toSet(),
                     dependencies = t.optStringList("dependencies"),
                     requiresIndependentLayer = t.optBoolean("requiresIndependentLayer", false),
                     status = runCatching { AnimationTaskStatus.valueOf(t.optString("status")) }.getOrDefault(AnimationTaskStatus.NOT_STARTED),
