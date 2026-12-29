@@ -1,6 +1,5 @@
 package com.example
 
-import com.example.ai.AiAnimationAgent
 import com.example.ai.AiChatMessage
 import com.example.ai.AiChatMode
 import com.example.ai.AiChatRole
@@ -12,8 +11,7 @@ import com.example.ai.AiStudioMemoryManager
 import com.example.ai.AiStudioModelOption
 import com.example.ai.AiToolCallBlockItem
 import com.example.ai.AiToolCallStatus
-import com.example.ai.AiToolExecutionBadge
-import com.example.ai.AiToolKind
+import com.example.ai.artist.FirebaseAiArtistProvider
 import com.example.ai.formatFriendlyAiError
 import com.example.ai.isMaxTokenStop
 import com.example.data.model.FrameData
@@ -190,54 +188,44 @@ class AiMemoryAndChatUpgradeTest {
     }
 
     @Test
-    fun agentParser_parsesPlanCardAndMemoryHints() {
+    fun artistPlanParser_parsesStagesPaletteAndCriteria() {
         val json = """
             {
-              "reply": "Checked your canvas and drafted a 2-step plan.",
-              "tools": [],
-              "plan": {
-                "objective": "Finish sunset hero scene",
-                "summary": "Reuse sky and paint hero ink",
-                "existingContextCheck": "Sky BG layer already exists",
-                "styleNotes": "Anime cel",
-                "paletteHexes": ["#FF1F71", "#1B2238"],
-                "steps": [
-                  {"title": "Sky BG", "targetLayer": "Sky BG", "role": "BACKGROUND", "goal": "Reuse existing sky", "alreadyExists": true},
-                  {"title": "Hero Line Art", "targetLayer": "Hero Ink", "role": "LINE_ART", "goal": "Draw crisp contours", "alreadyExists": false}
-                ],
-                "nextSuggestions": ["Add rim light"],
-                "risksOrQuestions": ["Keep sword glowing?"]
-              },
-              "achievedSummary": ["Verified Sky BG"],
-              "nextStepsSummary": ["Draw Hero Line Art"]
+              "mainObjective": "Finish sunset hero scene",
+              "summary": "Reuse sky and paint hero ink",
+              "styleNotes": "Anime cel",
+              "paletteHexes": ["#FF1F71", "#1B2238"],
+              "completionCriteria": ["Clean silhouette", "Crisp cel shadow"],
+              "stages": [
+                {"title": "Sky BG", "targetLayerName": "Sky BG", "layerRole": "BACKGROUND", "goal": "Reuse existing sky"},
+                {"title": "Hero Line Art", "targetLayerName": "Hero Ink", "layerRole": "LINE_ART", "goal": "Draw crisp contours"}
+              ]
             }
         """.trimIndent()
-        val parsed = AiAnimationAgent.parseAgentResponseJson(json, modelLabel = "4 Hydrogen", isPreFlightForDraw = false)
-        assertNotNull(parsed.planCard)
-        assertEquals("Finish sunset hero scene", parsed.planCard!!.objective)
-        assertEquals(2, parsed.planCard!!.steps.size)
-        assertTrue(parsed.planCard!!.steps[0].alreadyExists)
-        assertFalse(parsed.planCard!!.steps[1].alreadyExists)
-        assertEquals(listOf("Verified Sky BG"), parsed.achievedSummary)
-        assertEquals(listOf("Draw Hero Line Art"), parsed.nextStepsSummary)
-        assertEquals("4 Hydrogen", parsed.modelLabel)
+        val parsed = FirebaseAiArtistProvider.parsePlanJson(json, fallbackRequest = "Hero scene")
+        assertEquals("Finish sunset hero scene", parsed.mainObjective)
+        assertEquals(2, parsed.stages.size)
+        assertEquals("Sky BG", parsed.stages[0].targetLayerName)
+        assertEquals("Hero Ink", parsed.stages[1].targetLayerName)
+        assertEquals(listOf("#FF1F71", "#1B2238"), parsed.paletteHexes)
+        assertEquals(listOf("Clean silhouette", "Crisp cel shadow"), parsed.completionCriteria)
     }
 
     @Test
-    fun badgesAndMaxTokenHelpers_workCleanly() {
-        val badge = AiToolExecutionBadge(
-            kind = AiToolKind.ADD_PARTICLES,
-            title = "Rain FX",
-            detail = "Added 24 raindrops",
-            succeeded = true,
+    fun toolBlocksAndMaxTokenHelpers_workCleanly() {
+        val block = AiToolCallBlockItem(
+            toolName = "ADD_PARTICLES",
+            displayTitle = "Rain FX",
+            category = "FX",
+            status = AiToolCallStatus.DONE,
+            summary = "Added 24 raindrops",
         )
-        val block = badge.toToolCallBlock()
         assertEquals("FX", block.category)
         assertEquals(AiToolCallStatus.DONE, block.status)
         assertEquals("Rain FX", block.displayTitle)
 
-        val msg = AiChatMessage(role = AiChatRole.ASSISTANT, text = "Done", toolBadges = listOf(badge))
-        assertEquals(1, msg.effectiveToolBlocks.size)
+        val msg = AiChatMessage(role = AiChatRole.ASSISTANT, text = "Done", toolBlocks = listOf(block))
+        assertEquals(1, msg.toolBlocks.size)
 
         val maxTokEx = IllegalStateException("Content generation stopped, reason: MAX_TOKENS")
         assertTrue(maxTokEx.isMaxTokenStop())

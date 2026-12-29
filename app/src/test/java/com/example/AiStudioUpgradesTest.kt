@@ -4,19 +4,20 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import com.example.ai.AiAnimationAgent
 import com.example.ai.AiArtStylePreset
-import com.example.ai.AiFrameSpec
 import com.example.ai.AiImageQuality
 import com.example.ai.AiImageStudioEngine
 import com.example.ai.AiMediaMode
 import com.example.ai.AiMotionPreset
-import com.example.ai.AiToolCall
-import com.example.ai.AiToolExecutor
-import com.example.ai.AiToolKind
-import com.example.ai.AiVectorElementSpec
-import com.example.ai.AiVectorPoint
 import com.example.ai.SpriteGridSpec
+import com.example.ai.artist.AiArtistNativeToolExecutor
+import com.example.ai.artist.ArtistElementSpec
+import com.example.ai.artist.ArtistFrameSpec
+import com.example.ai.artist.ArtistNativeToolCall
+import com.example.ai.artist.ArtistNativeToolKind
+import com.example.ai.artist.ArtistPoint
+import com.example.ai.artist.ArtistTaskState
+import com.example.ai.artist.FirebaseAiArtistProvider
 import com.example.data.model.BrushStyle
 import com.example.data.model.FrameTag
 import com.example.data.model.GradientStyle
@@ -205,7 +206,7 @@ class AiStudioUpgradesTest {
     @Test
     fun toolExecutor_createProductionInterpolatesTransformsAndMorphsMatchingVectors() {
         val project = ProjectData(title = "Tween Test", frameCount = 5, fps = 12)
-        val key0 = AiFrameSpec(
+        val key0 = ArtistFrameSpec(
             frameIndex = 0,
             offsetX = 0f,
             offsetY = 0f,
@@ -213,17 +214,17 @@ class AiStudioUpgradesTest {
             scaleY = 1f,
             rotationDeg = 0f,
             elements = listOf(
-                AiVectorElementSpec(
+                ArtistElementSpec(
                     shape = "OVAL",
                     colorHex = "#FF1F71",
                     gradientEndHex = "#FFD166",
                     brushStyle = "GOUACHE",
                     filled = true,
-                    points = listOf(AiVectorPoint(0.2f, 0.2f), AiVectorPoint(0.4f, 0.4f)),
+                    points = listOf(ArtistPoint(0.2f, 0.2f), ArtistPoint(0.4f, 0.4f)),
                 )
             ),
         )
-        val key4 = AiFrameSpec(
+        val key4 = ArtistFrameSpec(
             frameIndex = 4,
             offsetX = 0.4f,
             offsetY = -0.2f,
@@ -231,23 +232,24 @@ class AiStudioUpgradesTest {
             scaleY = 0.8f,
             rotationDeg = 40f,
             elements = listOf(
-                AiVectorElementSpec(
+                ArtistElementSpec(
                     shape = "OVAL",
                     colorHex = "#FF1F71",
                     gradientEndHex = "#FFD166",
                     brushStyle = "GOUACHE",
                     filled = true,
-                    points = listOf(AiVectorPoint(0.6f, 0.2f), AiVectorPoint(0.8f, 0.4f)),
+                    points = listOf(ArtistPoint(0.6f, 0.2f), ArtistPoint(0.8f, 0.4f)),
                 )
             ),
         )
-        val outcome = AiToolExecutor.executeBatch(
+        val outcome = AiArtistNativeToolExecutor.executeBatch(
             initialProject = project,
-            currentFrameIndex = 0,
-            activeLayerIndex = 0,
+            initialTask = ArtistTaskState(originalRequest = "Tween Test", mainObjective = "Tween Test"),
+            frameIndex = 0,
+            initialActiveLayerIndex = 0,
             calls = listOf(
-                AiToolCall(
-                    tool = AiToolKind.CREATE_PRODUCTION,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.CREATE_PRODUCTION,
                     layerName = "Bouncing Orb",
                     frameCount = 5,
                     fps = 12,
@@ -306,7 +308,7 @@ class AiStudioUpgradesTest {
               ]
             }
         """.trimIndent()
-        val result = AiAnimationAgent.parseAgentResponseJson(json)
+        val result = FirebaseAiArtistProvider.parseStepJson(json, "test-model")
         assertEquals(2, result.toolCalls.size)
 
         val clipCall = result.toolCalls[0]
@@ -317,10 +319,11 @@ class AiStudioUpgradesTest {
         assertEquals(6, clipCall.spriteFrames)
         assertTrue(clipCall.removeBg)
 
-        val outcome = AiToolExecutor.executeBatch(
+        val outcome = AiArtistNativeToolExecutor.executeBatch(
             initialProject = ProjectData(title = "Test", frameCount = 6),
-            currentFrameIndex = 0,
-            activeLayerIndex = 0,
+            initialTask = ArtistTaskState(originalRequest = "Test", mainObjective = "Test"),
+            frameIndex = 0,
+            initialActiveLayerIndex = 0,
             calls = result.toolCalls,
         )
         assertEquals(1, outcome.mediaRequestsToGenerate.size)

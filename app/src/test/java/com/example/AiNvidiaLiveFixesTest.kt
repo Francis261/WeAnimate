@@ -1,10 +1,12 @@
 package com.example
 
-import com.example.ai.AiChatMode
 import com.example.ai.AiDefaultProviders
-import com.example.ai.AiToolExecutor
-import com.example.ai.AiToolKind
 import com.example.ai.ExternalAiChatClient
+import com.example.ai.artist.AiArtistNativeToolExecutor
+import com.example.ai.artist.AiArtistSystemPrompts
+import com.example.ai.artist.ArtistNativeToolKind
+import com.example.ai.artist.ArtistTaskState
+import com.example.ai.artist.FirebaseAiArtistProvider
 import com.example.ai.formatFriendlyAiError
 import com.example.data.model.FrameData
 import com.example.data.model.LayerData
@@ -75,11 +77,11 @@ class AiNvidiaLiveFixesTest {
         val (text, hitLimit) = ExternalAiChatClient.parseOpenAiCompletionJson(rawCompletion)
         assertTrue(hitLimit)
         assertTrue(text.startsWith("{"))
-        val turn = ExternalAiChatClient.parseFlexibleTurnResponse(text, "NVIDIA · Nemotron 3 Nano Omni 30B", AiChatMode.DRAW)
+        val turn = FirebaseAiArtistProvider.parseStepJson(text, "NVIDIA · Nemotron 3 Nano Omni 30B")
         assertEquals("ACT", turn.intent)
-        assertFalse(turn.isDone)
+        assertFalse(turn.taskFinished)
         assertEquals(1, turn.toolCalls.size)
-        assertEquals(AiToolKind.SET_DIRECTOR_STYLE, turn.toolCalls.first().tool)
+        assertEquals(ArtistNativeToolKind.SET_DIRECTOR_STYLE, turn.toolCalls.first().tool)
 
         val emptyReasoningCompletion = """
             {
@@ -138,17 +140,20 @@ class AiNvidiaLiveFixesTest {
         """.trimIndent()
 
         var playRequested = false
+        var task = ArtistTaskState(originalRequest = "Storm Blade Anime", mainObjective = "Storm Blade Anime")
         for (raw in listOf(step1Json, step2Json, step3Json)) {
-            val turn = ExternalAiChatClient.parseFlexibleTurnResponse(raw, "NVIDIA · Nemotron 3.5 Lightning 30B", AiChatMode.DRAW)
+            val turn = FirebaseAiArtistProvider.parseStepJson(raw, "NVIDIA · Nemotron 3.5 Lightning 30B")
             assertFalse("Raw JSON must never leak into chat reply", turn.reply.trim().startsWith("{"))
             assertTrue(turn.toolCalls.isNotEmpty())
-            val out = AiToolExecutor.executeBatch(
+            val out = AiArtistNativeToolExecutor.executeBatch(
                 initialProject = project,
-                currentFrameIndex = 0,
-                activeLayerIndex = 0,
+                initialTask = task,
+                frameIndex = 0,
+                initialActiveLayerIndex = 0,
                 calls = turn.toolCalls,
             )
             project = out.updatedProject
+            task = out.updatedTask
             if (out.playbackCommand?.action == "PLAY") {
                 playRequested = true
             }
@@ -164,14 +169,14 @@ class AiNvidiaLiveFixesTest {
 
         // Also assert screenshot #4 JSON parses cleanly instead of leaking raw JSON
         val screenshot4Json = """{"thought":"Verified existing assets and layers; need to establish Act 1 opening sequence with cinematic Viking setting","intent":"ACT","done":false,"reply":"Let's build the opening shot of Act 1 - a cinematic aerial view of the Viking kingdom","tools":[{"tool":"DRAW_ARTWORK","layerName":"Act1_Ocean","elements":[{"shape":"LINE","colorHex":"#38BDF8","brushStyle":"PEN","filled":false,"strokeWidth":0.014,"opacity":1.0,"points":[{"x":0.2,"y":0.3},{"x":0.8,"y":0.7}]}]}]}"""
-        val s4Turn = ExternalAiChatClient.parseFlexibleTurnResponse(screenshot4Json, "NVIDIA · Nemotron 3 Nano Omni 30B", AiChatMode.DRAW)
+        val s4Turn = FirebaseAiArtistProvider.parseStepJson(screenshot4Json, "NVIDIA · Nemotron 3 Nano Omni 30B")
         assertEquals("Let's build the opening shot of Act 1 - a cinematic aerial view of the Viking kingdom", s4Turn.reply)
         assertEquals(1, s4Turn.toolCalls.size)
-        assertEquals(AiToolKind.DRAW_ARTWORK, s4Turn.toolCalls.first().tool)
+        assertEquals(ArtistNativeToolKind.DRAW_ELEMENTS, s4Turn.toolCalls.first().tool)
 
-        // Verify system prompt contains Japanese TV Anime craft guidance
-        val sysPrompt = ExternalAiChatClient.buildSystemPrompt(AiChatMode.DRAW, stepIndex = 1)
-        assertTrue(sysPrompt.contains("JAPANESE TV ANIME"))
+        // Verify system prompt contains anime craft guidance and backdrop tool
+        val sysPrompt = AiArtistSystemPrompts.STEP_SYSTEM_PROMPT
+        assertTrue(sysPrompt.contains("ARTISTIC QUALITY STANDARDS"))
         assertTrue(sysPrompt.contains("PAINT_ANIME_BACKDROP"))
     }
 }

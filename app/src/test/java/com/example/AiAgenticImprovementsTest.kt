@@ -1,18 +1,18 @@
 package com.example
 
-import com.example.ai.AiAgentQualityPolicy
-import com.example.ai.AiAnimationAgent
 import com.example.ai.AiAnimeBackdropEngine
 import com.example.ai.AiChatMode
 import com.example.ai.AiStudioMemoryManager
 import com.example.ai.AiStudioPropEngine
-import com.example.ai.AiToolCall
-import com.example.ai.AiToolEditorContext
-import com.example.ai.AiToolExecutor
-import com.example.ai.AiToolKind
-import com.example.ai.AiVectorElementSpec
-import com.example.ai.AiVectorPoint
-import com.example.ai.ExternalAiChatClient
+import com.example.ai.artist.AiArtistNativeToolExecutor
+import com.example.ai.artist.AiArtistQualityPolicy
+import com.example.ai.artist.AiToolEditorContext
+import com.example.ai.artist.ArtistElementSpec
+import com.example.ai.artist.ArtistNativeToolCall
+import com.example.ai.artist.ArtistNativeToolKind
+import com.example.ai.artist.ArtistPoint
+import com.example.ai.artist.ArtistTaskState
+import com.example.ai.artist.FirebaseAiArtistProvider
 import com.example.data.model.BrushStyle
 import com.example.data.model.FrameData
 import com.example.data.model.LayerData
@@ -84,30 +84,33 @@ class AiAgenticImprovementsTest {
         assertTrue("Inventory should include element label: $inv", inv.contains("parts=ball"))
     }
 
+    private fun dummyTask() = ArtistTaskState(originalRequest = "Test", mainObjective = "Test")
+
     @Test
     fun drawArtwork_staticPropSpansAllFramesAndSitsBetweenBackgroundAndForeground() {
         val project = makeBouncingBallProject()
-        val tableCall = AiToolCall(
-            tool = AiToolKind.DRAW_ARTWORK,
+        val tableCall = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
             layerName = "Wooden Table",
             applyToAllFrames = false, // intentionally omitted by AI
             insertAtBottom = false,   // intentionally omitted by AI
             elements = List(8) { idx ->
-                AiVectorElementSpec(
+                ArtistElementSpec(
                     shape = "RECT",
                     colorHex = "#8B5A2B",
                     filled = true,
                     points = listOf(
-                        AiVectorPoint(0.20f, 0.62f + idx * 0.01f),
-                        AiVectorPoint(0.80f, 0.66f + idx * 0.01f),
+                        ArtistPoint(0.20f, 0.62f + idx * 0.01f),
+                        ArtistPoint(0.80f, 0.66f + idx * 0.01f),
                     ),
                 )
             },
         )
-        val outcome = AiToolExecutor.executeBatch(
+        val outcome = AiArtistNativeToolExecutor.executeBatch(
             initialProject = project,
-            currentFrameIndex = 0,
-            activeLayerIndex = 1,
+            initialTask = dummyTask(),
+            frameIndex = 0,
+            initialActiveLayerIndex = 1,
             calls = listOf(tableCall),
         )
         val layers = outcome.updatedProject.layers
@@ -121,23 +124,24 @@ class AiAgenticImprovementsTest {
     @Test
     fun drawArtwork_staticPropWithInsertAtBottomStillStaysAboveBackground() {
         val project = makeBouncingBallProject()
-        val tableCall = AiToolCall(
-            tool = AiToolKind.DRAW_ARTWORK,
+        val tableCall = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
             layerName = "Table",
             insertAtBottom = true,
             elements = listOf(
-                AiVectorElementSpec(
+                ArtistElementSpec(
                     shape = "RECT",
                     colorHex = "#8B5A2B",
                     filled = true,
-                    points = listOf(AiVectorPoint(0.2f, 0.62f), AiVectorPoint(0.8f, 0.66f)),
+                    points = listOf(ArtistPoint(0.2f, 0.62f), ArtistPoint(0.8f, 0.66f)),
                 )
             ),
         )
-        val outcome = AiToolExecutor.executeBatch(
+        val outcome = AiArtistNativeToolExecutor.executeBatch(
             initialProject = project,
-            currentFrameIndex = 0,
-            activeLayerIndex = 1,
+            initialTask = dummyTask(),
+            frameIndex = 0,
+            initialActiveLayerIndex = 1,
             calls = listOf(tableCall),
         )
         assertEquals("Sky Background", outcome.updatedProject.layers[0].name)
@@ -148,26 +152,27 @@ class AiAgenticImprovementsTest {
     @Test
     fun transformLayerFrames_targetSurfaceYSeatsLowestBounceFrameAndKeepsTopInFrame() {
         val project = makeBouncingBallProject()
-        val alignCall = AiToolCall(
-            tool = AiToolKind.TRANSFORM_LAYER_FRAMES,
+        val alignCall = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.TRANSFORM_LAYER_FRAMES,
             layerName = "Bouncing Ball",
             targetSurfaceY = 0.62f,
         )
-        val outcome = AiToolExecutor.executeBatch(
+        val outcome = AiArtistNativeToolExecutor.executeBatch(
             initialProject = project,
-            currentFrameIndex = 0,
-            activeLayerIndex = 1,
+            initialTask = dummyTask(),
+            frameIndex = 0,
+            initialActiveLayerIndex = 1,
             calls = listOf(alignCall),
         )
-        assertTrue(outcome.badges.first().succeeded)
+        assertTrue(outcome.errors.isEmpty())
         val alignedBall = outcome.updatedProject.layers.first { it.name == "Bouncing Ball" }
-        val boundsAfter = alignedBall.frames.mapNotNull(AiAgentQualityPolicy::computeFrameWorldBounds)
+        val boundsAfter = alignedBall.frames.mapNotNull(AiArtistQualityPolicy::computeFrameWorldBounds)
         val lowestAfter = boundsAfter.maxOf { it.maxY }
         val highestAfter = boundsAfter.minOf { it.minY }
         assertEquals(0.62f, lowestAfter, 0.005f)
         assertTrue("Top of bounce should stay within 0.04 top margin, got $highestAfter", highestAfter >= 0.035f)
         // Confirm F3 (contact frame) lands right on 0.62f
-        val f3Bounds = AiAgentQualityPolicy.computeFrameWorldBounds(alignedBall.frames[2])
+        val f3Bounds = AiArtistQualityPolicy.computeFrameWorldBounds(alignedBall.frames[2])
         assertNotNull(f3Bounds)
         assertEquals(0.62f, f3Bounds!!.maxY, 0.005f)
     }
@@ -190,61 +195,63 @@ class AiAgenticImprovementsTest {
         val lockedLayer = shiftedBall.copy(name = "Locked Ball", isLocked = true)
         val project = ProjectData(title = "Test", fps = 12, frameCount = 2, layers = listOf(shiftedBall, lockedLayer))
 
-        val okOutcome = AiToolExecutor.executeBatch(
+        val okOutcome = AiArtistNativeToolExecutor.executeBatch(
             initialProject = project,
-            currentFrameIndex = 0,
-            activeLayerIndex = 0,
-            calls = listOf(AiToolCall(tool = AiToolKind.TRANSFORM_LAYER_FRAMES, layerName = "Hero Ball", targetSurfaceY = 0.60f)),
+            initialTask = dummyTask(),
+            frameIndex = 0,
+            initialActiveLayerIndex = 0,
+            calls = listOf(ArtistNativeToolCall(tool = ArtistNativeToolKind.TRANSFORM_LAYER_FRAMES, layerName = "Hero Ball", targetSurfaceY = 0.60f)),
         )
-        val maxY = okOutcome.updatedProject.layers[0].frames.mapNotNull(AiAgentQualityPolicy::computeFrameWorldBounds).maxOf { it.maxY }
+        val maxY = okOutcome.updatedProject.layers[0].frames.mapNotNull(AiArtistQualityPolicy::computeFrameWorldBounds).maxOf { it.maxY }
         assertEquals(0.60f, maxY, 0.005f)
 
-        val lockedOutcome = AiToolExecutor.executeBatch(
+        val lockedOutcome = AiArtistNativeToolExecutor.executeBatch(
             initialProject = project,
-            currentFrameIndex = 0,
-            activeLayerIndex = 1,
-            calls = listOf(AiToolCall(tool = AiToolKind.TRANSFORM_LAYER_FRAMES, layerName = "Locked Ball", targetSurfaceY = 0.60f)),
+            initialTask = dummyTask(),
+            frameIndex = 0,
+            initialActiveLayerIndex = 1,
+            calls = listOf(ArtistNativeToolCall(tool = ArtistNativeToolKind.TRANSFORM_LAYER_FRAMES, layerName = "Locked Ball", targetSurfaceY = 0.60f)),
         )
-        assertFalse(lockedOutcome.badges.first().succeeded)
+        assertTrue(lockedOutcome.errors.isNotEmpty())
     }
 
     @Test
     fun sparseDrawQualityGate_catchesSingleStrokeTableAndExemptsTextAndShadows() {
-        val sparseTable = AiToolCall(
-            tool = AiToolKind.DRAW_ARTWORK,
+        val sparseTable = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
             layerName = "Table",
             elements = listOf(
-                AiVectorElementSpec(
+                ArtistElementSpec(
                     shape = "LINE",
                     colorHex = "#8B5A2B",
-                    points = listOf(AiVectorPoint(0.2f, 0.6f), AiVectorPoint(0.8f, 0.6f)),
+                    points = listOf(ArtistPoint(0.2f, 0.6f), ArtistPoint(0.8f, 0.6f)),
                 )
             ),
         )
-        val textTitle = AiToolCall(
-            tool = AiToolKind.DRAW_ARTWORK,
+        val textTitle = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
             layerName = "Title",
             elements = listOf(
-                AiVectorElementSpec(shape = "TEXT", colorHex = "#FFFFFF", text = "Hi", points = listOf(AiVectorPoint(0.5f, 0.2f)))
+                ArtistElementSpec(shape = "TEXT", colorHex = "#FFFFFF", text = "Hi", points = listOf(ArtistPoint(0.5f, 0.2f)))
             ),
         )
-        val contactShadow = AiToolCall(
-            tool = AiToolKind.DRAW_ARTWORK,
+        val contactShadow = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
             layerName = "Contact Shadow",
             elements = listOf(
-                AiVectorElementSpec(shape = "OVAL", colorHex = "#000000", filled = true, points = listOf(AiVectorPoint(0.4f, 0.6f), AiVectorPoint(0.6f, 0.64f)))
+                ArtistElementSpec(shape = "OVAL", colorHex = "#000000", filled = true, points = listOf(ArtistPoint(0.4f, 0.6f), ArtistPoint(0.6f, 0.64f)))
             ),
         )
 
-        val sparse = AiAgentQualityPolicy.detectSparseDrawCalls(listOf(sparseTable, textTitle, contactShadow))
+        val sparse = AiArtistQualityPolicy.detectSparseDrawCalls(listOf(sparseTable, textTitle, contactShadow))
         assertEquals(1, sparse.size)
         assertEquals("Table", sparse.first().layerName)
 
-        val warnings = AiAgentQualityPolicy.buildSparseDrawWarnings(sparse)
+        val warnings = AiArtistQualityPolicy.buildSparseDrawWarnings(sparse)
         assertTrue(warnings.first().contains("QUALITY GATE FAILED"))
         assertTrue(warnings.first().contains("TRANSFORM_LAYER_FRAMES"))
         assertTrue(
-            AiAgentQualityPolicy.shouldForceContinueForQuality(
+            AiArtistQualityPolicy.shouldForceContinueForQuality(
                 sparseWarnings = warnings,
                 forcedRetriesSoFar = 0,
                 hasUserQuestion = false,
@@ -252,15 +259,15 @@ class AiAgenticImprovementsTest {
             )
         )
         assertFalse(
-            AiAgentQualityPolicy.shouldForceContinueForQuality(
+            AiArtistQualityPolicy.shouldForceContinueForQuality(
                 sparseWarnings = warnings,
-                forcedRetriesSoFar = AiAgentQualityPolicy.MAX_QUALITY_RETRIES,
+                forcedRetriesSoFar = AiArtistQualityPolicy.MAX_QUALITY_RETRIES,
                 hasUserQuestion = false,
                 chatMode = AiChatMode.DRAW,
             )
         )
         assertFalse(
-            AiAgentQualityPolicy.shouldForceContinueForQuality(
+            AiArtistQualityPolicy.shouldForceContinueForQuality(
                 sparseWarnings = warnings,
                 forcedRetriesSoFar = 0,
                 hasUserQuestion = false,
@@ -282,18 +289,14 @@ class AiAgenticImprovementsTest {
               ]
             }
         """.trimIndent()
-        val geminiParsed = AiAnimationAgent.parseAgentResponseJson(json, "test")
-        assertEquals(1, geminiParsed.toolCalls.size)
-        val c1 = geminiParsed.toolCalls.first()
-        assertEquals(AiToolKind.TRANSFORM_LAYER_FRAMES, c1.tool)
+        val parsed = FirebaseAiArtistProvider.parseStepJson(json, "test")
+        assertEquals(1, parsed.toolCalls.size)
+        val c1 = parsed.toolCalls.first()
+        assertEquals(ArtistNativeToolKind.TRANSFORM_LAYER_FRAMES, c1.tool)
         assertEquals("Bouncing Ball", c1.layerName)
-        assertEquals(0, c1.startFrame)
-        assertEquals(4, c1.endFrame)
+        assertEquals(0, c1.frameIndex)
+        assertEquals(4, c1.endFrameIndex)
         assertEquals(0.64f, c1.targetSurfaceY ?: -1f, 0.001f)
-
-        val extParsed = ExternalAiChatClient.parseFlexibleTurnResponse(json, "ext", AiChatMode.DRAW)
-        assertEquals(AiToolKind.TRANSFORM_LAYER_FRAMES, extParsed.toolCalls.first().tool)
-        assertEquals(0.64f, extParsed.toolCalls.first().targetSurfaceY ?: -1f, 0.001f)
     }
 
     @Test
@@ -301,19 +304,19 @@ class AiAgenticImprovementsTest {
         val emptyProj = ProjectData(title = "Empty", fps = 12, frameCount = 4, layers = listOf(LayerData(name = "Layer 1", frames = List(4) { FrameData() })))
         val artProj = makeBouncingBallProject()
 
-        assertFalse(AiAgentQualityPolicy.shouldAttachInitialCanvas(emptyProj, hasUserAttachment = false, hasVisionCapable = true))
-        assertFalse(AiAgentQualityPolicy.shouldAttachInitialCanvas(artProj, hasUserAttachment = true, hasVisionCapable = true))
-        assertFalse(AiAgentQualityPolicy.shouldAttachInitialCanvas(artProj, hasUserAttachment = false, hasVisionCapable = false))
-        assertTrue(AiAgentQualityPolicy.shouldAttachInitialCanvas(artProj, hasUserAttachment = false, hasVisionCapable = true))
+        assertFalse(AiArtistQualityPolicy.shouldAttachInitialCanvas(emptyProj, hasUserAttachment = false, hasVisionCapable = true))
+        assertFalse(AiArtistQualityPolicy.shouldAttachInitialCanvas(artProj, hasUserAttachment = true, hasVisionCapable = true))
+        assertFalse(AiArtistQualityPolicy.shouldAttachInitialCanvas(artProj, hasUserAttachment = false, hasVisionCapable = false))
+        assertTrue(AiArtistQualityPolicy.shouldAttachInitialCanvas(artProj, hasUserAttachment = false, hasVisionCapable = true))
     }
 
     @Test
     fun animatedLayerNamedWithTable_isNotPromotedToStaticProp() {
-        assertFalse(AiAgentQualityPolicy.isStaticPropOrBackdropLayer("Table Ball"))
-        assertFalse(AiAgentQualityPolicy.isStaticPropOrBackdropLayer("Bouncing Ball"))
-        assertTrue(AiAgentQualityPolicy.isStaticPropOrBackdropLayer("Table"))
-        assertTrue(AiAgentQualityPolicy.isStaticPropOrBackdropLayer("Wooden Desk"))
-        assertTrue(AiAgentQualityPolicy.isStaticPropOrBackdropLayer("Stage Platform"))
+        assertFalse(AiArtistQualityPolicy.isStaticPropOrBackdropLayer("Table Ball"))
+        assertFalse(AiArtistQualityPolicy.isStaticPropOrBackdropLayer("Bouncing Ball"))
+        assertTrue(AiArtistQualityPolicy.isStaticPropOrBackdropLayer("Table"))
+        assertTrue(AiArtistQualityPolicy.isStaticPropOrBackdropLayer("Wooden Desk"))
+        assertTrue(AiArtistQualityPolicy.isStaticPropOrBackdropLayer("Stage Platform"))
     }
 
     @Test
@@ -362,29 +365,30 @@ class AiAgenticImprovementsTest {
         )
         val project = ProjectData(title = "Bounce", fps = 12, frameCount = 5, layers = listOf(bgLayer, shiftedBallLayer))
 
-        val outcome = AiToolExecutor.executeBatch(
+        val outcome = AiArtistNativeToolExecutor.executeBatch(
             initialProject = project,
-            currentFrameIndex = 0,
-            activeLayerIndex = 1,
+            initialTask = dummyTask(),
+            frameIndex = 0,
+            initialActiveLayerIndex = 1,
             calls = listOf(
-                AiToolCall(
-                    tool = AiToolKind.PLACE_STUDIO_PROP,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.PLACE_STUDIO_PROP,
                     preset = "WOODEN_TABLE",
                     layerName = "Wooden Table",
-                    centerX = 0.50f,
-                    centerY = 0.66f,
+                    cameraCenterX = 0.50f,
+                    cameraCenterY = 0.66f,
                     scaleX = 0.58f,
                     alignLayerName = "Bouncing Ball",
                 )
             ),
         )
-        assertTrue(outcome.badges.first().succeeded)
+        assertTrue(outcome.errors.isEmpty())
         assertEquals(listOf("Sky Background", "Wooden Table", "Bouncing Ball"), outcome.updatedProject.layers.map { it.name })
         val tableLayer = outcome.updatedProject.layers[1]
         assertTrue("Table must span all 5 frames", tableLayer.frames.all { it.elements.size >= 14 })
 
         val alignedBall = outcome.updatedProject.layers[2]
-        val bounds = alignedBall.frames.mapNotNull(AiAgentQualityPolicy::computeFrameWorldBounds)
+        val bounds = alignedBall.frames.mapNotNull(AiArtistQualityPolicy::computeFrameWorldBounds)
         val lowestAfter = bounds.maxOf { it.maxY }
         val highestAfter = bounds.minOf { it.minY }
         val avgCenterX = bounds.map { it.centerX }.average().toFloat()
@@ -396,19 +400,20 @@ class AiAgenticImprovementsTest {
     @Test
     fun createSymbolAsset_capturesExistingLayerWithoutRepaintingAndPlaceAssetReusesIt() {
         val project = makeBouncingBallProject()
-        val saveCall = AiToolCall(
-            tool = AiToolKind.CREATE_SYMBOL_ASSET,
+        val saveCall = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.SAVE_TO_ASSET_LIBRARY,
             assetName = "Hero Ball",
             layerName = "Bouncing Ball",
             elements = emptyList(), // must capture real artwork from layer!
         )
-        val saveOutcome = AiToolExecutor.executeBatch(
+        val saveOutcome = AiArtistNativeToolExecutor.executeBatch(
             initialProject = project,
-            currentFrameIndex = 0,
-            activeLayerIndex = 1,
+            initialTask = dummyTask(),
+            frameIndex = 0,
+            initialActiveLayerIndex = 1,
             calls = listOf(saveCall),
         )
-        assertTrue(saveOutcome.badges.first().succeeded)
+        assertTrue(saveOutcome.errors.isEmpty())
         assertEquals(1, saveOutcome.newSymbols.size)
         val savedSymbol = saveOutcome.newSymbols.first()
         assertEquals("Hero Ball", savedSymbol.name)
@@ -416,29 +421,30 @@ class AiAgenticImprovementsTest {
         assertEquals(ShapeKind.OVAL, savedSymbol.elements.first().shapeKind)
         assertEquals(0xFFFF1F71L, savedSymbol.elements.first().colorArgb)
 
-        // Reuse the saved symbol onto a new layer at (0.72, 0.58) with offset test (centerX default + offsetX)
-        val placeCall = AiToolCall(
-            tool = AiToolKind.PLACE_ASSET_SYMBOL,
+        // Reuse the saved symbol onto a new layer at (0.72, 0.58) with offset test (cameraCenterX default + offsetX)
+        val placeCall = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.PLACE_ASSET_SYMBOL,
             assetName = "Hero Ball",
             layerName = "Ball Copy",
-            centerX = 0.50f,
-            centerY = 0.58f,
+            cameraCenterX = 0.50f,
+            cameraCenterY = 0.58f,
             offsetX = 0.22f,
             scaleX = 1.0f,
             scaleY = 1.0f,
             applyToAllFrames = true,
         )
-        val placeOutcome = AiToolExecutor.executeBatch(
+        val placeOutcome = AiArtistNativeToolExecutor.executeBatch(
             initialProject = saveOutcome.updatedProject,
-            currentFrameIndex = 0,
-            activeLayerIndex = 1,
+            initialTask = saveOutcome.updatedTask,
+            frameIndex = 0,
+            initialActiveLayerIndex = 1,
             calls = listOf(placeCall),
             editorContext = AiToolEditorContext(availableSymbols = listOf(savedSymbol)),
         )
-        assertTrue(placeOutcome.badges.first().succeeded)
+        assertTrue(placeOutcome.errors.isEmpty())
         val copyLayer = placeOutcome.updatedProject.layers.first { it.name == "Ball Copy" }
         assertTrue("Placed asset should populate all frames when applyToAllFrames=true", copyLayer.frames.all { it.elements.size == 1 })
-        val placedBounds = AiAgentQualityPolicy.computeFrameWorldBounds(copyLayer.frames[0])
+        val placedBounds = AiArtistQualityPolicy.computeFrameWorldBounds(copyLayer.frames[0])
         assertNotNull(placedBounds)
         // offsetX should NOT be double-applied: 0.50 + 0.22 = 0.72 (not 0.94!)
         assertEquals(0.72f, placedBounds!!.centerX, 0.01f)
@@ -481,23 +487,25 @@ class AiAgenticImprovementsTest {
         val project = ProjectData(title = "Cel Test", fps = 12, frameCount = 5, layers = listOf(bgLayer, strokeBall))
 
         // Attempt to cel-shade the backdrop -> must be skipped
-        val skipOutcome = AiToolExecutor.executeBatch(
+        val skipOutcome = AiArtistNativeToolExecutor.executeBatch(
             initialProject = project,
-            currentFrameIndex = 0,
-            activeLayerIndex = 0,
-            calls = listOf(AiToolCall(tool = AiToolKind.ADD_CEL_SHADE, layerName = "Dojo Background", preset = "DUAL_TONE")),
+            initialTask = dummyTask(),
+            frameIndex = 0,
+            initialActiveLayerIndex = 0,
+            calls = listOf(ArtistNativeToolCall(tool = ArtistNativeToolKind.ADD_CEL_SHADE, layerName = "Dojo Background", preset = "DUAL_TONE")),
         )
-        assertFalse(skipOutcome.badges.first().succeeded)
+        assertTrue(skipOutcome.errors.isNotEmpty())
         assertEquals(2, skipOutcome.updatedProject.layers.size)
 
         // Cel-shade the foreground ball explicitly by layerName even when activeLayerIndex is 0
-        val okOutcome = AiToolExecutor.executeBatch(
+        val okOutcome = AiArtistNativeToolExecutor.executeBatch(
             initialProject = project,
-            currentFrameIndex = 0,
-            activeLayerIndex = 0,
-            calls = listOf(AiToolCall(tool = AiToolKind.ADD_CEL_SHADE, layerName = "Bouncing Ball", preset = "DUAL_TONE")),
+            initialTask = dummyTask(),
+            frameIndex = 0,
+            initialActiveLayerIndex = 0,
+            calls = listOf(ArtistNativeToolCall(tool = ArtistNativeToolKind.ADD_CEL_SHADE, layerName = "Bouncing Ball", preset = "DUAL_TONE")),
         )
-        assertTrue(okOutcome.badges.first().succeeded)
+        assertTrue(okOutcome.errors.isEmpty())
         assertEquals(3, okOutcome.updatedProject.layers.size)
         assertEquals("Bouncing Ball", okOutcome.updatedProject.layers[1].name)
         assertTrue(okOutcome.updatedProject.layers[2].name.lowercase().contains("cel"))
@@ -505,36 +513,36 @@ class AiAgenticImprovementsTest {
 
     @Test
     fun wireframePropPolicy_catchesUnfilledWireframeAndFlatTableStrips() {
-        val wireframeTable = AiToolCall(
-            tool = AiToolKind.DRAW_ARTWORK,
+        val wireframeTable = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
             layerName = "Table",
             elements = List(6) { idx ->
-                AiVectorElementSpec(
+                ArtistElementSpec(
                     shape = "LINE",
                     colorHex = "#8B5A2B",
                     filled = false,
-                    points = listOf(AiVectorPoint(0.2f, 0.6f + idx * 0.03f), AiVectorPoint(0.8f, 0.6f + idx * 0.03f)),
+                    points = listOf(ArtistPoint(0.2f, 0.6f + idx * 0.03f), ArtistPoint(0.8f, 0.6f + idx * 0.03f)),
                 )
             },
         )
-        val flatTableStrip = AiToolCall(
-            tool = AiToolKind.DRAW_ARTWORK,
+        val flatTableStrip = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
             layerName = "Wooden Table",
             elements = List(4) {
-                AiVectorElementSpec(
+                ArtistElementSpec(
                     shape = "RECT",
                     colorHex = "#8B5A2B",
                     filled = true,
-                    points = listOf(AiVectorPoint(0.2f, 0.62f), AiVectorPoint(0.8f, 0.66f)),
+                    points = listOf(ArtistPoint(0.2f, 0.62f), ArtistPoint(0.8f, 0.66f)),
                 )
             },
         )
-        assertTrue(AiAgentQualityPolicy.isWireframePropDraw(wireframeTable))
-        assertTrue(AiAgentQualityPolicy.isWireframePropDraw(flatTableStrip))
+        assertTrue(AiArtistQualityPolicy.isWireframePropDraw(wireframeTable))
+        assertTrue(AiArtistQualityPolicy.isWireframePropDraw(flatTableStrip))
 
-        val sparse = AiAgentQualityPolicy.detectSparseDrawCalls(listOf(wireframeTable, flatTableStrip))
+        val sparse = AiArtistQualityPolicy.detectSparseDrawCalls(listOf(wireframeTable, flatTableStrip))
         assertEquals(2, sparse.size)
-        val warnings = AiAgentQualityPolicy.buildSparseDrawWarnings(sparse)
+        val warnings = AiArtistQualityPolicy.buildSparseDrawWarnings(sparse)
         assertTrue(warnings.all { it.contains("PLACE_STUDIO_PROP") && it.contains("DELETE_LAYER") })
     }
 
@@ -553,18 +561,11 @@ class AiAgenticImprovementsTest {
               ]
             }
         """.trimIndent()
-        val gemini = AiAnimationAgent.parseAgentResponseJson(json, "gemini-hydrogen")
-        assertEquals(3, gemini.toolCalls.size)
-        assertEquals(AiToolKind.PLACE_STUDIO_PROP, gemini.toolCalls[0].tool)
-        assertEquals("Ball", gemini.toolCalls[0].alignLayerName)
-        assertEquals(AiToolKind.CREATE_SYMBOL_ASSET, gemini.toolCalls[1].tool)
-        assertEquals(AiToolKind.PLACE_ASSET_SYMBOL, gemini.toolCalls[2].tool)
-
-        val ext = ExternalAiChatClient.parseFlexibleTurnResponse(json, "ext", AiChatMode.DRAW)
-        assertEquals(3, ext.toolCalls.size)
-        assertEquals(AiToolKind.PLACE_STUDIO_PROP, ext.toolCalls[0].tool)
-        assertEquals("Ball", ext.toolCalls[0].alignLayerName)
-        assertEquals(AiToolKind.CREATE_SYMBOL_ASSET, ext.toolCalls[1].tool)
-        assertEquals(AiToolKind.PLACE_ASSET_SYMBOL, ext.toolCalls[2].tool)
+        val parsed = FirebaseAiArtistProvider.parseStepJson(json, "gemini-hydrogen")
+        assertEquals(3, parsed.toolCalls.size)
+        assertEquals(ArtistNativeToolKind.PLACE_STUDIO_PROP, parsed.toolCalls[0].tool)
+        assertEquals("Ball", parsed.toolCalls[0].alignLayerName)
+        assertEquals(ArtistNativeToolKind.SAVE_TO_ASSET_LIBRARY, parsed.toolCalls[1].tool)
+        assertEquals(ArtistNativeToolKind.PLACE_ASSET_SYMBOL, parsed.toolCalls[2].tool)
     }
 }

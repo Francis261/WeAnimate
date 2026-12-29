@@ -445,7 +445,7 @@ fun AiDirectorChatPanel(
         if (!activeModelSupportsVision) attachFrame = false
     }
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.effectiveToolBlocks?.size, isThinking) {
+    LaunchedEffect(messages.size, messages.lastOrNull()?.toolBlocks?.size, isThinking) {
         val target = (messages.size + if (isThinking) 1 else 0).coerceAtLeast(1) - 1
         if (target >= 0 && messages.isNotEmpty()) {
             listState.animateScrollToItem(target)
@@ -825,7 +825,7 @@ fun AiDirectorChatPanel(
                 }
             }
 
-            val hasLiveRunningTool = messages.lastOrNull()?.effectiveToolBlocks?.any {
+            val hasLiveRunningTool = messages.lastOrNull()?.toolBlocks?.any {
                 it.status == AiToolCallStatus.RUNNING
             } == true
             val isPacingOrRetrying = thinkingLabel.contains("Retrying", ignoreCase = true) ||
@@ -1303,7 +1303,7 @@ private fun AiMessageBubble(
     }
 
     val isUser = message.role == AiChatRole.USER
-    val toolBlocks = message.effectiveToolBlocks
+    val toolBlocks = message.toolBlocks
 
     if (isUser) {
         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {

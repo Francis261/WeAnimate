@@ -1,19 +1,18 @@
 package com.example
 
-import com.example.ai.AiAnimationAgent
 import com.example.ai.AiAnimeBackdropEngine
-import com.example.ai.AiChatMode
 import com.example.ai.AiExhaustedRetriesException
 import com.example.ai.AiJsonRepair
 import com.example.ai.AiRequestPacer
 import com.example.ai.AiRetryEvent
 import com.example.ai.AiRetryPolicy
-import com.example.ai.AiToolCall
-import com.example.ai.AiToolExecutor
-import com.example.ai.AiToolKind
-import com.example.ai.AiVectorElementSpec
-import com.example.ai.AiVectorPoint
-import com.example.ai.ExternalAiChatClient
+import com.example.ai.artist.AiArtistNativeToolExecutor
+import com.example.ai.artist.ArtistElementSpec
+import com.example.ai.artist.ArtistNativeToolCall
+import com.example.ai.artist.ArtistNativeToolKind
+import com.example.ai.artist.ArtistPoint
+import com.example.ai.artist.ArtistTaskState
+import com.example.ai.artist.FirebaseAiArtistProvider
 import com.example.data.model.ProjectData
 import com.example.data.model.FrameData
 import com.example.data.model.LayerBlendMode
@@ -64,16 +63,15 @@ class AiRequestPacerAndRetryTest {
             [{"shape":"LINE","colorHex":"#38BDF8","brushStyle":"PEN","filled":false,"strokeWidth":0.014,"opacity":1.0,"points":[{"x":0.2,"y":0.3},{"x":0.8,"y":0.7}]}]}]
         """.trimIndent()
 
-        val parsed = ExternalAiChatClient.parseFlexibleTurnResponse(
-            rawText = brokenFromScreenshot,
+        val parsed = FirebaseAiArtistProvider.parseStepJson(
+            rawJson = brokenFromScreenshot,
             modelLabel = "NVIDIA · Nemotron 3 nano 30b",
-            chatMode = AiChatMode.DRAW,
         )
 
         assertEquals("ACT", parsed.intent)
-        assertFalse(parsed.isDone)
+        assertFalse(parsed.taskFinished)
         assertEquals(1, parsed.toolCalls.size)
-        assertEquals(AiToolKind.DRAW_ARTWORK, parsed.toolCalls.first().tool)
+        assertEquals(ArtistNativeToolKind.DRAW_ELEMENTS, parsed.toolCalls.first().tool)
         assertEquals("Act1_Ocean", parsed.toolCalls.first().layerName)
         assertFalse(AiJsonRepair.looksLikeJsonPayload(parsed.reply))
         assertTrue(parsed.reply.contains("Viking kingdom"))
@@ -88,23 +86,21 @@ class AiRequestPacerAndRetryTest {
             ```
         """.trimIndent()
 
-        val parsed = ExternalAiChatClient.parseFlexibleTurnResponse(
-            rawText = messy,
+        val parsed = FirebaseAiArtistProvider.parseStepJson(
+            rawJson = messy,
             modelLabel = "TestModel",
-            chatMode = AiChatMode.DRAW,
         )
 
         assertEquals(1, parsed.toolCalls.size)
-        assertEquals(AiToolKind.PAINT_ANIME_BACKDROP, parsed.toolCalls.first().tool)
+        assertEquals(ArtistNativeToolKind.PAINT_ANIME_BACKDROP, parsed.toolCalls.first().tool)
         assertEquals("Painted ocean backdrop.", parsed.reply)
     }
 
     @Test(expected = IllegalStateException::class)
-    fun parseFlexibleTurnResponse_throwsOnUnrecoverableJsonInsteadOfDumpingRawText() {
-        ExternalAiChatClient.parseFlexibleTurnResponse(
-            rawText = """{"thought":"corrupt","tools":[INVALID_TOKEN""",
+    fun parseStepJson_throwsOnUnrecoverableJsonInsteadOfDumpingRawText() {
+        FirebaseAiArtistProvider.parseStepJson(
+            rawJson = """{"thought":"corrupt","tools":[INVALID_TOKEN""",
             modelLabel = "TestModel",
-            chatMode = AiChatMode.DRAW,
         )
     }
 
@@ -244,59 +240,60 @@ class AiRequestPacerAndRetryTest {
 
     @Test
     fun toolExecutor_supportsBackdropHeldLayersBlendCameraAndNamedColors() {
-        assertEquals(0xFFFFE047L, AiToolExecutor.parseNamedOrHexColor("yellow"))
+        assertEquals(0xFFFFE047L, AiArtistNativeToolExecutor.parseNamedOrHexColor("yellow"))
 
         val project = sampleProject()
-        val outcome = AiToolExecutor.executeBatch(
+        val outcome = AiArtistNativeToolExecutor.executeBatch(
             initialProject = project,
-            currentFrameIndex = 0,
-            activeLayerIndex = 0,
+            initialTask = ArtistTaskState(originalRequest = "Backdrop", mainObjective = "Backdrop"),
+            frameIndex = 0,
+            initialActiveLayerIndex = 0,
             calls = listOf(
-                AiToolCall(
-                    tool = AiToolKind.PAINT_ANIME_BACKDROP,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.PAINT_ANIME_BACKDROP,
                     preset = "OCEAN_FJORD",
                     layerName = "Viking Sky BG",
                 ),
-                AiToolCall(
-                    tool = AiToolKind.DRAW_ARTWORK,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.DRAW_ELEMENTS,
                     layerName = "Rim Glow",
                     applyToAllFrames = true,
                     insertAtBottom = false,
                     blendMode = "MULTIPLY",
                     opacity = 0.65f,
                     elements = listOf(
-                        AiVectorElementSpec(
+                        ArtistElementSpec(
                             shape = "OVAL",
                             colorHex = "#282048",
                             filled = true,
-                            points = listOf(AiVectorPoint(0.2f, 0.2f), AiVectorPoint(0.8f, 0.8f)),
+                            points = listOf(ArtistPoint(0.2f, 0.2f), ArtistPoint(0.8f, 0.8f)),
                         )
                     ),
                 ),
-                AiToolCall(
-                    tool = AiToolKind.ADD_CAMERA_KEYFRAME,
-                    startFrame = 0,
-                    zoom = 1.0f,
-                    centerX = 0.5f,
-                    centerY = 0.5f,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.SET_CAMERA_KEYFRAME,
+                    frameIndex = 0,
+                    cameraZoom = 1.0f,
+                    cameraCenterX = 0.5f,
+                    cameraCenterY = 0.5f,
                 ),
-                AiToolCall(
-                    tool = AiToolKind.ADD_CAMERA_KEYFRAME,
-                    startFrame = 5,
-                    zoom = 1.35f,
-                    centerX = 0.52f,
-                    centerY = 0.44f,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.SET_CAMERA_KEYFRAME,
+                    frameIndex = 5,
+                    cameraZoom = 1.35f,
+                    cameraCenterX = 0.52f,
+                    cameraCenterY = 0.44f,
                 ),
-                AiToolCall(
-                    tool = AiToolKind.COPY_FRAME_TO_ALL,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.COPY_FRAME_ELEMENTS,
                     layerName = "Hero",
-                    startFrame = 0,
+                    frameIndex = 0,
                 ),
-                AiToolCall(
-                    tool = AiToolKind.SET_LAYER_PROPERTIES,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.SET_LAYER_PROPS,
                     layerName = "Rim Glow",
                     clipToBelow = true,
-                    zOrder = "BOTTOM",
+                    layerIndex = 0,
                     opacity = 0.5f,
                     blendMode = "SCREEN",
                 ),
@@ -305,7 +302,7 @@ class AiRequestPacerAndRetryTest {
 
         val updated = outcome.updatedProject
         assertEquals(3, updated.layers.size)
-        // Rim Glow was moved to bottom via SET_LAYER_PROPERTIES
+        // Rim Glow was moved to bottom via SET_LAYER_PROPS
         assertEquals("Rim Glow", updated.layers.first().name)
         assertTrue(updated.layers.first().clipToLayerBelow)
         assertEquals(LayerBlendMode.SCREEN, updated.layers.first().blendMode)
@@ -324,7 +321,7 @@ class AiRequestPacerAndRetryTest {
     }
 
     @Test
-    fun parseAgentResponseJson_parsesNewFieldsAndAliases() {
+    fun parseStepJson_parsesNewFieldsAndAliases() {
         val json = """
             {
               "thought":"Checking existing layers before creating camera move and backdrop",
@@ -341,18 +338,18 @@ class AiRequestPacerAndRetryTest {
             }
         """.trimIndent()
 
-        val result = AiAnimationAgent.parseAgentResponseJson(json, modelLabel = "TestModel")
+        val result = FirebaseAiArtistProvider.parseStepJson(json, modelLabel = "TestModel")
         assertEquals(5, result.toolCalls.size)
-        assertEquals(AiToolKind.PAINT_ANIME_BACKDROP, result.toolCalls[0].tool)
-        assertEquals(AiToolKind.ADD_CAMERA_KEYFRAME, result.toolCalls[1].tool)
-        assertEquals(1.4f, result.toolCalls[1].zoom, 0.01f)
-        assertEquals(0.48f, result.toolCalls[1].centerX, 0.01f)
-        assertEquals(0.45f, result.toolCalls[1].centerY, 0.01f)
-        assertEquals(AiToolKind.COPY_FRAME_TO_ALL, result.toolCalls[2].tool)
-        assertEquals(AiToolKind.SET_LAYER_PROPERTIES, result.toolCalls[3].tool)
+        assertEquals(ArtistNativeToolKind.PAINT_ANIME_BACKDROP, result.toolCalls[0].tool)
+        assertEquals(ArtistNativeToolKind.SET_CAMERA_KEYFRAME, result.toolCalls[1].tool)
+        assertEquals(1.4f, result.toolCalls[1].cameraZoom, 0.01f)
+        assertEquals(0.48f, result.toolCalls[1].cameraCenterX, 0.01f)
+        assertEquals(0.45f, result.toolCalls[1].cameraCenterY, 0.01f)
+        assertEquals(ArtistNativeToolKind.COPY_FRAME_ELEMENTS, result.toolCalls[2].tool)
+        assertEquals(ArtistNativeToolKind.SET_LAYER_PROPS, result.toolCalls[3].tool)
         assertEquals("MULTIPLY", result.toolCalls[3].blendMode)
-        assertTrue(result.toolCalls[3].clipToBelow)
-        assertEquals("BOTTOM", result.toolCalls[3].zOrder)
+        assertEquals(true, result.toolCalls[3].clipToBelow)
+        assertEquals(0, result.toolCalls[3].layerIndex)
         assertTrue(result.toolCalls[4].applyToAllFrames)
         assertTrue(result.toolCalls[4].insertAtBottom)
         assertEquals("SCREEN", result.toolCalls[4].blendMode)

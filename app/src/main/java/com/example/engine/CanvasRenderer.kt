@@ -132,6 +132,37 @@ object CanvasRenderer {
         }.getOrNull()
     }
 
+    private val maxCachedPaths = 256
+    private val smoothPathCache = object : LinkedHashMap<String, Path>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Path>?): Boolean =
+            size > maxCachedPaths
+    }
+
+    private fun getCachedPath(
+        el: StrokeElement,
+        width: Float,
+        height: Float,
+        closed: Boolean,
+        filled: Boolean,
+    ): Path {
+        val pts = el.points
+        val f = pts.firstOrNull()
+        val l = pts.lastOrNull()
+        val key = "${el.id}|${pts.size}|${closed}|${filled}|${width.toInt()}x${height.toInt()}|${((f?.x ?: 0f) * 1000).toInt()},${((f?.y ?: 0f) * 1000).toInt()}|${((l?.x ?: 0f) * 1000).toInt()},${((l?.y ?: 0f) * 1000).toInt()}"
+        synchronized(smoothPathCache) {
+            smoothPathCache[key]?.let { return it }
+        }
+        val built = if (filled) {
+            BrushStampRenderer.buildFilledPath(pts, width, height)
+        } else {
+            BrushStampRenderer.buildSmoothPath(pts, width, height, closed)
+        }
+        synchronized(smoothPathCache) {
+            smoothPathCache[key] = built
+        }
+        return built
+    }
+
     fun expandWithSymmetry(element: StrokeElement, symmetry: SymmetryMode): List<StrokeElement> {
         if (symmetry == SymmetryMode.OFF || element.fillColorArgb != null || element.fillBitmapPath != null || element.textContent != null) {
             return listOf(element)
@@ -139,7 +170,9 @@ object CanvasRenderer {
         val out = mutableListOf(element)
         fun mirrorPts(mx: Boolean, my: Boolean): StrokeElement {
             val mirrored = element.points.map { p ->
-                NormalizedPoint(if (mx) 1f - p.x else p.x, if (my) 1f - p.y else p.y, p.pressure)
+                p.mapCoordinates { px, py ->
+                    (if (mx) 1f - px else px) to (if (my) 1f - py else py)
+                }
             }
             return element.copy(id = UUID.randomUUID().toString(), points = mirrored)
         }
@@ -2273,27 +2306,53 @@ object CanvasRenderer {
 
         if (el.fillColorArgb != null) {
             if (!isOnionTint) {
+                val isVectorPolygon = el.points.size >= 3 && (el.isClosedPath || el.shapeFilled)
+                val targetPath = if (isVectorPolygon) {
+                    getCachedPath(el, width, height, closed = true, filled = true)
+                } else null
                 val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     style = Paint.Style.FILL
                     val endCol = el.gradientEndColorArgb
                     if (endCol != null && el.gradientStyle != GradientStyle.NONE) {
-                        shader = if (el.gradientStyle == GradientStyle.RADIAL) {
-                            RadialGradient(
-                                width * 0.5f, height * 0.5f, maxOf(width, height) * 0.65f,
-                                el.fillColorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP,
-                            )
+                        if (targetPath != null) {
+                            val b = RectF()
+                            targetPath.computeBounds(b, true)
+                            val bw = (b.width()).coerceAtLeast(1f)
+                            val bh = (b.height()).coerceAtLeast(1f)
+                            shader = if (el.gradientStyle == GradientStyle.RADIAL) {
+                                RadialGradient(
+                                    b.centerX(), b.centerY(), maxOf(bw, bh) * 0.6f,
+                                    el.fillColorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP,
+                                )
+                            } else {
+                                LinearGradient(
+                                    b.left, b.top, b.left, b.bottom,
+                                    el.fillColorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP,
+                                )
+                            }
                         } else {
-                            LinearGradient(
-                                0f, 0f, 0f, height,
-                                el.fillColorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP,
-                            )
+                            shader = if (el.gradientStyle == GradientStyle.RADIAL) {
+                                RadialGradient(
+                                    width * 0.5f, height * 0.5f, maxOf(width, height) * 0.65f,
+                                    el.fillColorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP,
+                                )
+                            } else {
+                                LinearGradient(
+                                    0f, 0f, 0f, height,
+                                    el.fillColorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP,
+                                )
+                            }
                         }
                     } else {
                         color = el.fillColorArgb.toInt()
                     }
                     alpha = (el.opacity.coerceIn(0f, 1f) * 255f).toInt()
                 }
-                canvas.drawRect(0f, 0f, width, height, fillPaint)
+                if (targetPath != null) {
+                    canvas.drawPath(targetPath, fillPaint)
+                } else {
+                    canvas.drawRect(0f, 0f, width, height, fillPaint)
+                }
             }
             return
         }
@@ -2351,29 +2410,31 @@ object CanvasRenderer {
             return
         }
 
-        // Filled freehand polygon (e.g. perspective tabletops, Lasso cut-outs, cel-shaded planes)
+        // Filled freehand / cubic Bézier closed contour (cel-shaded planes, hair shapes, outfits, lasso cut-outs)
         if (el.shapeFilled && el.shapeKind == null && !el.isEraser && el.points.size >= 3) {
             var pMinX = Float.POSITIVE_INFINITY
             var pMinY = Float.POSITIVE_INFINITY
             var pMaxX = Float.NEGATIVE_INFINITY
             var pMaxY = Float.NEGATIVE_INFINITY
-            val polyPath = Path().apply {
-                fillType = Path.FillType.EVEN_ODD
-                val x0 = el.points[0].x * width
-                val y0 = el.points[0].y * height
-                pMinX = x0; pMaxX = x0; pMinY = y0; pMaxY = y0
-                moveTo(x0, y0)
-                for (i in 1 until el.points.size) {
-                    val xi = el.points[i].x * width
-                    val yi = el.points[i].y * height
-                    if (xi < pMinX) pMinX = xi
-                    if (xi > pMaxX) pMaxX = xi
-                    if (yi < pMinY) pMinY = yi
-                    if (yi > pMaxY) pMaxY = yi
-                    lineTo(xi, yi)
+            for (pt in el.points) {
+                val xi = pt.x * width
+                val yi = pt.y * height
+                if (xi < pMinX) pMinX = xi
+                if (xi > pMaxX) pMaxX = xi
+                if (yi < pMinY) pMinY = yi
+                if (yi > pMaxY) pMaxY = yi
+                if (pt.hasInHandle) {
+                    val hx = pt.inHandleX!! * width; val hy = pt.inHandleY!! * height
+                    if (hx < pMinX) pMinX = hx; if (hx > pMaxX) pMaxX = hx
+                    if (hy < pMinY) pMinY = hy; if (hy > pMaxY) pMaxY = hy
                 }
-                close()
+                if (pt.hasOutHandle) {
+                    val hx = pt.outHandleX!! * width; val hy = pt.outHandleY!! * height
+                    if (hx < pMinX) pMinX = hx; if (hx > pMaxX) pMaxX = hx
+                    if (hy < pMinY) pMinY = hy; if (hy > pMaxY) pMaxY = hy
+                }
             }
+            val polyPath = getCachedPath(el, width, height, closed = true, filled = true)
             val fillPaint = Paint(paint).apply {
                 style = Paint.Style.FILL
                 val endCol = el.gradientEndColorArgb
@@ -2400,7 +2461,7 @@ object CanvasRenderer {
                 canvas.drawCircle(pt.x * width, pt.y * height, strokePx * pt.pressure * 0.7f, dotPaint)
                 return
             }
-            val path = BrushStampRenderer.buildSmoothPath(el.points, width, height)
+            val path = getCachedPath(el, width, height, closed = el.isClosedPath, filled = false)
             canvas.drawPath(path, paint)
             return
         }

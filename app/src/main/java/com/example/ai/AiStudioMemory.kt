@@ -306,13 +306,6 @@ object AiStudioMemoryManager {
                         else -> Unit
                     }
                 }
-                msg.toolBadges.forEach { badge ->
-                    if (badge.succeeded) {
-                        addUniqueCapped(achieved, "${badge.title}${if (badge.detail.isNotBlank()) " (${badge.detail})" else ""}".take(110))
-                    } else {
-                        addUniqueCapped(issues, "${badge.title}: ${badge.detail}".take(110))
-                    }
-                }
                 msg.planCard?.let { plan ->
                     addUniqueCapped(decisions, "Plan: ${plan.objective}".take(110))
                     if (plan.styleNotes.isNotBlank()) addUniqueCapped(styleFacts, plan.styleNotes.take(110))
@@ -490,7 +483,7 @@ object AiStudioMemoryManager {
                 if (hasImg) add("image")
                 if (layer.blendMode.name != "NORMAL") add(layer.blendMode.name)
             }
-            val activeBounds = frame?.let(AiAgentQualityPolicy::computeFrameWorldBounds)
+            val activeBounds = frame?.let(com.example.ai.artist.AiArtistQualityPolicy::computeFrameWorldBounds)
             val bboxNote = activeBounds?.let { b ->
                 ", bbox=x[${"%.2f".format(b.minX)}..${"%.2f".format(b.maxX)}],y[${"%.2f".format(b.minY)}..${"%.2f".format(b.maxY)}]"
             }.orEmpty()
@@ -507,7 +500,7 @@ object AiStudioMemoryManager {
                 ?.let { ", parts=$it" }
                 .orEmpty()
             val frameBounds = layer.frames.mapIndexedNotNull { fIdx, f ->
-                AiAgentQualityPolicy.computeFrameWorldBounds(f)?.let { fIdx to it }
+                com.example.ai.artist.AiArtistQualityPolicy.computeFrameWorldBounds(f)?.let { fIdx to it }
             }
             val motionNote = if (frameBounds.size >= 2) {
                 val lowest = frameBounds.maxByOrNull { it.second.maxY }

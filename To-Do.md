@@ -470,3 +470,70 @@ Fixed every root cause observed in the user's Gemini Hydrogen screenshot (blurry
 
 - **Honest note:** Live visual confirmation with Gemini Hydrogen in the streaming emulator is still needed because this container has no Android emulator or ADB.
 
+---
+
+## Master Engineering Directive Implementation Report — 2026-12-29
+
+Upgraded WeAnimate's native drawing, stroke/Bézier, AI artist, character identity, animation, inspection, QC, export, and caching pipelines so both AI agent systems share one editable vector architecture (no raster flattening).
+
+- **Unified drawing contract & backward-compatible persistence:**
+  - `app/src/main/java/com/example/data/model/AnimationModels.kt` — added optional cubic Bézier handles (`inHandleX/Y`, `outHandleX/Y`), handle helpers, `mapCoordinates`, and `translated` on `NormalizedPoint`; `isClosedPath`, `creationSource`, and `createdAtMs` on `StrokeElement`; and `characters: List<CharacterIdentity> = emptyList()` on `ProjectData`.
+  - `app/src/main/java/com/example/data/model/CharacterIdentityModels.kt` (new) — added `AnimeStyleProfile` (7 concrete anime profiles using existing `BrushStyle` enums), `CharacterTurnaroundView` (4 views), `CharacterExpressionSpec`, `CharacterProportions`, `CharacterColorPalette`, `CharacterIdentity` (default 6 expressions/poses + 24 part IDs), and `AnimeConstructionGuideEngine` (hideable native cubic Bézier guides + `cubicEllipsePoints`).
+  - `app/src/main/java/com/example/data/model/StudioRoadmapJsonSerializer.kt` & `AnimationJsonSerializer.kt` — persisted `characters`, Bézier handles (`bih`), `isClosedPath` (`cls`), `creationSource` (`cs`), and `createdAtMs` (`cat`) with full legacy JSON backward compatibility.
+- **Professional stroke engine, transforms, export & rendering cache:**
+  - `app/src/main/java/com/example/engine/BrushStampRenderer.kt` & `BrushEngine.kt` — true `Path.cubicTo` + closed-path `buildSmoothPath`/`buildFilledPath`, cubic polyline sampling with pressure interpolation, pressure-driven opacity on sensitive brushes, and closed-path taper handling.
+  - `app/src/main/java/com/example/engine/CanvasRenderer.kt` — added bounded LRU `Path` cache (`maxCachedPaths = 256`), preserved `pointId` and mirrored Bézier handles in `expandWithSymmetry`, upgraded filled freehand contours to cubic Bézier closed paths with handle bounds, and routed eraser paths through the cache.
+  - `app/src/main/java/com/example/engine/PathEditEngine.kt` — preserved/translated/transformed cubic Bézier handles across `movePoint`, `smoothPoints`, `transformSegment`, and added `setHandles`.
+  - `app/src/main/java/com/example/engine/SvgAndGameExportEngine.kt` — exported real SVG cubic Bézier `C` commands, `Z` close, and `fill="..." fill-rule="evenodd"`.
+- **AI unification, parameter parsing, prompts & inspection modes:**
+  - `app/src/main/java/com/example/ai/AiAgentModels.kt` & `AiAnimationAgent.kt` — added optional Bézier handles, `fillHex`, `smoothCurve` (default `false` to preserve exact 1:1 point counts for legacy Chat Agent callers), `isClosedPath`, `groupTag`, and semantic IDs on `AiVectorElementSpec`; delegated `toStrokeElement` directly to `AiArtistNativeToolExecutor.toNativeStrokeElement(..., creationSource = "ai_agent")`.
+  - `app/src/main/java/com/example/ai/artist/AiArtistModels.kt`, `AiArtistProviders.kt`, `AiArtistNativeToolExecutor.kt`, `AiArtistExtendedToolOps.kt`, `AiArtistSystemPrompts.kt` — added `LINE_ART`, `COLOR_PASS`, and `CHARACTER_ONLY` inspection modes (10 total); fixed dropped tool params (`confirmed`, `operationId`, `pathEditMode`, `pointIndex`, `endPointIndex`, `targetX/Y`, `tolerance`, `annotationText`, `annotationId`, `skeletonName`, `ikTargetName`, `clipName`, `clipActionType`), per-point `pressure`, Bézier handles, `isClosedPath`, `BrushTuning`, and semantic IDs; updated `TRANSFORM_ELEMENTS`, `DUPLICATE_ELEMENTS`, and `PLACE_ASSET_SYMBOL` to use `p.mapCoordinates`; interpolated `pressure` in `catmullRomSmooth`.
+  - `app/src/main/java/com/example/ai/artist/AiStudioInspector.kt` & `app/src/main/java/com/example/viewmodel/EditorViewModelAiArtistOps.kt` — implemented `LINE_ART`, `COLOR_PASS`, and `CHARACTER_ONLY` rendering modes and updated exhaustive `when` labels.
+- **Animation, QC & benchmark suite:**
+  - `app/src/main/java/com/example/engine/MotionAnalysisEngine.kt` — added `FightBeat` (7 beats), `createFightSequenceClip`, and `generateFightSequencePoseKeyframes` for attacker and defender arcs.
+  - `app/src/main/java/com/example/engine/AnimationQcEngine.kt` — added `GEOMETRY`, `PROPORTION`, and `OVERLAP` categories, `targetElementIds`, `technicalPassed`, `artisticPassed`, `invalidGeometryCount`, and `duplicateStrokeCount` (NaN/Inf, degenerate paths, out-of-canvas bounds, duplicates, `eye_left`/`eye_right` overlap, and >28% cross-frame character height drift).
+  - `app/src/main/java/com/example/ai/artist/AiStudioSceneBuilders.kt` (new) — deterministic editable native vector scene builders for Tests A–E.
+  - `app/src/test/java/com/example/AiMasterBenchmarkSuiteTest.kt` (new) — 10 JVM/Robolectric tests: `unification_bothAiSystemsSharePressureBezierTuningAndSemanticIds`, `providerParser_preservesRoadmapParamsPressureBezierAndAllInspectionModes`, `transformsSymmetryAndSvgExport_preservePointIdsBezierHandlesAndFills`, `benchmarkA_animeWarriorFullBody_layersBezierPressureStyleAndInspectionModes`, `benchmarkB_characterModelSheet_fourViewsConsistentIdentityAndRoundTrip`, `benchmarkC_loopingWalkCycle_smoothSeamlessAndValidQc`, `benchmarkD_twoCharacterFightSequence_allSevenBeatsAndDualRigs`, `benchmarkE_rainyJapaneseNightStreet_depthLayersPerspectiveAndReflections`, `benchmarkF_selfCorrection_detectsInjectedErrorsFixesTargetedIdsAndPreservesUnrelatedArt`, and `jsonMigration_legacyProjectWithoutNewFieldsLoadsCleanly`.
+
+- **Exact verification commands & results:**
+  - `compile_applet` → `Build succeeded - the applet is compiled`
+  - `./gradlew :app:testDebugUnitTest --console=plain` → `BUILD SUCCESSFUL in 41s` (`SUITES=47 TESTS=317 FAILS=0 ERRORS=0 SKIPPED=2` — skipped are env-gated live NVIDIA & OpenRouter tests; all 10 `AiMasterBenchmarkSuiteTest` tests and previously failing legacy tests `AiInteractiveHumanParityTest` and `ExampleUnitTest` pass)
+
+- **Honest limitations & unverified items:**
+  - Benchmarks A–E validate deterministic native vector builders, geometry, serialization, inspection modes, rigging, and QC under Robolectric JVM—not free-form live LLM artistic quality.
+  - No physical Android device, GPU emulator, or ADB exists in this container, so real-device rendering fidelity, frame-time/memory profiling, and live external provider visual outputs remain unverified here.
+
+---
+
+## Unified Single AI Animator Consolidation Report — 2026-12-29
+
+Consolidated WeAnimate onto **ONE AI Animator only** — **Native AI Artist** (`com.example.ai.artist.*`) — with zero dual drawing systems and zero legacy fallbacks.
+
+- **Retired legacy implementation (completely deleted; zero references across `app/src/`):**
+  - `AiAnimationAgent`, `AiToolExecutor`, `AiAgentQualityPolicy`, `AiInteractiveToolOps`, `AiAgentModels`, and legacy `runDirectorTurn` / `buildSystemPrompt` / `parseFlexibleTurnResponse` in `ExternalAiChatClient.kt`.
+  - Verified via `grep -rnE "AiAnimationAgent|AiToolExecutor|AiAgentQualityPolicy|AiInteractiveToolOps|AiAgentModels|AiToolKind|AiToolCall\b|AiToolExecutionBadge|AiAgentTurnResult|toolBadges|effectiveToolBlocks|runDirectorTurn|parseFlexibleTurnResponse|buildSystemPrompt" app/src/` → `ZERO_HITS`.
+
+- **Single unified execution pipeline:**
+  - `User instruction → Unified AI Animator (EditorViewModelAiArtistOps) → AiArtistProvider (Firebase / External OpenAI-compatible / Anthropic) → AiArtistNativeToolExecutor (Core + Interactive + Extended + SceneAndProp + Roadmap) → Native Drawing Engine (ProjectData / LayerData / StrokeElement) → Visual Inspection (AiStudioInspector + AiVideoReviewEngine) → Critique / QC Gate & Self-Correction`.
+
+- **Screenshot bugs resolved:**
+  - Gemini 4 Hydrogen `"constraint has too much branching for serving"`: switched Firebase AI Artist JSON mode to `responseMimeType = "application/json"` without over-branching `responseSchema`.
+  - Raw JSON leaked into chat bubble (`{"thought":...,"tools":[{"tool":"DRAW_ARTWORK",...}]}`): routed through `resolveToolKindAlias`, `AiJsonRepair.extractAndRepairJsonObject`, strict bare-token validation (`hasInvalidBareJsonToken` in `AiArtistProviders.kt`), and retired the dual legacy chat loop.
+
+- **Migrated capabilities & real bugs fixed during test verification:**
+  - `app/src/main/java/com/example/ai/artist/AiArtistProviders.kt` — expanded `resolveToolKindAlias` (`ANIME_BACKDROP`, `ADD_CAMERA`, `HOLD_FRAME`, `SET_LAYER`, `REMOVE_LAYER`, `SET_LAYER_NAME`, `COPY_FRAME`, `COLOR_GRADE`, `SET_DURATION`, `WATCH_VIDEO`, `ALIGN_LAYER`, `ADD_TABLE`/`ADD_PROP`, `REUSE_ASSET`/`PLACE_ASSET`, etc.), `zOrder == "BOTTOM"` → `layerIndex = 0`, flat FX keys → `ArtistFxSpec`, `askUser` question-card handling, and `hasInvalidBareJsonToken` rejecting corrupt unquoted tokens that `org.json` silently accepts as strings.
+  - `app/src/main/java/com/example/ai/artist/AiArtistNativeToolExecutor.kt` — `SET_LAYER_PROPS` reorders layers when `call.layerIndex` is specified; `SET_DIRECTOR_STYLE` falls back to `gradientBottomHex`; `SET_PALETTE` uses `assetName` fallback and populates `ctx.newPalettes` (previously always empty); `ADD_CEL_SHADE` records skipped empty/backdrop layers in `ctx.errors` so the AI receives honest feedback.
+  - `app/src/main/java/com/example/ai/artist/AiArtistExtendedToolOps.kt` — `ADD_KEYFRAME` falls back `frameLabel` to `assetName`; `ADD_SCENE` falls back `sceneName` to `assetName`, `colorHex` to `gradientBottomHex`, and honors `durationFrames` instead of hardcoded `4`; `PLACE_ASSET_SYMBOL` always applies `offsetX`/`offsetY` relative to `cameraCenterX`/`cameraCenterY` (previously dropped `offsetX` when `cameraCenterY != 0.5f`).
+  - `app/src/main/java/com/example/ai/artist/AiArtistSceneAndPropOps.kt` — aligned `AiVideoReviewRequest` constructor args.
+  - `app/src/test/java/com/example/AiInteractiveHumanParityTest.kt` — passed `smoothCurve = false` when asserting exact 3-point stylus pressure preservation (matching `ArtistElementSpec`'s organic Catmull-Rom smoothing default) and removed unnecessary `!!`.
+  - Migrated all 13 unit/Robolectric test files onto unified Native AI Artist APIs.
+
+- **Exact verification commands & results:**
+  - `compile_applet` → `Build succeeded - the applet is compiled`
+  - `./gradlew :app:testDebugUnitTest --console=plain` → `BUILD SUCCESSFUL in 41s`
+  - XML totals: `SUITES=47 TESTS=317 FAILS=0 ERRORS=0 SKIPPED=2` (skipped are env-gated live NVIDIA & OpenRouter tests)
+  - Token leak check (`grep -rn "nvapi-" app/src/ To-Do.md`) → `NO_TOKEN_LEAKS`
+
+- **Honest limitations:**
+  - No Android emulator, physical device, or ADB exists in this build container, so streaming-emulator UI interaction, GPU rendering fidelity, and hardware profiling remain unverified here.
+  - Live external LLM artistic quality (including Gemini 4 Hydrogen and NVIDIA/OpenRouter creative runs) was not re-executed live after this refactor in this container.

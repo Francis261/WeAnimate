@@ -1,0 +1,471 @@
+package com.example.ai.artist
+
+import com.example.ai.AiAnimeBackdropEngine
+import com.example.ai.AiArtStylePreset
+import com.example.ai.AiImageQuality
+import com.example.ai.AiMediaMode
+import com.example.ai.AiMotionPreset
+import com.example.ai.AiStudioPropEngine
+import com.example.ai.AiVideoReviewRequest
+import com.example.ai.AiVideoReviewScope
+import com.example.data.model.FrameData
+import com.example.data.model.FrameTag
+import com.example.data.model.LayerBlendMode
+import com.example.data.model.LayerData
+import com.example.data.model.LayerTransform
+import com.example.data.model.NormalizedPoint
+import java.util.UUID
+
+data class AiMediaRequest(
+    val prompt: String,
+    val layerName: String = "",
+    val mediaMode: AiMediaMode = AiMediaMode.BACKGROUND,
+    val quality: AiImageQuality = AiImageQuality.FAST,
+    val artStyle: AiArtStylePreset = AiArtStylePreset.ANIME_CEL,
+    val motion: AiMotionPreset = AiMotionPreset.CUSTOM,
+    val spriteFrames: Int = 4,
+    val removeBg: Boolean = true,
+)
+
+/**
+ * Migrated studio scene, backdrop, prop, production, timeline, video review, and media asset
+ * handlers executed inside the single unified Native AI Artist pipeline.
+ */
+internal object AiArtistSceneAndPropOps {
+
+    fun execute(ctx: ArtistExecContext, call: ArtistNativeToolCall, fi: Int): Boolean = when (call.tool) {
+        ArtistNativeToolKind.PAINT_ANIME_BACKDROP -> {
+            val requestedPreset = call.preset.ifBlank { call.prompt.ifBlank { call.layerName } }
+            val (resolvedPreset, elements) = AiAnimeBackdropEngine.generateBackdrop(
+                preset = requestedPreset,
+                primaryHex = call.colorHex,
+                secondaryHex = call.secondaryHex,
+                accentHex = call.gradientBottomHex,
+            )
+            val layerName = call.layerName.ifBlank {
+                resolvedPreset.split('_').joinToString(" ") { w ->
+                    w.lowercase().replaceFirstChar { it.uppercase() }
+                } + " BG"
+            }.take(28)
+            val frames = List(ctx.project.frameCount.coerceAtLeast(1)) {
+                FrameData(elements = elements.map { it.copy(id = UUID.randomUUID().toString()) })
+            }
+            val blend = runCatching { LayerBlendMode.valueOf(call.blendMode.uppercase()) }.getOrDefault(LayerBlendMode.NORMAL)
+            val bgLayer = LayerData(
+                name = layerName,
+                frames = frames,
+                opacity = if (call.opacity in 0.2f..1f) call.opacity else 1f,
+                blendMode = blend,
+            )
+            ctx.project = ctx.project.copy(layers = listOf(bgLayer) + ctx.project.layers)
+            ctx.activeLayerIdx = 0
+            ctx.createdLayerIds.add(bgLayer.id)
+            ctx.affectedLayerIds.add(bgLayer.id)
+            ctx.elementsAdded += elements.size
+            ctx.task = ctx.task.copy(aiAuthoredLayerIds = ctx.task.aiAuthoredLayerIds + bgLayer.id)
+            ctx.applied.add("Painted backdrop \"$layerName\" ($resolvedPreset, ${elements.size} shapes × ${frames.size}F)")
+            true
+        }
+
+        ArtistNativeToolKind.PLACE_STUDIO_PROP -> {
+            val rawPreset = call.preset.ifBlank { call.layerName.ifBlank { "WOODEN_TABLE" } }
+            val targetSy = call.targetSurfaceY ?: if (call.cameraCenterY != 0.5f) call.cameraCenterY else 0.66f
+            val propWidth = if (call.scaleX != 1f) call.scaleX else 0.58f
+            val prop = AiStudioPropEngine.generateProp(
+                preset = rawPreset,
+                centerX = call.cameraCenterX,
+                surfaceY = targetSy,
+                widthNorm = propWidth,
+                primaryHex = call.colorHex,
+                secondaryHex = call.secondaryHex,
+            )
+            val layerName = call.layerName.ifBlank { prop.displayName }.take(28)
+            val frames = List(ctx.project.frameCount.coerceAtLeast(1)) {
+                FrameData(elements = prop.elements.map { it.copy(id = UUID.randomUUID().toString()) })
+            }
+            val blend = runCatching { LayerBlendMode.valueOf(call.blendMode.uppercase()) }.getOrDefault(LayerBlendMode.NORMAL)
+            val propLayer = LayerData(
+                name = layerName,
+                frames = frames,
+                opacity = if (call.opacity in 0.05f..1f) call.opacity else 1f,
+                blendMode = blend,
+            )
+            val insertIdx = AiArtistQualityPolicy.findInsertIndexForStaticLayer(ctx.project.layers, layerName)
+            val nextLayers = ctx.project.layers.toMutableList().apply { add(insertIdx, propLayer) }
+            ctx.project = ctx.project.copy(layers = nextLayers)
+            ctx.activeLayerIdx = insertIdx
+            ctx.createdLayerIds.add(propLayer.id)
+            ctx.affectedLayerIds.add(propLayer.id)
+            ctx.elementsAdded += prop.elements.size
+            ctx.task = ctx.task.copy(aiAuthoredLayerIds = ctx.task.aiAuthoredLayerIds + propLayer.id)
+            val alignNotes = mutableListOf<String>()
+            if (call.alignLayerName.isNotBlank()) {
+                val targetIdx = nextLayers.indexOfFirst { it.name.equals(call.alignLayerName.trim(), ignoreCase = true) }
+                    .takeIf { it >= 0 }
+                    ?: nextLayers.indexOfFirst { it.name.contains(call.alignLayerName.trim(), ignoreCase = true) }
+                val targetLayer = nextLayers.getOrNull(targetIdx)
+                if (targetLayer != null && !targetLayer.isLocked && targetIdx != insertIdx) {
+                    val (alignedLayer, note) = alignLayerFramesToSurface(
+                        layer = targetLayer,
+                        fromF = 0,
+                        toF = (targetLayer.frames.size - 1).coerceAtLeast(0),
+                        surfaceY = prop.surfaceY,
+                        targetCenterX = prop.centerX,
+                        offsetX = 0f,
+                        offsetY = 0f,
+                        scaleX = 1f,
+                        scaleY = 1f,
+                        rotationDeg = 0f,
+                    )
+                    ctx.replaceLayer(targetIdx, alignedLayer)
+                    alignNotes.add("aligned \"${targetLayer.name}\" ($note)")
+                }
+            }
+            ctx.applied.add("Placed \"$layerName\" (${prop.preset}, ${prop.elements.size} parts)${if (alignNotes.isNotEmpty()) " · ${alignNotes.joinToString(", ")}" else ""}")
+            true
+        }
+
+        ArtistNativeToolKind.TRANSFORM_LAYER_FRAMES -> {
+            val idx = ctx.resolveLayerIndex(call.layerName)
+            val targetLayer = ctx.project.layers.getOrNull(idx)
+            if (targetLayer == null) {
+                ctx.errors.add("TRANSFORM_LAYER_FRAMES skipped — no matching layer")
+            } else if (targetLayer.isLocked) {
+                ctx.errors.add("TRANSFORM_LAYER_FRAMES skipped — \"${targetLayer.name}\" is locked")
+            } else {
+                val maxF = (targetLayer.frames.size - 1).coerceAtLeast(0)
+                val fromF = if (call.frameIndex >= 0) call.frameIndex.coerceIn(0, maxF) else 0
+                val toF = if (call.endFrameIndex >= 0) call.endFrameIndex.coerceIn(fromF, maxF) else maxF
+                val (alignedLayer, note) = alignLayerFramesToSurface(
+                    layer = targetLayer,
+                    fromF = fromF,
+                    toF = toF,
+                    surfaceY = call.targetSurfaceY?.coerceIn(0.10f, 0.96f),
+                    targetCenterX = null,
+                    offsetX = call.offsetX,
+                    offsetY = call.offsetY,
+                    scaleX = call.scaleX,
+                    scaleY = call.scaleY,
+                    rotationDeg = call.rotationDeg,
+                )
+                ctx.replaceLayer(idx, alignedLayer)
+                ctx.activeLayerIdx = idx
+                ctx.affectedLayerIds.add(targetLayer.id)
+                ctx.applied.add("Aligned \"${targetLayer.name}\" F${fromF + 1}..F${toF + 1} ($note)")
+            }
+            true
+        }
+
+        ArtistNativeToolKind.CREATE_PRODUCTION -> {
+            val targetCount = if (call.frameCount in 4..24) call.frameCount else ctx.project.frameCount.coerceIn(8, 16)
+            val targetFps = if (call.fps in 6..30) call.fps else ctx.project.fps
+            val bgArgb = AiArtistNativeToolExecutor.parseNamedOrHexColor(call.gradientBottomHex.ifBlank { call.colorHex })
+                ?: ctx.project.backgroundColorArgb
+            val resizedExisting = ctx.project.layers.map { layer ->
+                val padded = layer.frames.toMutableList()
+                while (padded.size < targetCount) padded.add(FrameData())
+                layer.copy(frames = padded.take(targetCount))
+            }
+            val prodFrames = MutableList(targetCount) { FrameData() }
+            var totalEls = 0
+            val fallbackEls = call.elements.mapNotNull { AiArtistNativeToolExecutor.toNativeStrokeElement(it) }
+            if (call.frames.isNotEmpty()) {
+                val sorted = call.frames.sortedBy { it.frameIndex }
+                val keyedIndices = sorted.map { it.frameIndex.coerceIn(0, targetCount - 1) }.distinct().sorted()
+                sorted.forEach { spec ->
+                    val idx = spec.frameIndex.coerceIn(0, targetCount - 1)
+                    val els = spec.elements.mapNotNull { AiArtistNativeToolExecutor.toNativeStrokeElement(it) }.ifEmpty { fallbackEls }
+                    totalEls += els.size
+                    ctx.createdElementIds.addAll(els.map { it.id })
+                    prodFrames[idx] = FrameData(
+                        elements = els,
+                        tag = FrameTag.KEY,
+                        transform = LayerTransform(
+                            offsetX = spec.offsetX,
+                            offsetY = spec.offsetY,
+                            scaleX = spec.scaleX,
+                            scaleY = spec.scaleY,
+                            rotationDeg = spec.rotationDeg,
+                        ),
+                    )
+                }
+                interpolateProductionFrames(prodFrames, keyedIndices)
+            } else if (fallbackEls.isNotEmpty()) {
+                totalEls = fallbackEls.size
+                for (i in 0 until targetCount) {
+                    val cloned = fallbackEls.map { it.copy(id = UUID.randomUUID().toString()) }
+                    ctx.createdElementIds.addAll(cloned.map { it.id })
+                    prodFrames[i] = FrameData(elements = cloned)
+                }
+            }
+            val layerName = call.layerName.ifBlank { "AI Production" }.take(28)
+            val prodLayer = LayerData(name = layerName, frames = prodFrames)
+            ctx.project = ctx.project.copy(
+                frameCount = targetCount,
+                fps = targetFps,
+                backgroundColorArgb = bgArgb,
+                layers = resizedExisting + prodLayer,
+            )
+            ctx.activeLayerIdx = ctx.project.layers.lastIndex
+            ctx.createdLayerIds.add(prodLayer.id)
+            ctx.affectedLayerIds.add(prodLayer.id)
+            ctx.elementsAdded += totalEls
+            ctx.task = ctx.task.copy(aiAuthoredLayerIds = ctx.task.aiAuthoredLayerIds + prodLayer.id)
+            ctx.applied.add("Built production \"$layerName\" ($targetCount F @ ${targetFps}fps, $totalEls keyed shapes)")
+            true
+        }
+
+        ArtistNativeToolKind.RENAME_LAYER -> {
+            val idx = ctx.resolveLayerIndex(call.layerName)
+            val newName = call.assetName.ifBlank { call.targetLayerName.ifBlank { call.prompt } }.trim().take(28)
+            val target = ctx.project.layers.getOrNull(idx)
+            if (target != null && newName.isNotEmpty()) {
+                ctx.replaceLayer(idx, target.copy(name = newName))
+                ctx.activeLayerIdx = idx
+                ctx.applied.add("Renamed \"${target.name}\" → \"$newName\"")
+            } else {
+                ctx.errors.add("RENAME_LAYER skipped — provide layerName and assetName")
+            }
+            true
+        }
+
+        ArtistNativeToolKind.DUPLICATE_FRAME -> {
+            val maxF = (ctx.project.frameCount - 1).coerceAtLeast(0)
+            val srcF = if (call.frameIndex >= 0) call.frameIndex.coerceIn(0, maxF) else fi
+            val dstF = if (call.endFrameIndex >= 0) call.endFrameIndex.coerceIn(0, maxF) else (srcF + 1).coerceIn(0, maxF)
+            val targetLayerIdx = if (call.layerName.isNotBlank()) ctx.resolveLayerIndex(call.layerName) else -1
+            val updatedLayers = ctx.project.layers.mapIndexed { lIdx, layer ->
+                if (targetLayerIdx >= 0 && lIdx != targetLayerIdx) layer
+                else {
+                    val srcFrame = layer.frames.getOrNull(srcF) ?: FrameData()
+                    val cloned = srcFrame.copy(elements = srcFrame.elements.map { it.copy(id = UUID.randomUUID().toString()) })
+                    val nextFrames = layer.frames.toMutableList()
+                    while (nextFrames.size <= dstF) nextFrames.add(FrameData())
+                    nextFrames[dstF] = cloned
+                    layer.copy(frames = nextFrames)
+                }
+            }
+            ctx.project = ctx.project.copy(layers = updatedLayers)
+            ctx.requestedJumpToFrame = dstF
+            ctx.applied.add("Duplicated F${srcF + 1} → F${dstF + 1}")
+            true
+        }
+
+        ArtistNativeToolKind.RESIZE_TIMELINE -> {
+            val nextCount = if (call.frameCount in 1..120) call.frameCount else ctx.project.frameCount
+            val nextFps = if (call.fps in 6..30) call.fps else ctx.project.fps
+            val resizedLayers = ctx.project.layers.map { layer ->
+                val padded = layer.frames.toMutableList()
+                while (padded.size < nextCount) padded.add(FrameData())
+                layer.copy(frames = padded.take(nextCount))
+            }
+            ctx.project = ctx.project.copy(frameCount = nextCount, fps = nextFps, layers = resizedLayers)
+            ctx.applied.add("Resized timeline to ${nextCount}F @ ${nextFps}fps")
+            true
+        }
+
+        ArtistNativeToolKind.REVIEW_VIDEO -> {
+            val rawScope = call.scope.ifBlank { call.preset }.uppercase()
+            val scope = when {
+                "SCENE" in rawScope -> AiVideoReviewScope.SCENE
+                "ALL" in rawScope -> AiVideoReviewScope.ALL
+                else -> AiVideoReviewScope.RANGE
+            }
+            val startF = if (call.frameIndex >= 0) call.frameIndex else 0
+            val durF = when {
+                call.durationFrames > 0 -> call.durationFrames
+                call.endFrameIndex >= 0 && call.frameIndex >= 0 -> (call.endFrameIndex - call.frameIndex + 1).coerceAtLeast(1)
+                else -> 0
+            }
+            ctx.requestedReviewVideo = AiVideoReviewRequest(
+                scope = scope,
+                startFrame = startF,
+                durationFrames = durF,
+                sceneIndex = if (call.sceneIndex >= 0) call.sceneIndex else -1,
+                fpsOverride = if (call.fps > 0) call.fps else 0,
+            )
+            ctx.applied.add("Queued video review (${scope.name})")
+            true
+        }
+
+        ArtistNativeToolKind.GENERATE_IMAGE_ASSET -> {
+            val imgPrompt = call.prompt.ifBlank { call.layerName }
+            if (imgPrompt.isNotBlank()) {
+                val mode = runCatching { AiMediaMode.valueOf(call.mediaMode.uppercase()) }.getOrDefault(AiMediaMode.BACKGROUND)
+                val quality = runCatching { AiImageQuality.valueOf(call.quality.uppercase()) }
+                    .getOrDefault(if (mode == AiMediaMode.SPRITE_CLIP) AiImageQuality.STUDIO_PRO else AiImageQuality.FAST)
+                val style = runCatching { AiArtStylePreset.valueOf(call.artStyle.uppercase()) }.getOrDefault(AiArtStylePreset.ANIME_CEL)
+                val motion = runCatching { AiMotionPreset.valueOf(call.motion.uppercase()) }.getOrDefault(AiMotionPreset.CUSTOM)
+                ctx.mediaRequests.add(
+                    AiMediaRequest(
+                        prompt = imgPrompt,
+                        layerName = call.layerName.ifBlank { call.assetName }.take(28),
+                        mediaMode = mode,
+                        quality = quality,
+                        artStyle = style,
+                        motion = motion,
+                        spriteFrames = if (call.spriteFrames in listOf(4, 6, 8)) call.spriteFrames else 4,
+                        removeBg = call.removeBg,
+                    )
+                )
+                ctx.applied.add("Queued AI media: ${mode.name} (${style.name})")
+            } else {
+                ctx.errors.add("GENERATE_IMAGE_ASSET skipped — empty prompt")
+            }
+            true
+        }
+
+        else -> false
+    }
+
+    internal fun alignLayerFramesToSurface(
+        layer: LayerData,
+        fromF: Int,
+        toF: Int,
+        surfaceY: Float?,
+        targetCenterX: Float?,
+        offsetX: Float,
+        offsetY: Float,
+        scaleX: Float,
+        scaleY: Float,
+        rotationDeg: Float,
+    ): Pair<LayerData, String> {
+        val nextFrames = layer.frames.toMutableList()
+        if (nextFrames.isEmpty()) return layer to "no frames"
+        val safeFrom = fromF.coerceIn(0, nextFrames.lastIndex)
+        val safeTo = toF.coerceIn(safeFrom, nextFrames.lastIndex)
+        val frameBounds = (safeFrom..safeTo).mapNotNull { fi ->
+            nextFrames.getOrNull(fi)?.let(AiArtistQualityPolicy::computeFrameWorldBounds)?.let { fi to it }
+        }
+        val surfaceNote: String
+        var updatedCount = 0
+
+        if (surfaceY != null && frameBounds.isNotEmpty()) {
+            val globalMaxY = frameBounds.maxOf { it.second.maxY }
+            val globalMinY = frameBounds.minOf { it.second.minY }
+            val maxObjHeight = frameBounds.maxOf { it.second.height }
+            val avgCenterX = frameBounds.map { it.second.centerX }.average().toFloat()
+            val cxShift = if (targetCenterX != null) targetCenterX - avgCenterX else 0f
+            val rawDeltaY = surfaceY - globalMaxY
+            val topMargin = 0.06f
+            val arcScale = if (globalMinY + rawDeltaY < topMargin && (globalMaxY - globalMinY) > maxObjHeight + 0.01f) {
+                val availableTravel = (surfaceY - topMargin - maxObjHeight).coerceAtLeast(0f)
+                val currentTravel = (globalMaxY - globalMinY - maxObjHeight).coerceAtLeast(0.01f)
+                (availableTravel / currentTravel).coerceIn(0f, 1f)
+            } else 1f
+
+            val boundsByFrame = frameBounds.toMap()
+            for (fi in safeFrom..safeTo) {
+                val f = nextFrames[fi]
+                val b = boundsByFrame[fi] ?: continue
+                val desiredBottom = if (arcScale < 0.999f) {
+                    surfaceY - (globalMaxY - b.maxY) * arcScale
+                } else {
+                    b.maxY + rawDeltaY
+                }
+                val dy = desiredBottom - b.maxY
+                nextFrames[fi] = f.copy(
+                    transform = f.transform.copy(
+                        offsetX = f.transform.offsetX + cxShift + offsetX,
+                        offsetY = f.transform.offsetY + dy + offsetY,
+                        scaleX = (f.transform.scaleX * scaleX).coerceIn(0.25f, 3.0f),
+                        scaleY = (f.transform.scaleY * scaleY).coerceIn(0.25f, 3.0f),
+                        rotationDeg = f.transform.rotationDeg + rotationDeg,
+                    )
+                )
+                updatedCount++
+            }
+            surfaceNote = if (arcScale < 0.999f) {
+                "seated on y=${"%.2f".format(surfaceY)} (arc ${(arcScale * 100).toInt()}%, $updatedCount F)"
+            } else {
+                "seated on y=${"%.2f".format(surfaceY)} (Δy=${"%+.2f".format(rawDeltaY)}, $updatedCount F)"
+            }
+        } else {
+            for (fi in safeFrom..safeTo) {
+                val f = nextFrames[fi]
+                nextFrames[fi] = f.copy(
+                    transform = f.transform.copy(
+                        offsetX = f.transform.offsetX + offsetX,
+                        offsetY = f.transform.offsetY + offsetY,
+                        scaleX = (f.transform.scaleX * scaleX).coerceIn(0.25f, 3.0f),
+                        scaleY = (f.transform.scaleY * scaleY).coerceIn(0.25f, 3.0f),
+                        rotationDeg = f.transform.rotationDeg + rotationDeg,
+                    )
+                )
+                updatedCount++
+            }
+            surfaceNote = "shifted Δ(${"%+.2f".format(offsetX)}, ${"%+.2f".format(offsetY)}) ($updatedCount F)"
+        }
+        return layer.copy(frames = nextFrames) to surfaceNote
+    }
+
+    internal fun interpolateProductionFrames(
+        prodFrames: MutableList<FrameData>,
+        keyedIndices: List<Int>,
+    ) {
+        if (prodFrames.isEmpty() || keyedIndices.isEmpty()) return
+        val firstKey = keyedIndices.first()
+        val lastKey = keyedIndices.last()
+
+        for (i in 0 until firstKey) {
+            prodFrames[i] = prodFrames[firstKey].copy(
+                tag = FrameTag.NONE,
+                elements = prodFrames[firstKey].elements.map { it.copy(id = UUID.randomUUID().toString()) },
+            )
+        }
+        for (k in 0 until keyedIndices.lastIndex) {
+            val aIdx = keyedIndices[k]
+            val bIdx = keyedIndices[k + 1]
+            val span = bIdx - aIdx
+            if (span <= 1) continue
+            val a = prodFrames[aIdx]
+            val b = prodFrames[bIdx]
+            val canMorph = a.elements.size == b.elements.size && a.elements.isNotEmpty() &&
+                a.elements.zip(b.elements).all { (ea, eb) -> ea.shapeKind == eb.shapeKind && ea.points.size == eb.points.size }
+
+            for (idx in (aIdx + 1) until bIdx) {
+                val rawT = (idx - aIdx).toFloat() / span.toFloat()
+                val t = rawT * rawT * (3f - 2f * rawT)
+                val nextTransform = LayerTransform(
+                    offsetX = lerp(a.transform.offsetX, b.transform.offsetX, t),
+                    offsetY = lerp(a.transform.offsetY, b.transform.offsetY, t),
+                    scale = lerp(a.transform.scale, b.transform.scale, t),
+                    scaleX = lerp(a.transform.scaleX, b.transform.scaleX, t),
+                    scaleY = lerp(a.transform.scaleY, b.transform.scaleY, t),
+                    rotationDeg = lerp(a.transform.rotationDeg, b.transform.rotationDeg, t),
+                )
+                val nextEls = if (canMorph) {
+                    a.elements.zip(b.elements).map { (ea, eb) ->
+                        ea.copy(
+                            id = UUID.randomUUID().toString(),
+                            opacity = lerp(ea.opacity, eb.opacity, t),
+                            strokeWidthNorm = lerp(ea.strokeWidthNorm, eb.strokeWidthNorm, t),
+                            points = ea.points.zip(eb.points).map { (pa, pb) ->
+                                NormalizedPoint(
+                                    x = lerp(pa.x, pb.x, t),
+                                    y = lerp(pa.y, pb.y, t),
+                                    pressure = lerp(pa.pressure, pb.pressure, t),
+                                )
+                            },
+                        )
+                    }
+                } else {
+                    a.elements.map { it.copy(id = UUID.randomUUID().toString()) }
+                }
+                prodFrames[idx] = FrameData(
+                    elements = nextEls,
+                    transform = nextTransform,
+                    tag = FrameTag.INBETWEEN,
+                )
+            }
+        }
+        for (i in (lastKey + 1) until prodFrames.size) {
+            prodFrames[i] = prodFrames[lastKey].copy(
+                tag = FrameTag.NONE,
+                elements = prodFrames[lastKey].elements.map { it.copy(id = UUID.randomUUID().toString()) },
+            )
+        }
+    }
+
+    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+}

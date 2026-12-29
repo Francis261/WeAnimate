@@ -52,6 +52,9 @@ enum class ArtistViewportMode {
     ZOOM_REGION,
     SINGLE_LAYER,
     SILHOUETTE,
+    LINE_ART,
+    COLOR_PASS,
+    CHARACTER_ONLY,
     MOTION_PATH,
     CONTACT_SHEET,
     LOOP_SEAM,
@@ -205,9 +208,47 @@ enum class ArtistNativeToolKind {
     SOLVE_IK,
     CREATE_ANIMATION_CLIP,
     ANALYZE_MOTION,
+    // Scene, Backdrop, Prop, Production, Review & Media
+    PAINT_ANIME_BACKDROP,
+    PLACE_STUDIO_PROP,
+    TRANSFORM_LAYER_FRAMES,
+    CREATE_PRODUCTION,
+    RENAME_LAYER,
+    DUPLICATE_FRAME,
+    RESIZE_TIMELINE,
+    REVIEW_VIDEO,
+    GENERATE_IMAGE_ASSET,
+    // Human-Parity Interactive Tools
+    SET_BRUSH,
+    SET_COLOR,
+    FLOOD_FILL,
+    SELECT_ELEMENTS,
+    LASSO_CUTOUT,
+    TRANSFORM_SELECTION,
+    COPY_PASTE_ELEMENTS,
+    ADD_TEXT,
+    PLAYBACK_CONTROL,
 }
 
-data class ArtistPoint(val x: Float, val y: Float)
+data class ArtistFrameSpec(
+    val frameIndex: Int, // 0-based
+    val elements: List<ArtistElementSpec> = emptyList(),
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val scaleX: Float = 1f,
+    val scaleY: Float = 1f,
+    val rotationDeg: Float = 0f,
+)
+
+data class ArtistPoint(
+    val x: Float,
+    val y: Float,
+    val pressure: Float = 1f,
+    val inHandleX: Float? = null,
+    val inHandleY: Float? = null,
+    val outHandleX: Float? = null,
+    val outHandleY: Float? = null,
+)
 
 data class ArtistElementSpec(
     val shape: String = "PATH", // PATH | OVAL | RECT | TRIANGLE | STAR | ARROW | LINE | TEXT | ERASER_PATH
@@ -218,11 +259,17 @@ data class ArtistElementSpec(
     val brushStyle: String = "PEN",
     val filled: Boolean = false,
     val smoothCurve: Boolean = true,
+    val isClosedPath: Boolean = false,
     val tapered: Boolean = false,
     val alphaClipped: Boolean = false,
     val blurStrength: Float = 0f,
     val strokeWidth: Float = 0.012f,
     val opacity: Float = 1f,
+    val brushSpacing: Float? = null,
+    val brushJitter: Float? = null,
+    val brushTaper: Float? = null,
+    val pressureResponse: Float? = null,
+    val brushFlow: Float? = null,
     val points: List<ArtistPoint> = emptyList(),
     val text: String = "",
     val textSize: Float = 0.08f,
@@ -380,6 +427,49 @@ data class ArtistNativeToolCall(
     val ikTargetName: String = "",
     val clipName: String = "",
     val clipActionType: String = "WALK",
+    // Migrated Scene, Prop, Production, Review, Media & Interactive fields
+    val applyToAllFrames: Boolean = false,
+    val insertAtBottom: Boolean = false,
+    val durationFrames: Int = 0,
+    val prompt: String = "",
+    val scope: String = "",
+    val mediaMode: String = "",
+    val quality: String = "",
+    val artStyle: String = "",
+    val motion: String = "",
+    val spriteFrames: Int = 4,
+    val removeBg: Boolean = true,
+    val targetSurfaceY: Float? = null,
+    val alignLayerName: String = "",
+    val frames: List<ArtistFrameSpec> = emptyList(),
+    val points: List<ArtistPoint> = emptyList(),
+    val activeTool: String = "",
+    val brushStyle: String = "",
+    val strokeWidth: Float? = null,
+    val brushStabilizer: Float? = null,
+    val fillMode: String = "",
+    val brushSpacing: Float? = null,
+    val brushJitter: Float? = null,
+    val brushTaper: Float? = null,
+    val pressureResponse: Float? = null,
+    val brushFlow: Float? = null,
+    val gradientStyle: String = "",
+    val harmonyMode: String = "",
+    val recolorFromHex: String = "",
+    val pickX: Float? = null,
+    val pickY: Float? = null,
+    val selectMode: String = "",
+    val lassoOp: String = "",
+    val transformOp: String = "",
+    val clipboardOp: String = "",
+    val text: String = "",
+    val textSize: Float? = null,
+    val textFont: String = "",
+    val textStyle: String = "",
+    val textEffect: String = "",
+    val textAnimation: String = "",
+    val textLetterSpacing: Float = 0f,
+    val playbackAction: String = "",
 )
 
 data class ArtistPlanResponse(
@@ -402,6 +492,9 @@ data class ArtistStepResponse(
     val stageComplete: Boolean = false,
     val taskFinished: Boolean = false,
     val modelLabel: String = "",
+    val reply: String = "",
+    val intent: String = "ACT",
+    val questionCard: com.example.ai.AiQuestionCardData? = null,
 )
 
 /**
@@ -436,6 +529,11 @@ interface AiArtistProvider {
         canvasBitmap: Bitmap?,
         stageInstruction: String,
     ): ArtistStepResponse
+
+    suspend fun planAnimatic(
+        storyIdea: String,
+        sceneCount: Int = 3,
+    ): com.example.ai.AiAnimaticPlan = throw UnsupportedOperationException("${capabilities.providerName} does not support animatic planning.")
 
     suspend fun tryDirectImageGen(
         userRequest: String,

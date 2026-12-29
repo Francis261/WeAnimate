@@ -92,6 +92,16 @@ class ExternalToolCallingArtistProvider(
         return FirebaseAiArtistProvider.parseStepJson(raw, "${config.name}/$modelId")
     }
 
+    override suspend fun planAnimatic(
+        storyIdea: String,
+        sceneCount: Int,
+    ): com.example.ai.AiAnimaticPlan {
+        val clamped = sceneCount.coerceIn(2, 6)
+        val userPrompt = "Plan a $clamped-scene animated storyboard / animatic for:\n$storyIdea"
+        val raw = transport(config, modelId, apiKey, AiArtistSystemPrompts.ANIMATIC_SYSTEM_PROMPT, userPrompt, null)
+        return FirebaseAiArtistProvider.parseAnimaticPlanJson(raw, storyIdea, clamped)
+    }
+
     override suspend fun tryDirectImageGen(
         userRequest: String,
         projectAspectRatio: Float,

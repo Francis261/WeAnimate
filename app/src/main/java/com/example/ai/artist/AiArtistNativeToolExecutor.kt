@@ -1,6 +1,7 @@
 package com.example.ai.artist
 
 import com.example.data.model.BrushStyle
+import com.example.data.model.BrushTuning
 import com.example.data.model.CelShadeMode
 import com.example.data.model.FrameData
 import com.example.data.model.GradientStyle
@@ -49,6 +50,15 @@ data class NativeArtistExecOutcome(
     val createdElementIds: Set<String> = emptySet(),
     val affectedLayerIds: Set<String> = emptySet(),
     val affectedFrameIndices: Set<Int> = emptySet(),
+    val newPalettes: List<Pair<String, List<Long>>> = emptyList(),
+    val mediaRequestsToGenerate: List<AiMediaRequest> = emptyList(),
+    val requestedReviewVideo: com.example.ai.AiVideoReviewRequest? = null,
+    val selectedElementIds: Set<String>? = null,
+    val selectedLassoPolygon: List<NormalizedPoint>? = null,
+    val copiedElements: List<StrokeElement>? = null,
+    val brushUpdate: AiBrushStateUpdate? = null,
+    val colorUpdate: AiColorStateUpdate? = null,
+    val playbackCommand: AiPlaybackCommand? = null,
 )
 
 /**
@@ -66,14 +76,17 @@ object AiArtistNativeToolExecutor {
         calls: List<ArtistNativeToolCall>,
         userConfirmedDestructive: Boolean = false,
         availableSymbols: List<SymbolItem> = emptyList(),
+        editorContext: AiToolEditorContext = AiToolEditorContext(availableSymbols = availableSymbols),
     ): NativeArtistExecOutcome {
+        val mergedSymbols = (editorContext.availableSymbols + availableSymbols).distinctBy { it.id }
         val ctx = ArtistExecContext(
             project = initialProject,
             task = initialTask,
             activeLayerIdx = initialActiveLayerIndex.coerceIn(0, (initialProject.layers.size - 1).coerceAtLeast(0)),
             frameIndex = frameIndex.coerceIn(0, (initialProject.frameCount - 1).coerceAtLeast(0)),
-            availableSymbols = availableSymbols,
+            availableSymbols = mergedSymbols,
             userConfirmedDestructive = userConfirmedDestructive,
+            editorContext = editorContext.copy(availableSymbols = mergedSymbols),
         )
         var skippedDuplicates = 0
         var nextInspection: ArtistInspectionRequest? = null
@@ -181,6 +194,13 @@ object AiArtistNativeToolExecutor {
                     if (target != null) {
                         val next = applyLayerFlags(target, call)
                         ctx.replaceLayer(idx, next)
+                        if (call.layerIndex in ctx.project.layers.indices && call.layerIndex != idx) {
+                            val list = ctx.project.layers.toMutableList()
+                            val moved = list.removeAt(idx)
+                            list.add(call.layerIndex, moved)
+                            ctx.project = ctx.project.copy(layers = list)
+                            ctx.activeLayerIdx = call.layerIndex
+                        }
                         ctx.applied.add("Updated \"${next.name}\" props")
                     }
                 }
@@ -237,7 +257,10 @@ object AiArtistNativeToolExecutor {
                 ArtistNativeToolKind.SET_PALETTE -> {
                     val colors = call.hexColors.mapNotNull(::parseHexColor).take(8)
                     if (colors.isNotEmpty()) {
-                        newPalette = (call.layerName.ifBlank { "AI Artist Palette" }) to colors
+                        val palName = call.assetName.ifBlank { call.layerName.ifBlank { "AI Artist Palette" } }.take(28)
+                        val entry = palName to colors
+                        newPalette = entry
+                        ctx.newPalettes.add(entry)
                         ctx.task = ctx.task.copy(paletteHexes = call.hexColors.take(8))
                         ctx.applied.add("Applied ${colors.size}-color palette")
                     }
@@ -245,7 +268,29 @@ object AiArtistNativeToolExecutor {
 
                 ArtistNativeToolKind.DRAW_ELEMENTS -> {
                     if (call.elements.isEmpty()) continue
-                    val targetIdx = if (call.layerName.isNotBlank()) ctx.findOrCreateLayer(call.layerName, call.layerRole) else ctx.activeLayerIdx
+                    val targetName = call.layerName.ifBlank { ctx.project.layers.getOrNull(ctx.activeLayerIdx)?.name ?: "AI Layer" }
+                    val isNewStaticProp = call.layerName.isNotBlank() &&
+                        ctx.project.layers.none { it.name.equals(targetName.trim(), ignoreCase = true) } &&
+                        AiArtistQualityPolicy.isStaticPropOrBackdropLayer(targetName)
+                    val targetIdx = if (isNewStaticProp) {
+                        val created = LayerData(
+                            name = targetName.trim().take(28),
+                            frames = List(ctx.project.frameCount.coerceAtLeast(1)) { FrameData() },
+                            opacity = if (call.opacity in 0.05f..1f) call.opacity else 1f,
+                            blendMode = runCatching { LayerBlendMode.valueOf(call.blendMode.uppercase()) }.getOrDefault(LayerBlendMode.NORMAL),
+                        )
+                        val insertIdx = AiArtistQualityPolicy.findInsertIndexForStaticLayer(ctx.project.layers, targetName)
+                        val nextLayers = ctx.project.layers.toMutableList().apply { add(insertIdx, created) }
+                        ctx.project = ctx.project.copy(layers = nextLayers)
+                        ctx.createdLayerIds.add(created.id)
+                        ctx.affectedLayerIds.add(created.id)
+                        ctx.task = ctx.task.copy(aiAuthoredLayerIds = ctx.task.aiAuthoredLayerIds + created.id)
+                        insertIdx
+                    } else if (call.layerName.isNotBlank()) {
+                        ctx.findOrCreateLayer(call.layerName, call.layerRole)
+                    } else {
+                        ctx.activeLayerIdx
+                    }
                     ctx.activeLayerIdx = targetIdx
                     val targetLayer = ctx.project.layers[targetIdx]
                     val converted = call.elements.mapNotNull { spec ->
@@ -255,18 +300,26 @@ object AiArtistNativeToolExecutor {
                     }
                     if (converted.isNotEmpty()) {
                         val frames = targetLayer.frames.toMutableList()
-                        while (frames.size <= fi) frames.add(FrameData())
-                        val cur = frames[fi]
-                        frames[fi] = cur.copy(elements = cur.elements + converted)
+                        while (frames.size < ctx.project.frameCount) frames.add(FrameData())
+                        val spanAll = call.applyToAllFrames || isNewStaticProp
+                        val targetFrames = if (spanAll) frames.indices.toList() else listOf(fi)
+                        val addedIds = mutableListOf<String>()
+                        targetFrames.forEach { tIdx ->
+                            while (frames.size <= tIdx) frames.add(FrameData())
+                            val cur = frames[tIdx]
+                            val els = if (targetFrames.size == 1) converted else converted.map { it.copy(id = UUID.randomUUID().toString()) }
+                            addedIds.addAll(els.map { it.id })
+                            frames[tIdx] = cur.copy(elements = cur.elements + els)
+                        }
                         ctx.replaceLayer(targetIdx, targetLayer.copy(frames = frames))
-                        val addedIds = converted.map { it.id }
                         ctx.elementsAdded += converted.size
                         ctx.createdElementIds.addAll(addedIds)
                         ctx.affectedLayerIds.add(targetLayer.id)
                         ctx.task = ctx.task.copy(
                             aiAuthoredElementIds = ctx.task.aiAuthoredElementIds + addedIds,
                         )
-                        ctx.applied.add("Drew ${converted.size} element(s) on \"${targetLayer.name}\" (F${fi + 1})")
+                        val spanNote = if (spanAll) "all ${frames.size}F" else "F${fi + 1}"
+                        ctx.applied.add("Drew ${converted.size} element(s) on \"${targetLayer.name}\" ($spanNote)")
                     }
                 }
 
@@ -339,11 +392,13 @@ object AiArtistNativeToolExecutor {
                     val updatedEls = f.elements.map { el ->
                         if (matchesTarget(el, call)) {
                             val nextPts = el.points.map { p ->
-                                val dx = (p.x - cx) * sx
-                                val dy = (p.y - cy) * sy
-                                val rx = dx * cosA - dy * sinA + cx + call.offsetX
-                                val ry = dx * sinA + dy * cosA + cy + call.offsetY
-                                NormalizedPoint(rx.coerceIn(0.01f, 0.99f), ry.coerceIn(0.01f, 0.99f), p.pressure)
+                                p.mapCoordinates { px, py ->
+                                    val dx = (px - cx) * sx
+                                    val dy = (py - cy) * sy
+                                    val rx = dx * cosA - dy * sinA + cx + call.offsetX
+                                    val ry = dx * sinA + dy * cosA + cy + call.offsetY
+                                    rx.coerceIn(-0.25f, 1.25f) to ry.coerceIn(-0.25f, 1.25f)
+                                }
                             }
                             el.copy(points = nextPts)
                         } else el
@@ -414,9 +469,14 @@ object AiArtistNativeToolExecutor {
                 ArtistNativeToolKind.ADD_CEL_SHADE -> {
                     val srcIdx = ctx.resolveLayerIndex(call.layerName)
                     val src = ctx.project.layers.getOrNull(srcIdx) ?: continue
+                    val hasStrokes = src.frames.any { f -> f.elements.any { !it.isHidden && !it.isEraser && it.points.isNotEmpty() } }
+                    if (!hasStrokes || src.isBackgroundFill || AiArtistQualityPolicy.isBackdropLayerName(src.name)) {
+                        ctx.errors.add("Skipped cel shade on empty/backdrop layer \"${src.name}\"")
+                        continue
+                    }
                     val mode = runCatching { CelShadeMode.valueOf(call.preset.uppercase()) }.getOrDefault(CelShadeMode.DUAL_TONE)
-                    val shadow = parseHexColor(call.colorHex) ?: 0xFF282048L
-                    val rim = parseHexColor(call.secondaryHex) ?: 0xFFFFF5B8L
+                    val shadow = parseNamedOrHexColor(call.colorHex) ?: 0xFF282048L
+                    val rim = parseNamedOrHexColor(call.secondaryHex) ?: 0xFFFFF5B8L
                     val cel = CelShadeEngine.generateCelPassLayer(src, mode, shadowColorArgb = shadow, rimColorArgb = rim, passOpacity = call.intensity.coerceIn(0.25f, 0.85f))
                     val nextLayers = ctx.project.layers.toMutableList()
                     nextLayers.add((srcIdx + 1).coerceAtMost(nextLayers.size), cel)
@@ -444,9 +504,10 @@ object AiArtistNativeToolExecutor {
                 }
 
                 ArtistNativeToolKind.SET_DIRECTOR_STYLE -> {
-                    parseHexColor(call.colorHex)?.let {
+                    val bgHex = call.colorHex.ifBlank { call.gradientBottomHex }
+                    parseHexColor(bgHex)?.let {
                         ctx.project = ctx.project.copy(backgroundColorArgb = it)
-                        ctx.applied.add("BG ${call.colorHex}")
+                        ctx.applied.add("BG $bgHex")
                     }
                     if (call.fps in 4..30) {
                         ctx.project = ctx.project.copy(fps = call.fps)
@@ -505,21 +566,24 @@ object AiArtistNativeToolExecutor {
                 }
 
                 else -> {
-                    val keepGoing = AiArtistExtendedToolOps.execute(ctx, call, ::matchesTarget)
-                    if (!keepGoing) {
-                        ctx.opResults.add(
-                            DrawingOpResult(
-                                operationId = opId,
-                                tool = call.tool,
-                                status = if (ctx.pendingConfirm != null) DrawingOpStatus.NEEDS_CONFIRMATION else DrawingOpStatus.FAILED,
-                                affectedLayerIds = ctx.affectedLayerIds.toList(),
-                                affectedFrameIndices = listOf(fi),
-                                summary = ctx.pendingConfirm?.title ?: "Stopped",
-                                warnings = validation.warnings,
-                                errors = ctx.errors.drop(errorsBefore),
+                    val handledInteractive = AiArtistInteractiveToolOps.execute(ctx, call, fi)
+                    if (!handledInteractive) {
+                        val keepGoing = AiArtistExtendedToolOps.execute(ctx, call, ::matchesTarget)
+                        if (!keepGoing) {
+                            ctx.opResults.add(
+                                DrawingOpResult(
+                                    operationId = opId,
+                                    tool = call.tool,
+                                    status = if (ctx.pendingConfirm != null) DrawingOpStatus.NEEDS_CONFIRMATION else DrawingOpStatus.FAILED,
+                                    affectedLayerIds = ctx.affectedLayerIds.toList(),
+                                    affectedFrameIndices = listOf(fi),
+                                    summary = ctx.pendingConfirm?.title ?: "Stopped",
+                                    warnings = validation.warnings,
+                                    errors = ctx.errors.drop(errorsBefore),
+                                )
                             )
-                        )
-                        break
+                            break
+                        }
                     }
                 }
             }
@@ -574,6 +638,15 @@ object AiArtistNativeToolExecutor {
             createdElementIds = ctx.createdElementIds,
             affectedLayerIds = ctx.affectedLayerIds,
             affectedFrameIndices = ctx.affectedFrameIndices,
+            newPalettes = ctx.newPalettes,
+            mediaRequestsToGenerate = ctx.mediaRequests,
+            requestedReviewVideo = ctx.requestedReviewVideo,
+            selectedElementIds = if (ctx.selectionChanged) ctx.selectedIds else null,
+            selectedLassoPolygon = ctx.lassoPolygon,
+            copiedElements = if (ctx.clipboardChanged) ctx.clipboard else null,
+            brushUpdate = ctx.brushUpdate,
+            colorUpdate = ctx.colorUpdate,
+            playbackCommand = ctx.playbackCommand,
         )
     }
 
@@ -610,17 +683,29 @@ object AiArtistNativeToolExecutor {
      * applying Catmull-Rom spline smoothing to organic `PATH` elements so character
      * contours, hair, capes, and anatomy look fluid and hand-drawn instead of blocky.
      */
-    fun toNativeStrokeElement(spec: ArtistElementSpec): StrokeElement? {
+    fun toNativeStrokeElement(
+        spec: ArtistElementSpec,
+        creationSource: String = "ai_artist",
+    ): StrokeElement? {
         if (spec.points.isEmpty()) return null
         if (spec.points.any { !it.x.isFinite() || !it.y.isFinite() }) return null
-        if (!spec.opacity.isFinite()) return null
+        if (!spec.opacity.isFinite() || !spec.strokeWidth.isFinite()) return null
         val isEraser = spec.shape.uppercase() == "ERASER_PATH"
         val colorArgb = parseHexColor(spec.colorHex) ?: 0xFF16161DL
         val fillArgb = parseHexColor(spec.fillHex)
         val gradEnd = parseHexColor(spec.gradientEndHex)
-        val rawPts = spec.points.map {
-            NormalizedPoint(it.x.coerceIn(0.01f, 0.99f), it.y.coerceIn(0.01f, 0.99f), 1f)
+        val rawPts = spec.points.map { p ->
+            NormalizedPoint(
+                x = p.x.coerceIn(0.01f, 0.99f),
+                y = p.y.coerceIn(0.01f, 0.99f),
+                pressure = p.pressure.takeIf { it.isFinite() }?.coerceIn(0.05f, 1.5f) ?: 1f,
+                inHandleX = p.inHandleX?.takeIf { it.isFinite() }?.coerceIn(-0.5f, 1.5f),
+                inHandleY = p.inHandleY?.takeIf { it.isFinite() }?.coerceIn(-0.5f, 1.5f),
+                outHandleX = p.outHandleX?.takeIf { it.isFinite() }?.coerceIn(-0.5f, 1.5f),
+                outHandleY = p.outHandleY?.takeIf { it.isFinite() }?.coerceIn(-0.5f, 1.5f),
+            )
         }
+        val nowMs = System.currentTimeMillis()
 
         if (spec.shape.uppercase() == "TEXT" && spec.text.isNotBlank()) {
             val font = runCatching { TextFontFamily.valueOf(spec.textFont.uppercase()) }.getOrDefault(TextFontFamily.SANS)
@@ -647,6 +732,8 @@ object AiArtistNativeToolExecutor {
                 partId = spec.partId.takeIf { it.isNotBlank() },
                 correspondenceGroupId = spec.correspondenceGroupId.takeIf { it.isNotBlank() },
                 poseRole = spec.poseRole.takeIf { it.isNotBlank() },
+                creationSource = creationSource,
+                createdAtMs = nowMs,
             )
         }
 
@@ -659,22 +746,24 @@ object AiArtistNativeToolExecutor {
             "ARROW" -> ShapeKind.ARROW
             else -> null
         }
+        val hasCubic = rawPts.any { it.hasCubicHandles }
 
         val finalPts = when {
             shapeKind != null && rawPts.size == 1 -> {
                 val c = rawPts.first()
                 listOf(
-                    NormalizedPoint((c.x - 0.06f).coerceIn(0.01f, 0.99f), (c.y - 0.06f).coerceIn(0.01f, 0.99f)),
-                    NormalizedPoint((c.x + 0.06f).coerceIn(0.01f, 0.99f), (c.y + 0.06f).coerceIn(0.01f, 0.99f)),
+                    NormalizedPoint((c.x - 0.06f).coerceIn(0.01f, 0.99f), (c.y - 0.06f).coerceIn(0.01f, 0.99f), c.pressure),
+                    NormalizedPoint((c.x + 0.06f).coerceIn(0.01f, 0.99f), (c.y + 0.06f).coerceIn(0.01f, 0.99f), c.pressure),
                 )
             }
             shapeKind != null -> listOf(rawPts.first(), rawPts.last())
+            hasCubic -> rawPts // preserve exact cubic Bézier control handles!
             spec.smoothCurve && rawPts.size >= 3 -> catmullRomSmooth(rawPts, subdivisions = 4)
             else -> rawPts
         }
 
-        val brush = runCatching { BrushStyle.valueOf(spec.brushStyle.uppercase()) }
-            .getOrDefault(if (spec.filled) BrushStyle.GOUACHE else BrushStyle.PEN)
+        val fallbackBrush = if (spec.filled) BrushStyle.GOUACHE else BrushStyle.PEN
+        val brush = AiArtistInteractiveToolOps.resolveBrushStyle(spec.brushStyle, fallbackBrush)
         val gradStyle = when {
             gradEnd == null -> GradientStyle.NONE
             spec.gradientStyle.equals("RADIAL", ignoreCase = true) -> GradientStyle.RADIAL
@@ -682,6 +771,19 @@ object AiArtistNativeToolExecutor {
             spec.filled -> GradientStyle.LINEAR
             else -> GradientStyle.NONE
         }
+        val hasCustomTuning = spec.brushSpacing != null || spec.brushJitter != null ||
+            spec.brushTaper != null || spec.pressureResponse != null || spec.brushFlow != null
+        val tuning = if (hasCustomTuning) {
+            BrushTuning(
+                spacing = spec.brushSpacing ?: 1.0f,
+                jitter = spec.brushJitter ?: 0.0f,
+                taper = spec.brushTaper ?: 0.35f,
+                pressureResponse = spec.pressureResponse ?: 1.0f,
+                flow = spec.brushFlow ?: 1.0f,
+            ).clamped()
+        } else null
+        val hasVariablePressure = finalPts.any { kotlin.math.abs(it.pressure - 1f) > 0.02f }
+        val isClosed = spec.isClosedPath || (shapeKind == null && spec.filled && finalPts.size >= 3)
 
         return StrokeElement(
             points = finalPts,
@@ -691,12 +793,13 @@ object AiArtistNativeToolExecutor {
             brushStyle = brush,
             isEraser = isEraser,
             shapeKind = shapeKind,
-            shapeFilled = shapeKind != null && spec.filled,
+            shapeFilled = spec.filled && (shapeKind != null || finalPts.size >= 3),
             fillColorArgb = if (shapeKind == null && spec.filled) (fillArgb ?: colorArgb) else fillArgb,
             gradientStyle = gradStyle,
             gradientEndColorArgb = if (gradStyle != GradientStyle.NONE) gradEnd else null,
-            tapered = spec.tapered,
+            tapered = spec.tapered || hasVariablePressure,
             alphaClipped = spec.alphaClipped,
+            brushTuning = tuning,
             blurStrength = spec.blurStrength.coerceIn(0f, 1f),
             groupId = spec.groupTag.takeIf { it.isNotBlank() }?.let { "grp_${it.replace(" ", "_")}" },
             label = spec.label.takeIf { it.isNotBlank() },
@@ -704,12 +807,15 @@ object AiArtistNativeToolExecutor {
             partId = spec.partId.takeIf { it.isNotBlank() },
             correspondenceGroupId = spec.correspondenceGroupId.takeIf { it.isNotBlank() },
             poseRole = spec.poseRole.takeIf { it.isNotBlank() },
+            isClosedPath = isClosed,
+            creationSource = creationSource,
+            createdAtMs = nowMs,
         )
     }
 
     /**
-     * Smoothly subdivides control points using centripetal-like Catmull-Rom interpolation
-     * so organic curves look hand-inked instead of jagged polygons.
+     * Smoothly subdivides control points using Catmull-Rom interpolation while smoothly
+     * interpolating per-point pressure so organic strokes preserve stylus dynamics.
      */
     internal fun catmullRomSmooth(
         pts: List<NormalizedPoint>,
@@ -738,7 +844,8 @@ object AiArtistNativeToolExecutor {
                         (2f * p0.y - 5f * p1.y + 4f * p2.y - p3.y) * t2 +
                         (-p0.y + 3f * p1.y - 3f * p2.y + p3.y) * t3
                     )
-                out.add(NormalizedPoint(x.coerceIn(0.01f, 0.99f), y.coerceIn(0.01f, 0.99f), 1f))
+                val pressure = (p1.pressure + (p2.pressure - p1.pressure) * t).coerceIn(0.05f, 1.5f)
+                out.add(NormalizedPoint(x.coerceIn(0.01f, 0.99f), y.coerceIn(0.01f, 0.99f), pressure))
             }
         }
         out.add(pts.last())
@@ -780,6 +887,29 @@ object AiArtistNativeToolExecutor {
         return when (clean.length) {
             6 -> clean.toLongOrNull(16)?.let { 0xFF000000L or it }
             8 -> clean.toLongOrNull(16)
+            else -> null
+        }
+    }
+
+    fun parseNamedOrHexColor(raw: String?): Long? {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        parseHexColor(clean)?.let { return it }
+        return when (clean.lowercase()) {
+            "white" -> 0xFFFFFFFFL
+            "black" -> 0xFF0E1016L
+            "yellow", "gold", "sun", "amber" -> 0xFFFFE047L
+            "red", "crimson" -> 0xFFEF4444L
+            "pink", "magenta" -> 0xFFFF1F71L
+            "blue", "sky", "sky blue" -> 0xFF38BDF8L
+            "navy", "dark blue", "night", "night sky", "midnight" -> 0xFF0F172AL
+            "purple", "violet", "indigo" -> 0xFF7C3AEDL
+            "green", "emerald" -> 0xFF10B981L
+            "orange", "sunset", "sunset orange" -> 0xFFF97316L
+            "cyan", "teal", "aqua" -> 0xFF06B6D4L
+            "gray", "grey" -> 0xFF64748BL
+            "cream", "beige", "warm white" -> 0xFFFFF8E7L
+            "brown" -> 0xFF78350FL
             else -> null
         }
     }

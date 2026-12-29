@@ -383,7 +383,38 @@ data class NormalizedPoint(
     val y: Float,
     val pressure: Float = 1f,
     val pointId: String = "",
-)
+    val inHandleX: Float? = null,
+    val inHandleY: Float? = null,
+    val outHandleX: Float? = null,
+    val outHandleY: Float? = null,
+) {
+    val hasInHandle: Boolean
+        get() = inHandleX != null && inHandleY != null && inHandleX.isFinite() && inHandleY.isFinite()
+
+    val hasOutHandle: Boolean
+        get() = outHandleX != null && outHandleY != null && outHandleX.isFinite() && outHandleY.isFinite()
+
+    val hasCubicHandles: Boolean
+        get() = hasInHandle || hasOutHandle
+
+    fun mapCoordinates(transform: (Float, Float) -> Pair<Float, Float>): NormalizedPoint {
+        val (nx, ny) = transform(x, y)
+        val inMapped = if (hasInHandle) transform(inHandleX!!, inHandleY!!) else null
+        val outMapped = if (hasOutHandle) transform(outHandleX!!, outHandleY!!) else null
+        return copy(
+            x = nx,
+            y = ny,
+            inHandleX = inMapped?.first,
+            inHandleY = inMapped?.second,
+            outHandleX = outMapped?.first,
+            outHandleY = outMapped?.second,
+        )
+    }
+
+    fun translated(dx: Float, dy: Float): NormalizedPoint = mapCoordinates { px, py ->
+        (px + dx) to (py + dy)
+    }
+}
 
 data class StrokeElement(
     val id: String = UUID.randomUUID().toString(),
@@ -424,6 +455,11 @@ data class StrokeElement(
     val correspondenceGroupId: String? = null,
     val parentAttachmentId: String? = null,
     val poseRole: String? = null,
+    /** True when freehand / Bézier contour should close back to the first point. */
+    val isClosedPath: Boolean = false,
+    /** Origin metadata (e.g., "user", "ai_artist", "ai_agent", "construction_guide", "model_sheet"). */
+    val creationSource: String? = null,
+    val createdAtMs: Long = 0L,
 )
 
 data class BrushTuning(
@@ -961,6 +997,7 @@ data class ProjectData(
     val annotations: List<CanvasAnnotation> = emptyList(),
     val skeletons: List<SkeletonData> = emptyList(),
     val animationClips: List<AnimationClip> = emptyList(),
+    val characters: List<CharacterIdentity> = emptyList(),
     val updatedAt: Long = System.currentTimeMillis(),
     val createdAt: Long = System.currentTimeMillis(),
 ) {

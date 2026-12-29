@@ -355,7 +355,7 @@ object BrushEngine {
         }
 
         // 6. Standard smooth path (with optional multi-pass textures/halos)
-        val path = BrushStampRenderer.buildSmoothPath(el.points, width, height)
+        val path = BrushStampRenderer.buildSmoothPath(el.points, width, height, closed = el.isClosedPath)
 
         when (style) {
             BrushStyle.DOUBLE_LINE -> {
@@ -548,7 +548,12 @@ object BrushEngine {
             this.style = Paint.Style.STROKE
             strokeCap = if (style == BrushStyle.CHISEL_NIB) Paint.Cap.SQUARE else Paint.Cap.ROUND
         }
-        val n = el.points.size
+        val sampledPoints = BrushStampRenderer.sampleCubicPolyline(
+            points = el.points,
+            closed = el.isClosedPath,
+            subdivisionsPerSegment = 8,
+        )
+        val n = sampledPoints.size
         val baseA = basePaint.alpha
         val wMult = styleWidthMultiplier(style)
         val tuning = el.brushTuning?.clamped()
@@ -558,19 +563,31 @@ object BrushEngine {
         val spacingStep = if (tuning != null && tuning.spacing > 1.05f) {
             (tuning.spacing).toInt().coerceIn(1, 3)
         } else 1
+        val pressureAffectsOpacity = style == BrushStyle.PENCIL ||
+            style == BrushStyle.MECHANICAL_PENCIL ||
+            style == BrushStyle.CHARCOAL ||
+            style == BrushStyle.WATERCOLOR_ROUND ||
+            style == BrushStyle.WATERCOLOR_WASH ||
+            style == BrushStyle.WATERCOLOR_MIX ||
+            style == BrushStyle.AIRBRUSH ||
+            style == BrushStyle.AIRBRUSH_SOFT ||
+            style == BrushStyle.SOFT_SHADE ||
+            style == BrushStyle.FADE_PEN ||
+            style == BrushStyle.SUMI_INK ||
+            style == BrushStyle.DRY_BRUSH
         val rng = if (jitterAmp > 0.1f) Random(el.id.hashCode() xor 0x5A3C) else null
         var i = 0
         while (i < n - 1) {
             val nextIdx = (i + spacingStep).coerceAtMost(n - 1)
-            val p0 = el.points[i]
-            val p1 = el.points[nextIdx]
+            val p0 = sampledPoints[i]
+            val p1 = sampledPoints[nextIdx]
             val t = i.toFloat() / (n - 1).coerceAtLeast(1)
-            val headTaper = when (style) {
+            val headTaper = if (el.isClosedPath) 1f else when (style) {
                 BrushStyle.FADE_PEN -> ((i + 1) / (n * 0.28f).coerceAtLeast(2f)).coerceAtMost(1f)
                 BrushStyle.BRUSH_PEN, BrushStyle.G_PEN, BrushStyle.SUMI_INK -> ((i + 1) / 4f).coerceAtMost(1f)
                 else -> ((i + 1) / 3f).coerceAtMost(1f)
             }
-            val tailTaper = when (style) {
+            val tailTaper = if (el.isClosedPath) 1f else when (style) {
                 BrushStyle.FADE_PEN -> ((n - 1 - i) / (n * 0.35f).coerceAtLeast(2f)).coerceAtMost(1f)
                 BrushStyle.BRUSH_PEN, BrushStyle.G_PEN, BrushStyle.SUMI_INK -> ((n - 1 - i) / 5f).coerceAtMost(1f)
                 else -> ((n - 1 - i) / 3f).coerceAtMost(1f)
@@ -578,9 +595,11 @@ object BrushEngine {
             val rawEndTaper = min(headTaper, tailTaper).coerceAtLeast(
                 if (style == BrushStyle.DIP_PEN_HARD || style == BrushStyle.FADE_PEN) 0.14f else 0.28f
             )
-            val endTaper = 1f - (1f - rawEndTaper) * (taperStrength / 0.35f).coerceIn(0f, 1.8f)
-            val rawP = ((p0.pressure + p1.pressure) * 0.5f).coerceIn(0.2f, 1.6f)
-            val avgPressure = Math.pow(rawP.toDouble(), pressureExp.toDouble()).toFloat().coerceIn(0.2f, 1.8f)
+            val endTaper = if (el.isClosedPath) 1f else {
+                1f - (1f - rawEndTaper) * (taperStrength / 0.35f).coerceIn(0f, 1.8f)
+            }
+            val rawP = ((p0.pressure + p1.pressure) * 0.5f).coerceIn(0.12f, 1.6f)
+            val avgPressure = Math.pow(rawP.toDouble(), pressureExp.toDouble()).toFloat().coerceIn(0.16f, 1.8f)
             var widthFactor = endTaper.coerceAtLeast(0.08f) * avgPressure * wMult
 
             if (isAngledNib) {
@@ -596,10 +615,14 @@ object BrushEngine {
                 widthFactor *= 1.15f
             }
 
-            if (style == BrushStyle.FADE_PEN) {
-                val edgeFade = min(t / 0.22f, (1f - t) / 0.25f).coerceIn(0.18f, 1f)
-                segPaint.alpha = (baseA * edgeFade).toInt().coerceIn(10, 255)
+            var alphaScale = 1f
+            if (style == BrushStyle.FADE_PEN && !el.isClosedPath) {
+                alphaScale *= min(t / 0.22f, (1f - t) / 0.25f).coerceIn(0.18f, 1f)
             }
+            if (pressureAffectsOpacity) {
+                alphaScale *= (0.38f + 0.62f * avgPressure.coerceIn(0f, 1.15f))
+            }
+            segPaint.alpha = (baseA * alphaScale).toInt().coerceIn(8, 255)
             segPaint.strokeWidth = (strokePx * widthFactor).coerceAtLeast(1.0f)
             val jx = if (rng != null) (rng.nextFloat() - 0.5f) * 2f * jitterAmp else 0f
             val jy = if (rng != null) (rng.nextFloat() - 0.5f) * 2f * jitterAmp else 0f

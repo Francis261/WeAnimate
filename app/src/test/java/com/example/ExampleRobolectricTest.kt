@@ -2,9 +2,9 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.example.ai.AiAnimationAgent
 import com.example.ai.AiAnimationAssistant
-import com.example.ai.AiToolKind
+import com.example.ai.artist.ArtistNativeToolKind
+import com.example.ai.artist.FirebaseAiArtistProvider
 import com.example.data.model.AnimationJsonSerializer
 import com.example.data.model.FrameData
 import com.example.data.model.KeyframeEasing
@@ -79,13 +79,13 @@ class ExampleRobolectricTest {
         ]
       }
     """.trimIndent()
-    val turn = AiAnimationAgent.parseAgentResponseJson(json)
+    val turn = FirebaseAiArtistProvider.parseStepJson(json, "test-model")
     assertTrue(turn.reply.contains("hero"))
     assertEquals(2, turn.toolCalls.size)
-    assertEquals(AiToolKind.DRAW_ARTWORK, turn.toolCalls[0].tool)
+    assertEquals(ArtistNativeToolKind.DRAW_ELEMENTS, turn.toolCalls[0].tool)
     assertEquals("Hero Mascot", turn.toolCalls[0].layerName)
     assertEquals(1, turn.toolCalls[0].elements.size)
-    assertEquals(AiToolKind.CREATE_PRODUCTION, turn.toolCalls[1].tool)
+    assertEquals(ArtistNativeToolKind.CREATE_PRODUCTION, turn.toolCalls[1].tool)
     assertEquals(10, turn.toolCalls[1].frameCount)
     assertEquals(2, turn.toolCalls[1].frames.size)
     assertEquals(1.2f, turn.toolCalls[1].frames[1].scaleY, 0.01f)
@@ -151,14 +151,14 @@ class ExampleRobolectricTest {
         ]
       }
     """.trimIndent()
-    val turn = AiAnimationAgent.parseAgentResponseJson(json)
+    val turn = FirebaseAiArtistProvider.parseStepJson(json, "test-model")
     assertEquals(2, turn.toolCalls.size)
-    assertEquals(AiToolKind.ADD_SCENE, turn.toolCalls[0].tool)
+    assertEquals(ArtistNativeToolKind.ADD_SCENE, turn.toolCalls[0].tool)
     assertEquals("Hallway", turn.toolCalls[0].assetName)
     assertEquals("CROSSFADE", turn.toolCalls[0].transition)
     assertTrue(turn.toolCalls[0].copyBg)
-    assertEquals(AiToolKind.ADD_KEYFRAME, turn.toolCalls[1].tool)
-    assertEquals(2, turn.toolCalls[1].startFrame)
+    assertEquals(ArtistNativeToolKind.ADD_KEYFRAME, turn.toolCalls[1].tool)
+    assertEquals(2, turn.toolCalls[1].frameIndex)
     assertEquals("BOUNCE", turn.toolCalls[1].easing)
     assertEquals(12f, turn.toolCalls[1].rotationDeg, 0.01f)
   }
@@ -175,7 +175,7 @@ class ExampleRobolectricTest {
         ]
       }
     """.trimIndent()
-    val plan = AiAnimationAgent.parseAnimaticPlanJson(json)
+    val plan = FirebaseAiArtistProvider.parseAnimaticPlanJson(json, fallbackIdea = "Rainy Robot")
     assertEquals("Rainy Robot", plan.title)
     assertEquals("A lone robot shelters a glowing flower.", plan.logline)
     assertEquals(2, plan.scenes.size)

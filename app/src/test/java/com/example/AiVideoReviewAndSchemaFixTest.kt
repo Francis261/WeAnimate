@@ -1,13 +1,12 @@
 package com.example
 
-import com.example.ai.AiAnimationAgent
-import com.example.ai.AiChatMode
-import com.example.ai.AiToolExecutor
-import com.example.ai.AiToolKind
 import com.example.ai.AiVideoReviewEngine
 import com.example.ai.AiVideoReviewRequest
 import com.example.ai.AiVideoReviewScope
-import com.example.ai.ExternalAiChatClient
+import com.example.ai.artist.AiArtistNativeToolExecutor
+import com.example.ai.artist.ArtistNativeToolKind
+import com.example.ai.artist.ArtistTaskState
+import com.example.ai.artist.FirebaseAiArtistProvider
 import com.example.ai.formatFriendlyAiError
 import com.example.data.model.FrameData
 import com.example.data.model.LayerData
@@ -47,12 +46,12 @@ class AiVideoReviewAndSchemaFixTest {
         val raw = """
             {"thought":"Inspect Scene 2 frames 2-5 before finishing.","intent":"ACT","done":false,"reply":"Exporting a test video clip of frames 2-5.","tools":[{"tool":"REVIEW_VIDEO","scope":"RANGE","startFrame":1,"durationFrames":4,"sceneIndex":1,"fps":12},{"tool":"WATCH_VIDEO","scope":"ALL"}]}
         """.trimIndent()
-        val turn = ExternalAiChatClient.parseFlexibleTurnResponse(raw, "Gemini · 4 Hydrogen", AiChatMode.DRAW)
+        val turn = FirebaseAiArtistProvider.parseStepJson(raw, "Gemini · 4 Hydrogen")
         assertEquals(2, turn.toolCalls.size)
-        assertEquals(AiToolKind.REVIEW_VIDEO, turn.toolCalls[0].tool)
-        assertEquals(AiToolKind.REVIEW_VIDEO, turn.toolCalls[1].tool)
+        assertEquals(ArtistNativeToolKind.REVIEW_VIDEO, turn.toolCalls[0].tool)
+        assertEquals(ArtistNativeToolKind.REVIEW_VIDEO, turn.toolCalls[1].tool)
         assertEquals("RANGE", turn.toolCalls[0].scope)
-        assertEquals(1, turn.toolCalls[0].startFrame)
+        assertEquals(1, turn.toolCalls[0].frameIndex)
         assertEquals(4, turn.toolCalls[0].durationFrames)
 
         // Verify friendly error handles schema branching if ever seen
@@ -60,10 +59,6 @@ class AiVideoReviewAndSchemaFixTest {
             IllegalStateException("The specified schema produces a constraint that has too much branching for serving.")
         )
         assertTrue(friendly.contains("compact JSON", ignoreCase = true))
-
-        // Verify parseAgentResponseJson accepts REVIEW_VIDEO cleanly too
-        val direct = AiAnimationAgent.parseAgentResponseJson(raw, "4 Hydrogen", isPreFlightForDraw = true)
-        assertEquals(AiToolKind.REVIEW_VIDEO, direct.toolCalls[0].tool)
     }
 
     @Test
@@ -129,20 +124,23 @@ class AiVideoReviewAndSchemaFixTest {
             layers = listOf(LayerData(name = "Layer 1", frames = List(6) { FrameData() })),
         )
 
+        var task = ArtistTaskState(originalRequest = "Knight Anime", mainObjective = "Knight Anime")
+
         // Step 1: Set anime direction + draw knight on only frame 1 (deliberately missing frames 2-6!)
         val step1Raw = """
             {"thought":"Build knight riding horse anime at 12fps.","intent":"ACT","done":false,"reply":"Setting up anime scene and sketching knight on horse.","tools":[{"tool":"SET_DIRECTOR_STYLE","bgHex":"#0B132B","fps":12,"letterbox":"CINEMA_235","overlayMode":"VIGNETTE"},{"tool":"DRAW_ARTWORK","layerName":"Knight","elements":[{"shape":"OVAL","colorHex":"#3B4252","gradientEndHex":"#1E293B","filled":true,"points":[{"x":0.3,"y":0.5},{"x":0.7,"y":0.78}]},{"shape":"PATH","colorHex":"#1D1B38","brushStyle":"G_PEN","strokeWidth":0.012,"tapered":true,"points":[{"x":0.42,"y":0.25,"pressure":0.25},{"x":0.48,"y":0.42,"pressure":0.95},{"x":0.52,"y":0.55,"pressure":0.2}]},{"shape":"TRIANGLE","colorHex":"#E11D48","filled":true,"points":[{"x":0.34,"y":0.36},{"x":0.48,"y":0.52}]}]}]}
         """.trimIndent()
-        val step1Turn = AiAnimationAgent.parseAgentResponseJson(step1Raw, "4 Hydrogen", isPreFlightForDraw = true)
-        project = AiToolExecutor.executeBatch(project, 0, 0, step1Turn.toolCalls).updatedProject
+        val step1Turn = FirebaseAiArtistProvider.parseStepJson(step1Raw, "4 Hydrogen")
+        val step1Outcome = AiArtistNativeToolExecutor.executeBatch(project, task, 0, 0, step1Turn.toolCalls)
+        project = step1Outcome.updatedProject
+        task = step1Outcome.updatedTask
 
         // Step 2: Agent triggers REVIEW_VIDEO (ALL) to watch/check its own animation!
-        val reviewCall = AiAnimationAgent.parseAgentResponseJson(
+        val reviewCall = FirebaseAiArtistProvider.parseStepJson(
             """{"thought":"Export test video to inspect continuity and motion.","intent":"ACT","done":false,"reply":"Reviewing animation.","tools":[{"tool":"REVIEW_VIDEO","scope":"ALL"}]}""",
             "4 Hydrogen",
-            isPreFlightForDraw = true,
         )
-        val reviewOutcome = AiToolExecutor.executeBatch(project, 0, 0, reviewCall.toolCalls)
+        val reviewOutcome = AiArtistNativeToolExecutor.executeBatch(project, task, 0, 0, reviewCall.toolCalls)
         assertNotNull(reviewOutcome.requestedReviewVideo)
         val specBefore = AiVideoReviewEngine.resolveReviewSpec(project, reviewOutcome.requestedReviewVideo!!)
         val reportBefore = AiVideoReviewEngine.analyzeQuality(specBefore)
@@ -151,12 +149,11 @@ class AiVideoReviewAndSchemaFixTest {
         assertFalse("Review must notice missing camera keyframes", reportBefore.hasCameraMove)
 
         // Step 3: Agent fixes every issue spotted in review (backdrop held all frames + knight held + camera push-in + fx + play)
-        val fixTurn = AiAnimationAgent.parseAgentResponseJson(
+        val fixTurn = FirebaseAiArtistProvider.parseStepJson(
             """{"thought":"Review flagged missing frames and no camera move. Fix backdrop, hold Knight across all frames, add anime push-in and embers.","intent":"ACT","done":true,"reply":"Fixed continuity, added lush anime backdrop and dynamic camera push-in!","tools":[{"tool":"PAINT_ANIME_BACKDROP","preset":"ANIME_MEADOW","layerName":"Anime Meadow BG","applyToAllFrames":true,"insertAtBottom":true},{"tool":"COPY_FRAME_TO_ALL","layerName":"Knight","startFrame":0},{"tool":"ADD_PARTICLES","preset":"EMBERS","intensity":0.6},{"tool":"ADD_CAMERA_KEYFRAME","startFrame":0,"zoom":1.0,"centerX":0.5,"centerY":0.5},{"tool":"ADD_CAMERA_KEYFRAME","startFrame":5,"zoom":1.26,"centerX":0.52,"centerY":0.46},{"tool":"PLAYBACK_CONTROL","playbackAction":"PLAY"}]}""",
             "4 Hydrogen",
-            isPreFlightForDraw = true,
         )
-        val fixOutcome = AiToolExecutor.executeBatch(project, 0, 0, fixTurn.toolCalls)
+        val fixOutcome = AiArtistNativeToolExecutor.executeBatch(project, task, 0, 0, fixTurn.toolCalls)
         project = fixOutcome.updatedProject
 
         val reportAfter = AiVideoReviewEngine.analyzeQuality(

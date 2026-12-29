@@ -12,6 +12,9 @@ enum class QcSeverity {
 enum class QcCategory(val label: String) {
     FRAMING("Framing & Clipping"),
     SILHOUETTE("Silhouette"),
+    GEOMETRY("Geometry & Paths"),
+    PROPORTION("Character Proportions"),
+    OVERLAP("Duplicates & Overlaps"),
     ATTACHMENT("Prop Attachment"),
     MOTION("Motion & Timing"),
     ANNOTATION("Pinned Notes"),
@@ -24,6 +27,7 @@ data class QcFinding(
     val frameIndex: Int?,
     val message: String,
     val suggestedFix: String,
+    val targetElementIds: List<String> = emptyList(),
 )
 
 data class AnimationQcReport(
@@ -33,6 +37,10 @@ data class AnimationQcReport(
     val activeAnnotationCount: Int,
     val motionIssueCount: Int,
     val rigErrorCount: Int,
+    val technicalPassed: Boolean = passedGate,
+    val artisticPassed: Boolean = passedGate,
+    val invalidGeometryCount: Int = 0,
+    val duplicateStrokeCount: Int = 0,
 )
 
 enum class QcRubricDimension(val label: String) {
@@ -78,18 +86,194 @@ object AnimationQcEngine {
         var maxY = Float.NEGATIVE_INFINITY
         var visibleCount = 0
 
+        var invalidGeometryCount = 0
+        var duplicateStrokeCount = 0
+        val outOfBoundsIds = mutableListOf<String>()
+        val degenerateIds = mutableListOf<String>()
+        val invalidIds = mutableListOf<String>()
+        val duplicateIds = mutableListOf<String>()
+        val seenSignatures = mutableSetOf<String>()
+        val partBoxes = mutableMapOf<String, FloatArray>() // partId -> [minX, minY, maxX, maxY]
+
         project.layers.forEach { layer ->
             if (!layer.isVisible || !layer.isFrameInTrimRange(fi, project.frameCount)) return@forEach
             val frame = layer.frames.getOrNull(fi) ?: return@forEach
             val elements = CanvasRenderer.resolveDeformedElements(frame.elements, project.skeletons, fi)
             elements.forEach { el ->
-                if (el.isHidden || el.isEraser || el.points.isEmpty()) return@forEach
+                if (el.isHidden || el.isEraser) return@forEach
+                if (el.points.isEmpty()) {
+                    degenerateIds.add(el.id)
+                    return@forEach
+                }
+                val hasBadCoord = el.points.any {
+                    !it.x.isFinite() || !it.y.isFinite() || !it.pressure.isFinite() ||
+                        (it.inHandleX != null && !it.inHandleX.isFinite()) ||
+                        (it.inHandleY != null && !it.inHandleY.isFinite()) ||
+                        (it.outHandleX != null && !it.outHandleX.isFinite()) ||
+                        (it.outHandleY != null && !it.outHandleY.isFinite())
+                }
+                if (hasBadCoord || !el.opacity.isFinite() || !el.strokeWidthNorm.isFinite()) {
+                    invalidGeometryCount++
+                    invalidIds.add(el.id)
+                    return@forEach
+                }
                 visibleCount++
+                var eMinX = Float.POSITIVE_INFINITY
+                var eMinY = Float.POSITIVE_INFINITY
+                var eMaxX = Float.NEGATIVE_INFINITY
+                var eMaxY = Float.NEGATIVE_INFINITY
                 el.points.forEach { pt ->
                     if (pt.x < minX) minX = pt.x
                     if (pt.y < minY) minY = pt.y
                     if (pt.x > maxX) maxX = pt.x
                     if (pt.y > maxY) maxY = pt.y
+                    if (pt.x < eMinX) eMinX = pt.x
+                    if (pt.y < eMinY) eMinY = pt.y
+                    if (pt.x > eMaxX) eMaxX = pt.x
+                    if (pt.y > eMaxY) eMaxY = pt.y
+                }
+                if (eMinX < -0.05f || eMinY < -0.05f || eMaxX > 1.05f || eMaxY > 1.05f) {
+                    outOfBoundsIds.add(el.id)
+                }
+                val isText = !el.textContent.isNullOrBlank()
+                val eSpan = hypot((eMaxX - eMinX).toDouble(), (eMaxY - eMinY).toDouble()).toFloat()
+                if (!isText && el.points.size >= 2 && eSpan < 0.001f) {
+                    degenerateIds.add(el.id)
+                }
+                val sig = "${layer.id}|${el.colorArgb}|${el.brushStyle.name}|${el.points.size}|${(eMinX * 200).toInt()},${(eMinY * 200).toInt()},${(eMaxX * 200).toInt()},${(eMaxY * 200).toInt()}|${el.shapeKind?.name ?: "P"}|${el.shapeFilled}"
+                if (!seenSignatures.add(sig)) {
+                    duplicateStrokeCount++
+                    duplicateIds.add(el.id)
+                }
+                val pKey = if (!el.characterId.isNullOrBlank() && !el.partId.isNullOrBlank()) {
+                    "${el.characterId}:${el.partId}"
+                } else null
+                if (pKey != null && el.poseRole != com.example.data.model.AnimeConstructionGuideEngine.GUIDE_ROLE) {
+                    val prev = partBoxes[pKey]
+                    if (prev == null) {
+                        partBoxes[pKey] = floatArrayOf(eMinX, eMinY, eMaxX, eMaxY)
+                    } else {
+                        prev[0] = minOf(prev[0], eMinX)
+                        prev[1] = minOf(prev[1], eMinY)
+                        prev[2] = maxOf(prev[2], eMaxX)
+                        prev[3] = maxOf(prev[3], eMaxY)
+                    }
+                }
+            }
+        }
+
+        if (invalidIds.isNotEmpty()) {
+            findings.add(
+                QcFinding(
+                    category = QcCategory.GEOMETRY,
+                    severity = QcSeverity.BLOCKER,
+                    frameIndex = fi,
+                    message = "${invalidIds.size} element(s) contain invalid NaN/Infinite coordinates or widths on F${fi + 1}.",
+                    suggestedFix = "Remove or sanitize invalid elements before rendering or export.",
+                    targetElementIds = invalidIds,
+                )
+            )
+        }
+        if (degenerateIds.isNotEmpty()) {
+            findings.add(
+                QcFinding(
+                    category = QcCategory.GEOMETRY,
+                    severity = QcSeverity.WARNING,
+                    frameIndex = fi,
+                    message = "${degenerateIds.size} broken/zero-length path(s) detected on F${fi + 1}.",
+                    suggestedFix = "Delete degenerate elements or supply at least 2 distinct points.",
+                    targetElementIds = degenerateIds,
+                )
+            )
+        }
+        if (outOfBoundsIds.isNotEmpty()) {
+            findings.add(
+                QcFinding(
+                    category = QcCategory.FRAMING,
+                    severity = QcSeverity.WARNING,
+                    frameIndex = fi,
+                    message = "${outOfBoundsIds.size} element(s) extend outside safe canvas bounds on F${fi + 1}.",
+                    suggestedFix = "Reposition or scale out-of-canvas elements back inside 0..1.",
+                    targetElementIds = outOfBoundsIds,
+                )
+            )
+        }
+        if (duplicateIds.size >= 2) {
+            findings.add(
+                QcFinding(
+                    category = QcCategory.OVERLAP,
+                    severity = QcSeverity.WARNING,
+                    frameIndex = fi,
+                    message = "${duplicateIds.size} excessive duplicate stroke(s) detected on F${fi + 1}.",
+                    suggestedFix = "Delete redundant duplicate elements to keep artwork clean and lightweight.",
+                    targetElementIds = duplicateIds,
+                )
+            )
+        }
+
+        // Cross-character / left-vs-right eye overlap sanity check
+        val charIds = project.layers.flatMap { l ->
+            l.frames.getOrNull(fi)?.elements?.mapNotNull { it.characterId?.takeIf { c -> c.isNotBlank() } } ?: emptyList()
+        }.distinct()
+        charIds.forEach { cid ->
+            val lEye = partBoxes["$cid:eye_left"]
+            val rEye = partBoxes["$cid:eye_right"]
+            if (lEye != null && rEye != null) {
+                val overlapX = minOf(lEye[2], rEye[2]) - maxOf(lEye[0], rEye[0])
+                val overlapY = minOf(lEye[3], rEye[3]) - maxOf(lEye[1], rEye[1])
+                if (overlapX > 0.004f && overlapY > 0.004f) {
+                    findings.add(
+                        QcFinding(
+                            category = QcCategory.OVERLAP,
+                            severity = QcSeverity.WARNING,
+                            frameIndex = fi,
+                            message = "Unintended overlap between eye_left and eye_right on character \"$cid\" (F${fi + 1}).",
+                            suggestedFix = "Separate eye_left and eye_right horizontally around the facial centerline.",
+                        )
+                    )
+                }
+            }
+        }
+
+        // Cross-frame character proportion consistency check (height drift > 28%)
+        if (project.frameCount >= 2 && charIds.isNotEmpty()) {
+            charIds.forEach { cid ->
+                val heights = mutableListOf<Float>()
+                for (fIdx in 0 until project.frameCount) {
+                    var cMinY = Float.POSITIVE_INFINITY
+                    var cMaxY = Float.NEGATIVE_INFINITY
+                    var found = false
+                    project.layers.forEach { l ->
+                        if (!l.isVisible) return@forEach
+                        val fr = l.frames.getOrNull(fIdx) ?: return@forEach
+                        fr.elements.forEach { el ->
+                            if (el.characterId == cid && !el.isHidden && el.poseRole != com.example.data.model.AnimeConstructionGuideEngine.GUIDE_ROLE) {
+                                el.points.forEach { pt ->
+                                    if (pt.y.isFinite()) {
+                                        found = true
+                                        if (pt.y < cMinY) cMinY = pt.y
+                                        if (pt.y > cMaxY) cMaxY = pt.y
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (found && cMaxY > cMinY) heights.add(cMaxY - cMinY)
+                }
+                if (heights.size >= 2) {
+                    val minH = heights.min()
+                    val maxH = heights.max()
+                    if (minH > 0.05f && (maxH - minH) / minH > 0.28f) {
+                        findings.add(
+                            QcFinding(
+                                category = QcCategory.PROPORTION,
+                                severity = QcSeverity.WARNING,
+                                frameIndex = null,
+                                message = "Character \"$cid\" height drifts ${(((maxH - minH) / minH) * 100).toInt()}% across frames.",
+                                suggestedFix = "Keep head-to-body proportions consistent across all keyframes using the model sheet.",
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -309,6 +493,14 @@ object AnimationQcEngine {
         }
         val score = (100 - penalty).coerceIn(0, 100)
         val hasBlockers = findings.any { it.severity == QcSeverity.BLOCKER }
+        val technicalPassed = invalidGeometryCount == 0 && rigErrorCount == 0 &&
+            findings.none { it.category == QcCategory.GEOMETRY && it.severity == QcSeverity.BLOCKER } &&
+            findings.none { it.category == QcCategory.ATTACHMENT && it.severity == QcSeverity.BLOCKER }
+        val artisticWarnings = findings.count {
+            it.category in setOf(QcCategory.FRAMING, QcCategory.SILHOUETTE, QcCategory.OVERLAP, QcCategory.PROPORTION, QcCategory.MOTION) &&
+                it.severity != QcSeverity.INFO
+        }
+        val artisticPassed = technicalPassed && artisticWarnings == 0 && score >= 70
         return AnimationQcReport(
             score = score,
             passedGate = !hasBlockers && score >= 60,
@@ -316,6 +508,10 @@ object AnimationQcEngine {
             activeAnnotationCount = activeNotes.size,
             motionIssueCount = motionIssueCount,
             rigErrorCount = rigErrorCount,
+            technicalPassed = technicalPassed,
+            artisticPassed = artisticPassed,
+            invalidGeometryCount = invalidGeometryCount,
+            duplicateStrokeCount = duplicateStrokeCount,
         )
     }
 

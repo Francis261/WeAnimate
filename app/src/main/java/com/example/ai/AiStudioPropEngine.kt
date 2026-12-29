@@ -66,8 +66,8 @@ object AiStudioPropEngine {
         val cx = centerX.coerceIn(0.18f, 0.82f)
         val sy = surfaceY.coerceIn(0.42f, 0.84f)
         val w = widthNorm.coerceIn(0.14f, 0.88f)
-        val c1 = AiToolExecutor.parseNamedOrHexColor(primaryHex)
-        val c2 = AiToolExecutor.parseNamedOrHexColor(secondaryHex)
+        val c1 = com.example.ai.artist.AiArtistNativeToolExecutor.parseNamedOrHexColor(primaryHex)
+        val c2 = com.example.ai.artist.AiArtistNativeToolExecutor.parseNamedOrHexColor(secondaryHex)
 
         val (title, els) = when (norm) {
             "WOODEN_TABLE" -> "Wooden Table" to buildWoodenTable(

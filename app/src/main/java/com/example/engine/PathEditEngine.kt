@@ -57,8 +57,41 @@ object PathEditEngine {
         if (pointIndex !in element.points.indices || !newX.isFinite() || !newY.isFinite()) return element
         val out = element.points.toMutableList()
         val old = out[pointIndex]
+        val clampedX = newX.coerceIn(0f, 1f)
+        val clampedY = newY.coerceIn(0f, 1f)
+        val dx = clampedX - old.x
+        val dy = clampedY - old.y
         val p = if (newPressure != null && newPressure.isFinite()) newPressure.coerceIn(0.05f, 2f) else old.pressure
-        out[pointIndex] = NormalizedPoint(newX.coerceIn(0f, 1f), newY.coerceIn(0f, 1f), p, old.pointId)
+        out[pointIndex] = old.copy(
+            x = clampedX,
+            y = clampedY,
+            pressure = p,
+            inHandleX = old.inHandleX?.let { (it + dx).coerceIn(-0.5f, 1.5f) },
+            inHandleY = old.inHandleY?.let { (it + dy).coerceIn(-0.5f, 1.5f) },
+            outHandleX = old.outHandleX?.let { (it + dx).coerceIn(-0.5f, 1.5f) },
+            outHandleY = old.outHandleY?.let { (it + dy).coerceIn(-0.5f, 1.5f) },
+        )
+        return element.copy(points = out)
+    }
+
+    /** Adjusts the incoming and/or outgoing cubic Bézier control handles for a point. */
+    fun setHandles(
+        element: StrokeElement,
+        pointIndex: Int,
+        inHandleX: Float? = null,
+        inHandleY: Float? = null,
+        outHandleX: Float? = null,
+        outHandleY: Float? = null,
+    ): StrokeElement {
+        if (pointIndex !in element.points.indices) return element
+        val out = element.points.toMutableList()
+        val old = out[pointIndex]
+        out[pointIndex] = old.copy(
+            inHandleX = inHandleX?.takeIf { it.isFinite() } ?: old.inHandleX,
+            inHandleY = inHandleY?.takeIf { it.isFinite() } ?: old.inHandleY,
+            outHandleX = outHandleX?.takeIf { it.isFinite() } ?: old.outHandleX,
+            outHandleY = outHandleY?.takeIf { it.isFinite() } ?: old.outHandleY,
+        )
         return element.copy(points = out)
     }
 
@@ -92,12 +125,18 @@ object PathEditEngine {
                 val after = cur[i + 1]
                 val avgX = (prev.x + after.x) * 0.5f
                 val avgY = (prev.y + after.y) * 0.5f
+                val nx = (p.x + (avgX - p.x) * s).coerceIn(0f, 1f)
+                val ny = (p.y + (avgY - p.y) * s).coerceIn(0f, 1f)
+                val dx = nx - p.x
+                val dy = ny - p.y
                 next.add(
-                    NormalizedPoint(
-                        x = (p.x + (avgX - p.x) * s).coerceIn(0f, 1f),
-                        y = (p.y + (avgY - p.y) * s).coerceIn(0f, 1f),
-                        pressure = p.pressure,
-                        pointId = p.pointId,
+                    p.copy(
+                        x = nx,
+                        y = ny,
+                        inHandleX = p.inHandleX?.let { it + dx },
+                        inHandleY = p.inHandleY?.let { it + dy },
+                        outHandleX = p.outHandleX?.let { it + dx },
+                        outHandleY = p.outHandleY?.let { it + dy },
                     )
                 )
             }
@@ -153,15 +192,11 @@ object PathEditEngine {
 
         val out = pts.mapIndexed { idx, p ->
             if (idx !in s..e) p
-            else {
-                val dx = (p.x - cx) * sx
-                val dy = (p.y - cy) * sy
-                NormalizedPoint(
-                    x = (dx * cosA - dy * sinA + cx + ox).coerceIn(0f, 1f),
-                    y = (dx * sinA + dy * cosA + cy + oy).coerceIn(0f, 1f),
-                    pressure = p.pressure,
-                    pointId = p.pointId,
-                )
+            else p.mapCoordinates { px, py ->
+                val dx = (px - cx) * sx
+                val dy = (py - cy) * sy
+                (dx * cosA - dy * sinA + cx + ox).coerceIn(-0.5f, 1.5f) to
+                    (dx * sinA + dy * cosA + cy + oy).coerceIn(-0.5f, 1.5f)
             }
         }
         return element.copy(points = out)

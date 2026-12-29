@@ -1,13 +1,17 @@
 package com.example.ai
 
+import com.example.ai.artist.AiMediaRequest
+import com.example.ai.artist.ArtistNativeToolCall
+import com.example.ai.artist.ArtistNativeToolKind
+
 /**
- * Pure Kotlin policy that keeps the autonomous AI agent moving when raster/photo
+ * Pure Kotlin policy that keeps the autonomous Native AI Artist moving when raster/photo
  * image generation fails or is unavailable:
  * - Classifies failed BACKGROUND requests into WeAnimate's richest matching
  *   multi-plane `PAINT_ANIME_BACKDROP` preset (held across all frames at bottom).
  * - Produces explicit agent observations directing subsequent steps to rely on
- *   native layered drawing (`CREATE_PRODUCTION`, `DRAW_ARTWORK`, `ADD_CEL_SHADE`,
- *   `APPLY_LAYER_EFFECT`, `ADD_CAMERA_KEYFRAME`, `ADD_TEXT`, `PLAYBACK_CONTROL`).
+ *   native layered drawing (`CREATE_PRODUCTION`, `DRAW_ELEMENTS`, `ADD_CEL_SHADE`,
+ *   `SET_LAYER_FX`, `SET_CAMERA_KEYFRAME`, `ADD_TEXT`, `PLAYBACK_CONTROL`).
  * - Decides when to force-continue the loop instead of stopping early on a failed image call.
  */
 object AiMediaFallbackPolicy {
@@ -32,16 +36,16 @@ object AiMediaFallbackPolicy {
      * Generates immediate native drawing tool calls to stand in for failed/skipped
      * background image requests so the canvas never stays blank.
      */
-    fun buildFallbackDrawingCalls(failedRequests: List<AiMediaRequest>): List<AiToolCall> {
+    fun buildFallbackDrawingCalls(failedRequests: List<AiMediaRequest>): List<ArtistNativeToolCall> {
         val seenPresets = mutableSetOf<String>()
-        val calls = mutableListOf<AiToolCall>()
+        val calls = mutableListOf<ArtistNativeToolCall>()
         for (req in failedRequests) {
             if (req.mediaMode == AiMediaMode.BACKGROUND) {
                 val preset = classifyBackdropPreset(req.prompt)
                 if (seenPresets.add(preset)) {
                     calls.add(
-                        AiToolCall(
-                            tool = AiToolKind.PAINT_ANIME_BACKDROP,
+                        ArtistNativeToolCall(
+                            tool = ArtistNativeToolKind.PAINT_ANIME_BACKDROP,
                             preset = preset,
                             layerName = req.layerName.ifBlank { "Anime Backdrop" }.take(28),
                             applyToAllFrames = true,

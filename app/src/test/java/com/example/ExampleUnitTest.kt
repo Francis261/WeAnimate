@@ -64,14 +64,14 @@ import com.example.engine.CelShadeEngine
 import com.example.engine.CycleGuideEngine
 import com.example.engine.SquashStretchEngine
 import com.example.engine.StrokeCleanupEngine
-import com.example.ai.AiAnimationAgent
 import com.example.ai.AiAnimationAssistant
-import com.example.ai.AiFrameSpec
-import com.example.ai.AiToolCall
-import com.example.ai.AiToolExecutor
-import com.example.ai.AiToolKind
-import com.example.ai.AiVectorElementSpec
-import com.example.ai.AiVectorPoint
+import com.example.ai.artist.AiArtistNativeToolExecutor
+import com.example.ai.artist.ArtistElementSpec
+import com.example.ai.artist.ArtistFrameSpec
+import com.example.ai.artist.ArtistNativeToolCall
+import com.example.ai.artist.ArtistNativeToolKind
+import com.example.ai.artist.ArtistPoint
+import com.example.ai.artist.ArtistTaskState
 import com.example.data.model.KeyframeEasing
 import com.example.data.model.SceneTransition
 import com.example.engine.SceneSequenceEngine
@@ -598,36 +598,37 @@ class ExampleUnitTest {
 
     @Test
     fun aiAgent_convertsVectorSpecsAndExecutesToolBatch() {
-        assertEquals(0xFFFF1F71L, AiAnimationAgent.parseHexColor("#FF1F71"))
-        assertEquals(0xFF00D4FFL, AiAnimationAgent.parseHexColor("00d4ff"))
-        assertEquals(null, AiAnimationAgent.parseHexColor("#12"))
+        assertEquals(0xFFFF1F71L, AiArtistNativeToolExecutor.parseHexColor("#FF1F71"))
+        assertEquals(0xFF00D4FFL, AiArtistNativeToolExecutor.parseHexColor("00d4ff"))
+        assertEquals(null, AiArtistNativeToolExecutor.parseHexColor("#12"))
 
-        val ovalEl = AiAnimationAgent.toStrokeElement(
-            AiVectorElementSpec(
+        val ovalEl = AiArtistNativeToolExecutor.toNativeStrokeElement(
+            ArtistElementSpec(
                 shape = "OVAL",
                 colorHex = "#FF1F71",
                 filled = true,
-                points = listOf(AiVectorPoint(0.2f, 0.2f), AiVectorPoint(0.6f, 0.6f)),
+                points = listOf(ArtistPoint(0.2f, 0.2f), ArtistPoint(0.6f, 0.6f)),
             )
         )
         assertEquals(ShapeKind.OVAL, ovalEl?.shapeKind)
         assertTrue(ovalEl?.shapeFilled == true)
 
-        val pathEl = AiAnimationAgent.toStrokeElement(
-            AiVectorElementSpec(
+        val pathEl = AiArtistNativeToolExecutor.toNativeStrokeElement(
+            ArtistElementSpec(
                 shape = "PATH",
                 colorHex = "#00D4FF",
-                points = listOf(AiVectorPoint(0.1f, 0.5f), AiVectorPoint(0.5f, 0.2f), AiVectorPoint(0.9f, 0.5f)),
+                smoothCurve = false,
+                points = listOf(ArtistPoint(0.1f, 0.5f), ArtistPoint(0.5f, 0.2f), ArtistPoint(0.9f, 0.5f)),
             )
         )
         assertEquals(null, pathEl?.shapeKind)
         assertEquals(3, pathEl?.points?.size)
 
-        val textEl = AiAnimationAgent.toStrokeElement(
-            AiVectorElementSpec(
+        val textEl = AiArtistNativeToolExecutor.toNativeStrokeElement(
+            ArtistElementSpec(
                 shape = "TEXT",
                 colorHex = "#FFFFFF",
-                points = listOf(AiVectorPoint(0.5f, 0.15f)),
+                points = listOf(ArtistPoint(0.5f, 0.15f)),
                 text = "BOOM!",
             )
         )
@@ -639,50 +640,51 @@ class ExampleUnitTest {
             fps = 12,
             layers = listOf(LayerData(name = "Base", frames = List(6) { FrameData() })),
         )
-        val starSpec = AiVectorElementSpec(
+        val starSpec = ArtistElementSpec(
             shape = "STAR",
             colorHex = "#FFD166",
             filled = true,
-            points = listOf(AiVectorPoint(0.3f, 0.3f), AiVectorPoint(0.7f, 0.7f)),
+            points = listOf(ArtistPoint(0.3f, 0.3f), ArtistPoint(0.7f, 0.7f)),
         )
-        val outcome = AiToolExecutor.executeBatch(
+        val outcome = AiArtistNativeToolExecutor.executeBatch(
             initialProject = baseProject,
-            currentFrameIndex = 0,
-            activeLayerIndex = 0,
+            initialTask = ArtistTaskState(originalRequest = "AI Test", mainObjective = "AI Test"),
+            frameIndex = 0,
+            initialActiveLayerIndex = 0,
             calls = listOf(
-                AiToolCall(
-                    tool = AiToolKind.DRAW_ARTWORK,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.DRAW_ELEMENTS,
                     layerName = "Hero Star",
                     elements = listOf(starSpec),
                 ),
-                AiToolCall(
-                    tool = AiToolKind.CREATE_PRODUCTION,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.CREATE_PRODUCTION,
                     layerName = "Rocket Run",
                     frameCount = 10,
                     fps = 16,
-                    bgHex = "#0E1020",
+                    gradientBottomHex = "#0E1020",
                     frames = listOf(
-                        AiFrameSpec(frameIndex = 0, elements = listOf(starSpec), offsetY = 0.2f),
-                        AiFrameSpec(frameIndex = 9, elements = listOf(starSpec), offsetY = -0.2f),
+                        ArtistFrameSpec(frameIndex = 0, elements = listOf(starSpec), offsetY = 0.2f),
+                        ArtistFrameSpec(frameIndex = 9, elements = listOf(starSpec), offsetY = -0.2f),
                     ),
                 ),
-                AiToolCall(
-                    tool = AiToolKind.CREATE_SYMBOL_ASSET,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.SAVE_TO_ASSET_LIBRARY,
                     assetName = "Gold Star",
                     elements = listOf(starSpec),
                 ),
-                AiToolCall(
-                    tool = AiToolKind.SET_PALETTE,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.SET_PALETTE,
                     assetName = "Midnight",
                     hexColors = listOf("#0E1020", "#1E2238", "#FF1F71", "#00D4FF", "#FFD166"),
                 ),
-                AiToolCall(
-                    tool = AiToolKind.ADD_PARTICLES,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.ADD_PARTICLES,
                     preset = "EMBERS",
                     intensity = 0.6f,
                 ),
-                AiToolCall(
-                    tool = AiToolKind.SET_DIRECTOR_STYLE,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.SET_DIRECTOR_STYLE,
                     overlayMode = "FILM_GRAIN",
                     letterbox = "CINEMA_235",
                 ),
@@ -700,7 +702,7 @@ class ExampleUnitTest {
         assertEquals(5, outcome.newPalettes.first().second.size)
         assertEquals(ScreenOverlayMode.FILM_GRAIN, outcome.updatedProject.screenOverlay.mode)
         assertEquals(LetterboxPreset.CINEMA_235, outcome.updatedProject.letterboxPreset)
-        assertTrue(outcome.badges.all { it.succeeded })
+        assertTrue(outcome.errors.isEmpty())
     }
 
     @Test
@@ -804,14 +806,15 @@ class ExampleUnitTest {
 
         // AI Multi-Scene Director tools
         val base = ProjectData(title = "Film", frameCount = 6, fps = 12, layers = listOf(LayerData(name = "Hero", frames = List(6) { FrameData() })))
-        val out = AiToolExecutor.executeBatch(
+        val out = AiArtistNativeToolExecutor.executeBatch(
             initialProject = base,
-            currentFrameIndex = 0,
-            activeLayerIndex = 0,
+            initialTask = ArtistTaskState(originalRequest = "Film", mainObjective = "Film"),
+            frameIndex = 0,
+            initialActiveLayerIndex = 0,
             calls = listOf(
-                AiToolCall(tool = AiToolKind.ADD_SCENE, assetName = "Inside Room", frameCount = 8, fps = 16, bgHex = "#1E1B2E", transition = "CROSSFADE", durationFrames = 5),
-                AiToolCall(tool = AiToolKind.ADD_KEYFRAME, startFrame = 3, assetName = "Step", offsetX = 0.25f, easing = "BOUNCE"),
-                AiToolCall(tool = AiToolKind.SWITCH_SCENE, sceneIndex = 0),
+                ArtistNativeToolCall(tool = ArtistNativeToolKind.ADD_SCENE, assetName = "Inside Room", frameCount = 8, fps = 16, gradientBottomHex = "#1E1B2E", transition = "CROSSFADE", durationFrames = 5),
+                ArtistNativeToolCall(tool = ArtistNativeToolKind.ADD_KEYFRAME, frameIndex = 3, assetName = "Step", offsetX = 0.25f, easing = "BOUNCE"),
+                ArtistNativeToolCall(tool = ArtistNativeToolKind.SWITCH_SCENE, sceneIndex = 0),
             ),
         )
         assertEquals(2, out.updatedProject.totalSceneCount)

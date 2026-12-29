@@ -549,4 +549,131 @@ object MotionAnalysisEngine {
         project.annotations
             .filter { !it.isResolved && (it.frameIndex == null || it.frameIndex == frameIndex) }
             .map { it.text }
+
+    /** Canonical 7-beat anime fighting choreography arc. */
+    enum class FightBeat(val label: String, val fraction: Float, val kind: String) {
+        STANCE_OPEN("Stance", 0.00f, "KEY"),
+        ANTICIPATION("Anticipation", 0.16f, "BREAKDOWN"),
+        ATTACK("Attack", 0.34f, "KEY"),
+        IMPACT("Impact", 0.48f, "IMPACT"),
+        REACTION("Reaction", 0.64f, "KEY"),
+        RECOVERY("Recovery", 0.82f, "BREAKDOWN"),
+        STANCE_CLOSE("Stance Reset", 1.00f, "KEY"),
+    }
+
+    /**
+     * Builds an [AnimationClip] with beat event markers for the full 7-beat combat exchange:
+     * stance → anticipation → attack → impact → reaction → recovery → stance.
+     */
+    fun createFightSequenceClip(
+        name: String = "Duel Exchange",
+        startFrame: Int = 0,
+        frameCount: Int = 14,
+        fps: Int = 12,
+        skeletonId: String? = null,
+        characterId: String? = null,
+    ): AnimationClip {
+        val dur = frameCount.coerceAtLeast(7)
+        val endFrame = startFrame + dur - 1
+        val events = FightBeat.entries.map { beat ->
+            ClipEventMarker(
+                frameOffset = kotlin.math.round(beat.fraction * (dur - 1)).toInt().coerceIn(0, dur - 1),
+                label = beat.label,
+                kind = beat.kind,
+            )
+        }
+        return AnimationClip(
+            name = name.trim().ifBlank { "Duel Exchange" },
+            actionType = ClipActionType.ATTACK,
+            startFrame = startFrame.coerceAtLeast(0),
+            endFrame = endFrame,
+            fps = fps.coerceIn(1, 60),
+            loop = true,
+            keyFrameOffsets = events.filter { it.kind == "KEY" || it.kind == "IMPACT" }.map { it.frameOffset }.distinct(),
+            breakdownOffsets = events.filter { it.kind == "BREAKDOWN" }.map { it.frameOffset }.distinct(),
+            easing = KeyframeEasing.SMOOTH,
+            skeletonId = skeletonId,
+            characterId = characterId,
+            events = events,
+        )
+    }
+
+    /**
+     * Generates expressive pose keyframes across all 7 combat beats for either the
+     * [isAttacker] = true fighter (coil → slash lunge → follow-through → recover) or
+     * [isAttacker] = false defender (guard → stagger recoil → brace → reset).
+     */
+    fun generateFightSequencePoseKeyframes(
+        skeleton: SkeletonData,
+        startFrame: Int = 0,
+        frameCount: Int = 14,
+        isAttacker: Boolean = true,
+        facingDir: Float = 1f, // +1 faces right, -1 faces left
+    ): List<BonePoseKeyframe> {
+        val dur = frameCount.coerceAtLeast(7)
+        val dir = if (facingDir >= 0f) 1f else -1f
+        val hipsId = skeleton.bones.firstOrNull { it.name.contains("hip", true) || it.name.contains("root", true) }?.id
+        val spineId = skeleton.bones.firstOrNull { it.name.contains("spine", true) || it.name.contains("torso", true) }?.id
+        val headId = skeleton.bones.firstOrNull { it.name.contains("head", true) }?.id
+        val rArmId = skeleton.bones.firstOrNull { it.name.contains("r", true) && (it.name.contains("upper", true) || it.name.contains("shoulder", true) || it.name.contains("arm", true)) }?.id
+        val lArmId = skeleton.bones.firstOrNull { it.name.contains("l", true) && (it.name.contains("upper", true) || it.name.contains("shoulder", true) || it.name.contains("arm", true)) }?.id
+        val rThighId = skeleton.bones.firstOrNull { it.name.contains("r", true) && it.name.contains("thigh", true) }?.id
+        val lThighId = skeleton.bones.firstOrNull { it.name.contains("l", true) && it.name.contains("thigh", true) }?.id
+
+        data class BeatPose(
+            val beat: FightBeat,
+            val hipDx: Float,
+            val hipDy: Float,
+            val spineDeg: Float,
+            val headDeg: Float,
+            val rArmDeg: Float,
+            val lArmDeg: Float,
+            val rThighDeg: Float,
+            val lThighDeg: Float,
+        )
+
+        val arc = if (isAttacker) {
+            listOf(
+                BeatPose(FightBeat.STANCE_OPEN,   0.00f,  0.000f,   8f,  -4f,  -20f,  25f, -12f,  12f),
+                BeatPose(FightBeat.ANTICIPATION, -0.04f,  0.020f, -18f,  10f, -110f,  45f, -22f,  16f),
+                BeatPose(FightBeat.ATTACK,        0.09f,  0.012f,  28f, -12f,   65f, -35f,  28f, -26f),
+                BeatPose(FightBeat.IMPACT,        0.11f,  0.018f,  34f, -14f,   82f, -45f,  32f, -30f),
+                BeatPose(FightBeat.REACTION,      0.07f,  0.010f,  20f,  -8f,   50f, -20f,  18f, -16f),
+                BeatPose(FightBeat.RECOVERY,      0.02f,  0.004f,  12f,  -5f,    5f,  10f,  -2f,   6f),
+                BeatPose(FightBeat.STANCE_CLOSE,  0.00f,  0.000f,   8f,  -4f,  -20f,  25f, -12f,  12f),
+            )
+        } else {
+            listOf(
+                BeatPose(FightBeat.STANCE_OPEN,   0.00f,  0.000f,  -6f,   3f,   18f, -22f,  10f, -10f),
+                BeatPose(FightBeat.ANTICIPATION,  0.01f,  0.014f,  -2f,   2f,  -38f, -52f,  14f, -12f),
+                BeatPose(FightBeat.ATTACK,        0.02f,  0.020f,   6f,  -4f,  -58f, -65f,  18f, -18f),
+                BeatPose(FightBeat.IMPACT,        0.06f,  0.010f,  24f,  22f,   45f,  20f, -20f,  24f),
+                BeatPose(FightBeat.REACTION,      0.09f,  0.024f,  32f,  26f,   62f,  36f, -28f,  30f),
+                BeatPose(FightBeat.RECOVERY,      0.03f,  0.008f,  10f,   8f,   28f, -10f,  -6f,  12f),
+                BeatPose(FightBeat.STANCE_CLOSE,  0.00f,  0.000f,  -6f,   3f,   18f, -22f,  10f, -10f),
+            )
+        }
+
+        val usedFrames = mutableSetOf<Int>()
+        return arc.mapNotNull { bp ->
+            val fi = (startFrame + kotlin.math.round(bp.beat.fraction * (dur - 1)).toInt())
+                .coerceIn(startFrame, startFrame + dur - 1)
+            if (!usedFrames.add(fi)) return@mapNotNull null
+            val map = linkedMapOf<String, BoneTransform>()
+            skeleton.bones.forEach { bone ->
+                var tr = bone.restTransform
+                when (bone.id) {
+                    hipsId -> tr = tr.copy(localX = tr.localX + bp.hipDx * dir, localY = tr.localY + bp.hipDy)
+                    spineId -> tr = tr.copy(localRotationDeg = SkeletonEngine.wrapIntoConstraintRange(tr.localRotationDeg + bp.spineDeg * dir, bone.constraint.minRotationDeg, bone.constraint.maxRotationDeg))
+                    headId -> tr = tr.copy(localRotationDeg = SkeletonEngine.wrapIntoConstraintRange(tr.localRotationDeg + bp.headDeg * dir, bone.constraint.minRotationDeg, bone.constraint.maxRotationDeg))
+                    rArmId -> tr = tr.copy(localRotationDeg = SkeletonEngine.wrapIntoConstraintRange(tr.localRotationDeg + bp.rArmDeg * dir, bone.constraint.minRotationDeg, bone.constraint.maxRotationDeg))
+                    lArmId -> tr = tr.copy(localRotationDeg = SkeletonEngine.wrapIntoConstraintRange(tr.localRotationDeg + bp.lArmDeg * dir, bone.constraint.minRotationDeg, bone.constraint.maxRotationDeg))
+                    rThighId -> tr = tr.copy(localRotationDeg = SkeletonEngine.wrapIntoConstraintRange(tr.localRotationDeg + bp.rThighDeg * dir, bone.constraint.minRotationDeg, bone.constraint.maxRotationDeg))
+                    lThighId -> tr = tr.copy(localRotationDeg = SkeletonEngine.wrapIntoConstraintRange(tr.localRotationDeg + bp.lThighDeg * dir, bone.constraint.minRotationDeg, bone.constraint.maxRotationDeg))
+                }
+                map[bone.id] = tr
+            }
+            BonePoseKeyframe(frameIndex = fi, boneTransforms = map, easing = KeyframeEasing.SMOOTH)
+        }.sortedBy { it.frameIndex }
+    }
 }

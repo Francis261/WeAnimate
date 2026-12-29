@@ -8,11 +8,14 @@ import com.example.ai.AiArtStylePreset
 import com.example.ai.AiImageQuality
 import com.example.ai.AiImageStudioEngine
 import com.example.ai.AiMediaMode
-import com.example.ai.AiMediaRequest
 import com.example.ai.AiMotionPreset
-import com.example.ai.AiToolExecutionBadge
-import com.example.ai.AiToolKind
+import com.example.ai.AiToolCallBlockItem
+import com.example.ai.AiToolCallStatus
 import com.example.ai.SpriteGridSpec
+import com.example.ai.artist.AiArtistNativeToolExecutor
+import com.example.ai.artist.AiMediaRequest
+import com.example.ai.artist.AiToolEditorContext
+import com.example.ai.artist.ArtistTaskState
 import com.example.data.model.FrameData
 import com.example.data.model.LayerData
 import com.example.data.model.ProjectData
@@ -38,7 +41,7 @@ internal data class AiMediaExecutionResult(
     val isCutout: Boolean = false,
     val title: String = "",
     val fps: Int = 12,
-    val badges: List<AiToolExecutionBadge> = emptyList(),
+    val toolBlocks: List<AiToolCallBlockItem> = emptyList(),
     val errors: List<String> = emptyList(),
 )
 
@@ -314,7 +317,7 @@ internal suspend fun EditorViewModel.executeAiMediaRequests(
     var isCutout = false
     var resultTitle = ""
     val resultFps = (_uiState.value.project?.fps ?: 12).coerceIn(6, 24)
-    val badges = mutableListOf<AiToolExecutionBadge>()
+    val toolBlocks = mutableListOf<AiToolCallBlockItem>()
     val errors = mutableListOf<String>()
     val dir = File(getApplication<Application>().filesDir, "ai_assets").apply { mkdirs() }
 
@@ -355,12 +358,13 @@ internal suspend fun EditorViewModel.executeAiMediaRequests(
                     primaryImagePath = sliced.framePaths.firstOrNull()
                     isCutout = req.removeBg
                     resultTitle = req.layerName.ifBlank { req.prompt.take(22) }
-                    badges.add(
-                        AiToolExecutionBadge(
-                            kind = AiToolKind.GENERATE_IMAGE_ASSET,
-                            title = "Generated ${grid.frameCount}F Clip",
-                            detail = "${req.artStyle.label} · ${req.quality.label}${if (req.removeBg) " · Cutout" else ""}",
-                            succeeded = true,
+                    toolBlocks.add(
+                        AiToolCallBlockItem(
+                            toolName = "GENERATE_IMAGE_ASSET",
+                            displayTitle = "Generated ${grid.frameCount}F Clip",
+                            category = "Media",
+                            status = AiToolCallStatus.DONE,
+                            summary = "${req.artStyle.label} · ${req.quality.label}${if (req.removeBg) " · Cutout" else ""}",
                         )
                     )
                 }
@@ -386,12 +390,13 @@ internal suspend fun EditorViewModel.executeAiMediaRequests(
                     primaryImagePath = savedPath
                     isCutout = req.removeBg
                     resultTitle = req.layerName.ifBlank { req.prompt.take(22) }
-                    badges.add(
-                        AiToolExecutionBadge(
-                            kind = AiToolKind.GENERATE_IMAGE_ASSET,
-                            title = "Generated Cutout Asset",
-                            detail = "${req.artStyle.label} · ${req.quality.label}",
-                            succeeded = true,
+                    toolBlocks.add(
+                        AiToolCallBlockItem(
+                            toolName = "GENERATE_IMAGE_ASSET",
+                            displayTitle = "Generated Cutout Asset",
+                            category = "Media",
+                            status = AiToolCallStatus.DONE,
+                            summary = "${req.artStyle.label} · ${req.quality.label}",
                         )
                     )
                 }
@@ -424,12 +429,13 @@ internal suspend fun EditorViewModel.executeAiMediaRequests(
                     primaryImagePath = savedPath
                     isCutout = false
                     resultTitle = req.layerName.ifBlank { "Restyled Frame" }
-                    badges.add(
-                        AiToolExecutionBadge(
-                            kind = AiToolKind.GENERATE_IMAGE_ASSET,
-                            title = "Restyled Frame",
-                            detail = "${req.artStyle.label} · ${req.quality.label}",
-                            succeeded = true,
+                    toolBlocks.add(
+                        AiToolCallBlockItem(
+                            toolName = "GENERATE_IMAGE_ASSET",
+                            displayTitle = "Restyled Frame",
+                            category = "Media",
+                            status = AiToolCallStatus.DONE,
+                            summary = "${req.artStyle.label} · ${req.quality.label}",
                         )
                     )
                 }
@@ -450,26 +456,43 @@ internal suspend fun EditorViewModel.executeAiMediaRequests(
                     primaryImagePath = savedPath
                     isCutout = false
                     resultTitle = req.layerName.ifBlank { "Painted BG" }
-                    badges.add(
-                        AiToolExecutionBadge(
-                            kind = AiToolKind.GENERATE_IMAGE_ASSET,
-                            title = "Painted Background",
-                            detail = "${req.artStyle.label} · ${req.quality.label}",
-                            succeeded = true,
+                    toolBlocks.add(
+                        AiToolCallBlockItem(
+                            toolName = "GENERATE_IMAGE_ASSET",
+                            displayTitle = "Painted Background",
+                            category = "Media",
+                            status = AiToolCallStatus.DONE,
+                            summary = "${req.artStyle.label} · ${req.quality.label}",
                         )
                     )
                 }
             }
         } catch (e: TimeoutCancellationException) {
             Log.e("EditorViewModelAiOps", "AI media generation timed out", e)
-            badges.add(AiToolExecutionBadge(kind = AiToolKind.GENERATE_IMAGE_ASSET, title = "AI Media Timed Out", detail = "Model took too long.", succeeded = false))
+            toolBlocks.add(
+                AiToolCallBlockItem(
+                    toolName = "GENERATE_IMAGE_ASSET",
+                    displayTitle = "AI Media Timed Out",
+                    category = "Media",
+                    status = AiToolCallStatus.ERROR,
+                    summary = "Model took too long.",
+                )
+            )
             errors.add("Generation timed out. Try Fast quality or a shorter prompt.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("EditorViewModelAiOps", "AI media generation failed", e)
             val msg = formatAiError(e)
-            badges.add(AiToolExecutionBadge(kind = AiToolKind.GENERATE_IMAGE_ASSET, title = "AI Media Failed", detail = msg.take(64), succeeded = false))
+            toolBlocks.add(
+                AiToolCallBlockItem(
+                    toolName = "GENERATE_IMAGE_ASSET",
+                    displayTitle = "AI Media Failed",
+                    category = "Media",
+                    status = AiToolCallStatus.ERROR,
+                    summary = msg.take(64),
+                )
+            )
             errors.add(msg)
         } finally {
             if (processedBmp != null && processedBmp !== bmp && !processedBmp!!.isRecycled) processedBmp!!.recycle()
@@ -483,7 +506,7 @@ internal suspend fun EditorViewModel.executeAiMediaRequests(
         isCutout = isCutout,
         title = resultTitle,
         fps = resultFps,
-        badges = badges,
+        toolBlocks = toolBlocks,
         errors = errors,
     )
 }
@@ -503,8 +526,8 @@ private fun formatAiError(e: Exception): String {
 
 internal data class AiFallbackExecutionOutcome(
     val mutatedProject: Boolean,
-    val badges: List<AiToolExecutionBadge>,
-    val block: com.example.ai.AiToolCallBlockItem,
+    val toolBlocks: List<AiToolCallBlockItem>,
+    val block: AiToolCallBlockItem,
     val observation: String,
 )
 
@@ -512,35 +535,50 @@ internal suspend fun EditorViewModel.applyAiMediaDrawingFallback(
     currentProject: ProjectData,
     currentFrameIndex: Int,
     activeLayerIndex: Int,
-    failedRequests: List<com.example.ai.AiMediaRequest>,
-    editorContext: com.example.ai.AiToolEditorContext,
+    failedRequests: List<AiMediaRequest>,
+    editorContext: AiToolEditorContext,
     errorReasons: List<String>,
     disabledMode: Boolean,
 ): AiFallbackExecutionOutcome {
     val fallbackCalls = com.example.ai.AiMediaFallbackPolicy.buildFallbackDrawingCalls(failedRequests)
     var appliedAutoBackdrop = false
-    val badges = mutableListOf<AiToolExecutionBadge>()
+    val toolBlocks = mutableListOf<AiToolCallBlockItem>()
     if (fallbackCalls.isNotEmpty()) {
         val fbOutcome = withContext(Dispatchers.Default) {
-            com.example.ai.AiToolExecutor.executeBatch(
+            AiArtistNativeToolExecutor.executeBatch(
                 initialProject = currentProject,
-                currentFrameIndex = currentFrameIndex,
-                activeLayerIndex = activeLayerIndex,
+                initialTask = ArtistTaskState(
+                    originalRequest = "Media Fallback",
+                    mainObjective = "Paint fallback anime backdrop",
+                ),
+                frameIndex = currentFrameIndex,
+                initialActiveLayerIndex = activeLayerIndex,
                 calls = fallbackCalls,
+                availableSymbols = editorContext.availableSymbols,
                 editorContext = editorContext,
             )
         }
         if (fbOutcome.updatedProject != currentProject) {
             commitMutation(recordUndo = true, historyLabel = "AI Drawing Fallback Backdrop") { fbOutcome.updatedProject }
             appliedAutoBackdrop = true
-            badges.addAll(fbOutcome.badges)
+            fbOutcome.appliedOps.forEach { op ->
+                toolBlocks.add(
+                    AiToolCallBlockItem(
+                        toolName = "PAINT_ANIME_BACKDROP",
+                        displayTitle = "Fallback Anime Backdrop",
+                        category = "Recovery",
+                        status = AiToolCallStatus.DONE,
+                        summary = op,
+                    )
+                )
+            }
         }
     }
-    val block = com.example.ai.AiToolCallBlockItem(
+    val block = AiToolCallBlockItem(
         toolName = if (disabledMode) "GENERATE_IMAGE_ASSET" else "IMAGE_FALLBACK_DRAW",
         displayTitle = if (disabledMode) "Image Gen Off — Using Drawing Fallback" else "Continuing with Layered Drawing",
         category = if (disabledMode) "Media" else "Recovery",
-        status = com.example.ai.AiToolCallStatus.SKIPPED,
+        status = AiToolCallStatus.SKIPPED,
         summary = if (appliedAutoBackdrop) {
             "Image gen unavailable — painted anime backdrop & continuing drawing."
         } else {
@@ -555,7 +593,7 @@ internal suspend fun EditorViewModel.applyAiMediaDrawingFallback(
     )
     return AiFallbackExecutionOutcome(
         mutatedProject = appliedAutoBackdrop,
-        badges = badges,
+        toolBlocks = toolBlocks,
         block = block,
         observation = obs,
     )

@@ -519,11 +519,50 @@ object BrushStampRenderer {
         canvas.drawPath(path, paint)
     }
 
-    fun buildSmoothPath(points: List<NormalizedPoint>, width: Float, height: Float): Path {
+    fun hasCubicHandles(points: List<NormalizedPoint>): Boolean =
+        points.any { it.hasCubicHandles }
+
+    fun buildSmoothPath(
+        points: List<NormalizedPoint>,
+        width: Float,
+        height: Float,
+        closed: Boolean = false,
+    ): Path {
         val path = Path()
         if (points.isEmpty()) return path
         val first = points.first()
         path.moveTo(first.x * width, first.y * height)
+        if (points.size == 1) {
+            if (closed) path.close()
+            return path
+        }
+
+        if (hasCubicHandles(points)) {
+            val segCount = if (closed) points.size else points.size - 1
+            for (i in 0 until segCount) {
+                val p0 = points[i]
+                val p1 = points[(i + 1) % points.size]
+                val c1x = (if (p0.hasOutHandle) p0.outHandleX!! else p0.x) * width
+                val c1y = (if (p0.hasOutHandle) p0.outHandleY!! else p0.y) * height
+                val c2x = (if (p1.hasInHandle) p1.inHandleX!! else p1.x) * width
+                val c2y = (if (p1.hasInHandle) p1.inHandleY!! else p1.y) * height
+                if (p0.hasOutHandle || p1.hasInHandle) {
+                    path.cubicTo(c1x, c1y, c2x, c2y, p1.x * width, p1.y * height)
+                } else {
+                    path.lineTo(p1.x * width, p1.y * height)
+                }
+            }
+            if (closed) path.close()
+            return path
+        }
+
+        if (points.size == 2) {
+            val last = points.last()
+            path.lineTo(last.x * width, last.y * height)
+            if (closed) path.close()
+            return path
+        }
+
         for (i in 1 until points.size - 1) {
             val curr = points[i]
             val next = points[i + 1]
@@ -536,6 +575,63 @@ object BrushStampRenderer {
         }
         val last = points.last()
         path.lineTo(last.x * width, last.y * height)
+        if (closed) {
+            path.quadTo(
+                last.x * width,
+                last.y * height,
+                first.x * width,
+                first.y * height,
+            )
+            path.close()
+        }
         return path
+    }
+
+    /**
+     * Builds a smooth filled path honoring cubic Bézier control handles and EVEN_ODD winding.
+     */
+    fun buildFilledPath(
+        points: List<NormalizedPoint>,
+        width: Float,
+        height: Float,
+    ): Path = buildSmoothPath(points, width, height, closed = true).apply {
+        fillType = Path.FillType.EVEN_ODD
+    }
+
+    /**
+     * Evaluates cubic Bézier segments into dense polyline samples while smoothly
+     * interpolating per-point pressure so variable-width brushes follow curves faithfully.
+     */
+    fun sampleCubicPolyline(
+        points: List<NormalizedPoint>,
+        closed: Boolean = false,
+        subdivisionsPerSegment: Int = 8,
+    ): List<NormalizedPoint> {
+        if (points.size < 2 || !hasCubicHandles(points)) return points
+        val steps = subdivisionsPerSegment.coerceIn(2, 20)
+        val out = ArrayList<NormalizedPoint>(points.size * steps)
+        val segCount = if (closed) points.size else points.size - 1
+        out.add(points.first())
+        for (i in 0 until segCount) {
+            val p0 = points[i]
+            val p1 = points[(i + 1) % points.size]
+            if (!p0.hasOutHandle && !p1.hasInHandle) {
+                out.add(p1)
+                continue
+            }
+            val c1x = if (p0.hasOutHandle) p0.outHandleX!! else p0.x
+            val c1y = if (p0.hasOutHandle) p0.outHandleY!! else p0.y
+            val c2x = if (p1.hasInHandle) p1.inHandleX!! else p1.x
+            val c2y = if (p1.hasInHandle) p1.inHandleY!! else p1.y
+            for (s in 1..steps) {
+                val t = s.toFloat() / steps.toFloat()
+                val mt = 1f - t
+                val x = mt * mt * mt * p0.x + 3f * mt * mt * t * c1x + 3f * mt * t * t * c2x + t * t * t * p1.x
+                val y = mt * mt * mt * p0.y + 3f * mt * mt * t * c1y + 3f * mt * t * t * c2y + t * t * t * p1.y
+                val pr = p0.pressure + (p1.pressure - p0.pressure) * t
+                out.add(NormalizedPoint(x, y, pr))
+            }
+        }
+        return out
     }
 }

@@ -36,9 +36,9 @@ object AiAnimeBackdropEngine {
         seed: Int = 42,
     ): Pair<String, List<StrokeElement>> {
         val norm = normalizePreset(preset)
-        val c1 = AiToolExecutor.parseNamedOrHexColor(primaryHex)
-        val c2 = AiToolExecutor.parseNamedOrHexColor(secondaryHex)
-        val c3 = AiToolExecutor.parseNamedOrHexColor(accentHex)
+        val c1 = com.example.ai.artist.AiArtistNativeToolExecutor.parseNamedOrHexColor(primaryHex)
+        val c2 = com.example.ai.artist.AiArtistNativeToolExecutor.parseNamedOrHexColor(secondaryHex)
+        val c3 = com.example.ai.artist.AiArtistNativeToolExecutor.parseNamedOrHexColor(accentHex)
         val rng = Random(seed)
 
         val elements = when (norm) {

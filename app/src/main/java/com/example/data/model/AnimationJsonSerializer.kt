@@ -159,6 +159,9 @@ object AnimationJsonSerializer {
         if (project.animationClips.isNotEmpty()) {
             root.put("animationClips", StudioRoadmapJsonSerializer.clipsToJson(project.animationClips))
         }
+        if (project.characters.isNotEmpty()) {
+            root.put("characters", StudioRoadmapJsonSerializer.charactersToJson(project.characters))
+        }
 
         val normalizedScenes = project.normalizedScenes()
         root.put("activeSceneIndex", project.activeSceneIndex.coerceIn(0, (normalizedScenes.size - 1).coerceAtLeast(0)))
@@ -547,6 +550,7 @@ object AnimationJsonSerializer {
             annotations = StudioRoadmapJsonSerializer.annotationsFromJson(root.optJSONArray("annotations")),
             skeletons = StudioRoadmapJsonSerializer.skeletonsFromJson(root.optJSONArray("skeletons")),
             animationClips = StudioRoadmapJsonSerializer.clipsFromJson(root.optJSONArray("animationClips")),
+            characters = StudioRoadmapJsonSerializer.charactersFromJson(root.optJSONArray("characters")),
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis()),
             createdAt = root.optLong("createdAt", System.currentTimeMillis()),
         )
@@ -1063,6 +1067,9 @@ object AnimationJsonSerializer {
         if (!el.correspondenceGroupId.isNullOrBlank()) eObj.put("cgid", el.correspondenceGroupId)
         if (!el.parentAttachmentId.isNullOrBlank()) eObj.put("paid", el.parentAttachmentId)
         if (!el.poseRole.isNullOrBlank()) eObj.put("prl", el.poseRole)
+        if (el.isClosedPath) eObj.put("cls", true)
+        if (!el.creationSource.isNullOrBlank()) eObj.put("cs", el.creationSource)
+        if (el.createdAtMs > 0L) eObj.put("cat", el.createdAtMs)
         if (el.brushStyle == BrushStyle.BLUR_BRUSH || kotlin.math.abs(el.blurStrength - 0.65f) > 0.01f) {
             eObj.put("blr", round4(el.blurStrength.coerceIn(0.1f, 1f)))
         }
@@ -1093,6 +1100,22 @@ object AnimationJsonSerializer {
             el.points.forEach { pids.put(it.pointId) }
             eObj.put("pids", pids)
         }
+        if (el.points.any { it.hasCubicHandles }) {
+            val bih = JSONArray()
+            for (pt in el.points) {
+                if (pt.hasCubicHandles) {
+                    bih.put(JSONArray().apply {
+                        put(if (pt.inHandleX != null && pt.inHandleX.isFinite()) round4(pt.inHandleX) else JSONObject.NULL)
+                        put(if (pt.inHandleY != null && pt.inHandleY.isFinite()) round4(pt.inHandleY) else JSONObject.NULL)
+                        put(if (pt.outHandleX != null && pt.outHandleX.isFinite()) round4(pt.outHandleX) else JSONObject.NULL)
+                        put(if (pt.outHandleY != null && pt.outHandleY.isFinite()) round4(pt.outHandleY) else JSONObject.NULL)
+                    })
+                } else {
+                    bih.put(JSONObject.NULL)
+                }
+            }
+            eObj.put("bih", bih)
+        }
         return eObj
     }
 
@@ -1100,11 +1123,15 @@ object AnimationJsonSerializer {
         val pts = mutableListOf<NormalizedPoint>()
         val ptsArr = eObj.optJSONArray("p") ?: JSONArray()
         val pidsArr = eObj.optJSONArray("pids")
+        val bihArr = eObj.optJSONArray("bih")
         val hasPressure = eObj.optBoolean("hp", false)
         var idx = 0
         var ptOrdinal = 0
         val step = if (hasPressure) 3 else 2
         while (idx + 1 < ptsArr.length()) {
+            val hArr = if (bihArr != null && ptOrdinal < bihArr.length() && !bihArr.isNull(ptOrdinal)) {
+                bihArr.optJSONArray(ptOrdinal)
+            } else null
             pts.add(
                 NormalizedPoint(
                     x = ptsArr.optDouble(idx, 0.0).toFloat(),
@@ -1113,6 +1140,10 @@ object AnimationJsonSerializer {
                         ptsArr.optDouble(idx + 2, 1.0).toFloat()
                     } else 1f,
                     pointId = pidsArr?.optString(ptOrdinal, "").orEmpty(),
+                    inHandleX = if (hArr != null && hArr.length() >= 4 && !hArr.isNull(0)) hArr.optDouble(0).toFloat() else null,
+                    inHandleY = if (hArr != null && hArr.length() >= 4 && !hArr.isNull(1)) hArr.optDouble(1).toFloat() else null,
+                    outHandleX = if (hArr != null && hArr.length() >= 4 && !hArr.isNull(2)) hArr.optDouble(2).toFloat() else null,
+                    outHandleY = if (hArr != null && hArr.length() >= 4 && !hArr.isNull(3)) hArr.optDouble(3).toFloat() else null,
                 )
             )
             idx += step
@@ -1175,6 +1206,9 @@ object AnimationJsonSerializer {
             correspondenceGroupId = if (eObj.has("cgid")) eObj.optString("cgid").takeIf { it.isNotBlank() } else null,
             parentAttachmentId = if (eObj.has("paid")) eObj.optString("paid").takeIf { it.isNotBlank() } else null,
             poseRole = if (eObj.has("prl")) eObj.optString("prl").takeIf { it.isNotBlank() } else null,
+            isClosedPath = eObj.optBoolean("cls", false),
+            creationSource = if (eObj.has("cs")) eObj.optString("cs").takeIf { it.isNotBlank() } else null,
+            createdAtMs = eObj.optLong("cat", 0L),
         )
     }
 

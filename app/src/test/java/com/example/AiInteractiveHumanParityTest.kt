@@ -1,13 +1,14 @@
 package com.example
 
-import com.example.ai.AiAnimationAgent
-import com.example.ai.AiInteractiveToolOps
-import com.example.ai.AiToolCall
-import com.example.ai.AiToolEditorContext
-import com.example.ai.AiToolExecutor
-import com.example.ai.AiToolKind
-import com.example.ai.AiVectorElementSpec
-import com.example.ai.AiVectorPoint
+import com.example.ai.artist.AiArtistInteractiveToolOps
+import com.example.ai.artist.AiArtistNativeToolExecutor
+import com.example.ai.artist.AiToolEditorContext
+import com.example.ai.artist.ArtistElementSpec
+import com.example.ai.artist.ArtistNativeToolCall
+import com.example.ai.artist.ArtistNativeToolKind
+import com.example.ai.artist.ArtistPoint
+import com.example.ai.artist.ArtistTaskState
+import com.example.ai.artist.FirebaseAiArtistProvider
 import com.example.data.model.BrushStyle
 import com.example.data.model.DrawingTool
 import com.example.data.model.FillMode
@@ -82,12 +83,15 @@ class AiInteractiveHumanParityTest {
         )
     }
 
+    private fun dummyTask() = ArtistTaskState(originalRequest = "Parity", mainObjective = "Parity")
+
     @Test
     fun stylusPressureAndBrushTuningPreservedInVectorConversion() {
-        val spec = AiVectorElementSpec(
+        val spec = ArtistElementSpec(
             shape = "PATH",
             colorHex = "#FF1F71",
             brushStyle = "G-Pen",
+            smoothCurve = false,
             strokeWidth = 0.018f,
             opacity = 0.92f,
             brushSpacing = 0.75f,
@@ -97,12 +101,12 @@ class AiInteractiveHumanParityTest {
             brushFlow = 0.88f,
             label = "ink_line",
             points = listOf(
-                AiVectorPoint(0.1f, 0.5f, pressure = 0.2f),
-                AiVectorPoint(0.5f, 0.3f, pressure = 0.98f),
-                AiVectorPoint(0.9f, 0.5f, pressure = 0.15f),
+                ArtistPoint(0.1f, 0.5f, pressure = 0.2f),
+                ArtistPoint(0.5f, 0.3f, pressure = 0.98f),
+                ArtistPoint(0.9f, 0.5f, pressure = 0.15f),
             ),
         )
-        val el = requireNotNull(AiAnimationAgent.toStrokeElement(spec))
+        val el = requireNotNull(AiArtistNativeToolExecutor.toNativeStrokeElement(spec))
         assertEquals(BrushStyle.G_PEN, el.brushStyle)
         assertTrue(el.tapered)
         assertEquals(0.2f, el.points[0].pressure, 0.001f)
@@ -119,27 +123,27 @@ class AiInteractiveHumanParityTest {
 
     @Test
     fun resolveBrushStyleHandlesLabelsAndEnumNames() {
-        assertEquals(BrushStyle.DIP_PEN_HARD, AiInteractiveToolOps.resolveBrushStyle("Dip Pen (Hard)"))
-        assertEquals(BrushStyle.WATERCOLOR_ROUND, AiInteractiveToolOps.resolveBrushStyle("watercolor_round"))
-        assertEquals(BrushStyle.NEON_TUBE, AiInteractiveToolOps.resolveBrushStyle("neon tube"))
-        assertEquals(BrushStyle.IMPASTO, AiInteractiveToolOps.resolveBrushStyle("IMPASTO"))
+        assertEquals(BrushStyle.DIP_PEN_HARD, AiArtistInteractiveToolOps.resolveBrushStyle("Dip Pen (Hard)"))
+        assertEquals(BrushStyle.WATERCOLOR_ROUND, AiArtistInteractiveToolOps.resolveBrushStyle("watercolor_round"))
+        assertEquals(BrushStyle.NEON_TUBE, AiArtistInteractiveToolOps.resolveBrushStyle("neon tube"))
+        assertEquals(BrushStyle.IMPASTO, AiArtistInteractiveToolOps.resolveBrushStyle("IMPASTO"))
     }
 
     @Test
     fun setBrushAndColorAndEyedropperAndFillExecuteProperly() {
         val project = baseProject()
-        val outcome = AiToolExecutor.executeBatch(
+        val outcome = AiArtistNativeToolExecutor.executeBatch(
             initialProject = project,
-            currentFrameIndex = 0,
-            activeLayerIndex = 0,
+            initialTask = dummyTask(),
+            frameIndex = 0,
+            initialActiveLayerIndex = 0,
             calls = listOf(
-                AiToolCall(
-                    tool = AiToolKind.SET_BRUSH,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.SET_BRUSH,
                     activeTool = "DRAW",
                     brushStyle = "AIRBRUSH_SOFT",
                     strokeWidth = 0.032f,
                     opacity = 0.65f,
-                    hasOpacity = true,
                     brushStabilizer = 0.5f,
                     symmetryMode = "HORIZONTAL",
                     fillMode = "LAYER",
@@ -147,8 +151,8 @@ class AiInteractiveHumanParityTest {
                     brushTaper = 0.7f,
                     pressureResponse = 1.5f,
                 ),
-                AiToolCall(
-                    tool = AiToolKind.SET_COLOR,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.SET_COLOR,
                     pickX = 0.35f,
                     pickY = 0.35f,
                     secondaryHex = "#38BDF8",
@@ -156,8 +160,8 @@ class AiInteractiveHumanParityTest {
                     harmonyMode = "TRIADIC",
                     assetName = "Sampled Triad",
                 ),
-                AiToolCall(
-                    tool = AiToolKind.FLOOD_FILL,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.FLOOD_FILL,
                     layerName = "Hero",
                     fillMode = "LAYER",
                     colorHex = "#101320",
@@ -171,7 +175,7 @@ class AiInteractiveHumanParityTest {
                 eyedropperColorSampler = { _, _ -> 0xFF06D6A0L },
             ),
         )
-        assertTrue(outcome.badges.all { it.succeeded })
+        assertTrue("Expected no errors, got: ${outcome.errors}", outcome.errors.isEmpty())
         val bu = requireNotNull(outcome.brushUpdate)
         assertEquals(DrawingTool.DRAW, bu.activeTool)
         assertEquals(BrushStyle.AIRBRUSH_SOFT, bu.brushStyle)
@@ -196,58 +200,58 @@ class AiInteractiveHumanParityTest {
     fun selectModesAndLassoAndTransformWorkEndToEnd() {
         val project = baseProject()
         // 1) Select by color (pink), then add text, then invert, then clear
-        val selByColor = AiToolExecutor.executeBatch(
-            project, 0, 0,
-            listOf(AiToolCall(tool = AiToolKind.SELECT_ELEMENTS, selectMode = "BY_COLOR", colorHex = "#FF1F71")),
+        val selByColor = AiArtistNativeToolExecutor.executeBatch(
+            project, dummyTask(), 0, 0,
+            listOf(ArtistNativeToolCall(tool = ArtistNativeToolKind.SELECT_ELEMENTS, selectMode = "BY_COLOR", colorHex = "#FF1F71")),
         )
         assertEquals(setOf("s_pink"), selByColor.selectedElementIds)
 
-        val selAddText = AiToolExecutor.executeBatch(
-            project, 0, 0,
-            listOf(AiToolCall(tool = AiToolKind.SELECT_ELEMENTS, selectMode = "BY_TEXT", lassoOp = "ADD")),
+        val selAddText = AiArtistNativeToolExecutor.executeBatch(
+            project, dummyTask(), 0, 0,
+            listOf(ArtistNativeToolCall(tool = ArtistNativeToolKind.SELECT_ELEMENTS, selectMode = "BY_TEXT", lassoOp = "ADD")),
             editorContext = AiToolEditorContext(selectedElementIds = setOf("s_pink")),
         )
         assertEquals(setOf("s_pink", "s_text"), selAddText.selectedElementIds)
 
-        val selInvert = AiToolExecutor.executeBatch(
-            project, 0, 0,
-            listOf(AiToolCall(tool = AiToolKind.SELECT_ELEMENTS, selectMode = "INVERT")),
+        val selInvert = AiArtistNativeToolExecutor.executeBatch(
+            project, dummyTask(), 0, 0,
+            listOf(ArtistNativeToolCall(tool = ArtistNativeToolKind.SELECT_ELEMENTS, selectMode = "INVERT")),
             editorContext = AiToolEditorContext(selectedElementIds = setOf("s_pink", "s_text")),
         )
         assertEquals(setOf("s_blue"), selInvert.selectedElementIds)
 
-        val selByBrush = AiToolExecutor.executeBatch(
-            project, 0, 0,
-            listOf(AiToolCall(tool = AiToolKind.SELECT_ELEMENTS, selectMode = "BY_BRUSH", brushStyle = "MARKER")),
+        val selByBrush = AiArtistNativeToolExecutor.executeBatch(
+            project, dummyTask(), 0, 0,
+            listOf(ArtistNativeToolCall(tool = ArtistNativeToolKind.SELECT_ELEMENTS, selectMode = "BY_BRUSH", brushStyle = "MARKER")),
         )
         assertEquals(setOf("s_blue"), selByBrush.selectedElementIds)
 
         // 2) Freehand Lasso around pink stroke only
-        val lassoOutcome = AiToolExecutor.executeBatch(
-            project, 0, 0,
+        val lassoOutcome = AiArtistNativeToolExecutor.executeBatch(
+            project, dummyTask(), 0, 0,
             listOf(
-                AiToolCall(
-                    tool = AiToolKind.LASSO_CUTOUT,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.LASSO_CUTOUT,
                     lassoOp = "REPLACE",
                     points = listOf(
-                        AiVectorPoint(0.1f, 0.1f),
-                        AiVectorPoint(0.6f, 0.1f),
-                        AiVectorPoint(0.6f, 0.5f),
-                        AiVectorPoint(0.1f, 0.5f),
+                        ArtistPoint(0.1f, 0.1f),
+                        ArtistPoint(0.6f, 0.1f),
+                        ArtistPoint(0.6f, 0.5f),
+                        ArtistPoint(0.1f, 0.5f),
                     ),
                 )
             ),
         )
-        assertTrue(lassoOutcome.badges.first().succeeded)
+        assertTrue(lassoOutcome.errors.isEmpty())
         assertTrue(lassoOutcome.selectedElementIds!!.isNotEmpty())
         assertTrue(lassoOutcome.selectedLassoPolygon!!.size >= 3)
 
         // 3) Transform selected element: move, recolor, lock
-        val transformed = AiToolExecutor.executeBatch(
-            project, 0, 0,
+        val transformed = AiArtistNativeToolExecutor.executeBatch(
+            project, dummyTask(), 0, 0,
             listOf(
-                AiToolCall(
-                    tool = AiToolKind.TRANSFORM_SELECTION,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.TRANSFORM_SELECTION,
                     transformOp = "LOCK",
                     offsetX = 0.1f,
                     offsetY = 0.05f,
@@ -265,34 +269,34 @@ class AiInteractiveHumanParityTest {
     @Test
     fun copyCutPasteAndDuplicateUseRealClipboard() {
         val project = baseProject()
-        val copied = AiToolExecutor.executeBatch(
-            project, 0, 0,
-            listOf(AiToolCall(tool = AiToolKind.COPY_PASTE_ELEMENTS, clipboardOp = "COPY")),
+        val copied = AiArtistNativeToolExecutor.executeBatch(
+            project, dummyTask(), 0, 0,
+            listOf(ArtistNativeToolCall(tool = ArtistNativeToolKind.COPY_PASTE_ELEMENTS, clipboardOp = "COPY")),
             editorContext = AiToolEditorContext(selectedElementIds = setOf("s_pink")),
         )
         assertNotNull(copied.copiedElements)
         assertEquals(1, copied.copiedElements!!.size)
 
-        val pasted = AiToolExecutor.executeBatch(
-            project, 0, 0,
+        val pasted = AiArtistNativeToolExecutor.executeBatch(
+            project, dummyTask(), 0, 0,
             listOf(
-                AiToolCall(
-                    tool = AiToolKind.COPY_PASTE_ELEMENTS,
+                ArtistNativeToolCall(
+                    tool = ArtistNativeToolKind.COPY_PASTE_ELEMENTS,
                     clipboardOp = "PASTE",
-                    startFrame = 2,
+                    frameIndex = 2,
                     offsetX = 0.1f,
                     offsetY = 0.0f,
                 )
             ),
-            editorContext = AiToolEditorContext(clipboardElements = copied.copiedElements!!),
+            editorContext = AiToolEditorContext(clipboardElements = copied.copiedElements),
         )
-        assertTrue(pasted.badges.first().succeeded)
+        assertTrue(pasted.errors.isEmpty())
         assertEquals(1, pasted.updatedProject.layers.first().frames[2].elements.size)
-        assertEquals(2, pasted.shouldJumpToFrame)
+        assertEquals(2, pasted.requestedJumpToFrame)
 
-        val cut = AiToolExecutor.executeBatch(
-            project, 0, 0,
-            listOf(AiToolCall(tool = AiToolKind.COPY_PASTE_ELEMENTS, clipboardOp = "CUT")),
+        val cut = AiArtistNativeToolExecutor.executeBatch(
+            project, dummyTask(), 0, 0,
+            listOf(ArtistNativeToolCall(tool = ArtistNativeToolKind.COPY_PASTE_ELEMENTS, clipboardOp = "CUT")),
             editorContext = AiToolEditorContext(selectedElementIds = setOf("s_blue")),
         )
         assertFalse(cut.updatedProject.layers.first().frames[0].elements.any { it.id == "s_blue" })
@@ -332,10 +336,10 @@ class AiInteractiveHumanParityTest {
             }
         """.trimIndent()
 
-        val parsed = AiAnimationAgent.parseAgentResponseJson(json, modelLabel = "TestModel")
+        val parsed = FirebaseAiArtistProvider.parseStepJson(json, modelLabel = "TestModel")
         assertEquals(2, parsed.toolCalls.size)
-        val outcome = AiToolExecutor.executeBatch(baseProject(), 0, 0, parsed.toolCalls)
-        assertTrue(outcome.badges.all { it.succeeded })
+        val outcome = AiArtistNativeToolExecutor.executeBatch(baseProject(), dummyTask(), 0, 0, parsed.toolCalls)
+        assertTrue(outcome.errors.isEmpty())
         assertEquals(24, outcome.updatedProject.fps)
         assertEquals("PLAY", outcome.playbackCommand?.action)
 

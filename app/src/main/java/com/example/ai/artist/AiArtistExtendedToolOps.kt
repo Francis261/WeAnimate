@@ -63,6 +63,25 @@ internal class ArtistExecContext(
     val affectedLayerIds: MutableSet<String> = mutableSetOf(),
     val affectedFrameIndices: MutableSet<Int> = mutableSetOf(),
     val opResults: MutableList<DrawingOpResult> = mutableListOf(),
+    val editorContext: AiToolEditorContext = AiToolEditorContext(),
+    val newPalettes: MutableList<Pair<String, List<Long>>> = mutableListOf(),
+    val mediaRequests: MutableList<AiMediaRequest> = mutableListOf(),
+    var requestedReviewVideo: com.example.ai.AiVideoReviewRequest? = null,
+    var selectedIds: Set<String> = editorContext.selectedElementIds,
+    var selectionChanged: Boolean = false,
+    var lassoPolygon: List<NormalizedPoint>? = null,
+    var clipboard: List<StrokeElement> = editorContext.clipboardElements,
+    var clipboardChanged: Boolean = false,
+    var brushUpdate: AiBrushStateUpdate? = null,
+    var colorUpdate: AiColorStateUpdate? = null,
+    var playbackCommand: AiPlaybackCommand? = null,
+    var activeBrushStyle: com.example.data.model.BrushStyle = editorContext.activeBrushStyle,
+    var activeBrushColorArgb: Long = editorContext.activeBrushColorArgb,
+    var activeBrushSizeNorm: Float = editorContext.activeBrushSizeNorm,
+    var activeBrushOpacity: Float = editorContext.activeBrushOpacity,
+    var activeBrushTuning: com.example.data.model.BrushTuning = editorContext.activeBrushTuning,
+    var activeGradientStyle: com.example.data.model.GradientStyle = editorContext.activeGradientStyle,
+    var activeGradientEndColorArgb: Long = editorContext.activeGradientEndColorArgb,
 ) {
     fun resolveLayerIndex(name: String): Int =
         if (name.isNotBlank()) {
@@ -260,11 +279,10 @@ internal object AiArtistExtendedToolOps {
                     el.copy(
                         id = UUID.randomUUID().toString(),
                         points = el.points.map { p ->
-                            NormalizedPoint(
-                                (p.x + call.offsetX).coerceIn(0.01f, 0.99f),
-                                (p.y + call.offsetY).coerceIn(0.01f, 0.99f),
-                                p.pressure,
-                            )
+                            p.mapCoordinates { px, py ->
+                                (px + call.offsetX).coerceIn(-0.25f, 1.25f) to
+                                    (py + call.offsetY).coerceIn(-0.25f, 1.25f)
+                            }
                         },
                         label = el.label?.let { "${it}_copy" },
                     )
@@ -439,7 +457,7 @@ internal object AiArtistExtendedToolOps {
                 val cur = fl[fi]
                 fl[fi] = cur.copy(
                     tag = FrameTag.KEY,
-                    label = call.frameLabel.ifBlank { cur.label }.take(18),
+                    label = call.frameLabel.ifBlank { call.assetName }.ifBlank { cur.label }.take(18),
                     keyframeEasing = easing,
                     transform = LayerTransform(
                         offsetX = call.offsetX,
@@ -560,12 +578,13 @@ internal object AiArtistExtendedToolOps {
             }
 
             ArtistNativeToolKind.ADD_SCENE -> {
-                val name = call.sceneName.ifBlank { "Scene ${ctx.project.totalSceneCount + 1}" }.take(28)
+                val name = call.sceneName.ifBlank { call.assetName }.ifBlank { "Scene ${ctx.project.totalSceneCount + 1}" }.take(28)
                 val fCount = if (call.frameCount in 4..30) call.frameCount else ctx.project.frameCount.coerceIn(6, 16)
                 val fps = if (call.fps in 4..30) call.fps else ctx.project.fps
-                val bg = AiArtistNativeToolExecutor.parseHexColor(call.colorHex) ?: ctx.project.backgroundColorArgb
+                val bg = AiArtistNativeToolExecutor.parseNamedOrHexColor(call.colorHex.ifBlank { call.gradientBottomHex }) ?: ctx.project.backgroundColorArgb
+                val trFrames = if (call.durationFrames > 0) call.durationFrames.coerceIn(1, 24) else 4
                 runCatching { SceneTransition.valueOf(call.transition.uppercase()) }.getOrNull()?.let { tr ->
-                    ctx.project = ctx.project.updateSceneTransition(ctx.project.activeSceneIndex, tr, 4)
+                    ctx.project = ctx.project.updateSceneTransition(ctx.project.activeSceneIndex, tr, trFrames)
                 }
                 ctx.project = ctx.project.addScene(name, fCount, fps, bg, call.copyBg)
                 ctx.activeLayerIdx = ctx.project.layers.lastIndex.coerceAtLeast(0)
@@ -650,20 +669,34 @@ internal object AiArtistExtendedToolOps {
             }
 
             ArtistNativeToolKind.SAVE_TO_ASSET_LIBRARY -> {
-                val idx = ctx.resolveLayerIndex(call.layerName)
-                val target = ctx.project.layers.getOrNull(idx) ?: return true
-                val f = target.frames.getOrNull(fi) ?: return true
-                val els = if (call.targetLabel.isNotBlank() || call.groupTag.isNotBlank()) {
-                    f.elements.filter { matchesTarget(it, call) }
-                } else {
-                    f.elements
+                val explicitEls = call.elements.mapNotNull { AiArtistNativeToolExecutor.toNativeStrokeElement(it) }
+                val els: List<StrokeElement> = when {
+                    explicitEls.isNotEmpty() -> explicitEls
+                    call.targetLabel.isNotBlank() || call.groupTag.isNotBlank() -> {
+                        val idx = ctx.resolveLayerIndex(call.layerName)
+                        val f = ctx.project.layers.getOrNull(idx)?.frames?.getOrNull(fi)
+                        f?.elements?.filter { matchesTarget(it, call) }.orEmpty()
+                    }
+                    ctx.selectedIds.isNotEmpty() -> {
+                        ctx.project.layers.flatMap { l ->
+                            l.frames.getOrNull(fi)?.elements?.filter { it.id in ctx.selectedIds }.orEmpty()
+                        }
+                    }
+                    else -> {
+                        val idx = ctx.resolveLayerIndex(call.layerName)
+                        val target = ctx.project.layers.getOrNull(idx)
+                        val f = target?.frames?.getOrNull(fi)?.takeIf { it.elements.isNotEmpty() }
+                            ?: target?.frames?.firstOrNull { it.elements.isNotEmpty() }
+                        f?.elements?.filter { !it.isHidden && !it.isEraser }.orEmpty()
+                    }
                 }
                 if (els.isEmpty()) {
                     ctx.errors.add("No elements found to save as asset")
                     return true
                 }
+                val fallbackName = ctx.project.layers.getOrNull(ctx.resolveLayerIndex(call.layerName))?.name ?: "Saved Asset"
                 val sym = SymbolItem(
-                    name = call.assetName.ifBlank { target.name }.take(24),
+                    name = call.assetName.ifBlank { call.layerName.ifBlank { fallbackName } }.take(24),
                     elements = els.map { it.copy(id = UUID.randomUUID().toString()) },
                     folder = call.assetFolder.take(24),
                     tags = call.assetTags.take(48),
@@ -673,37 +706,49 @@ internal object AiArtistExtendedToolOps {
             }
 
             ArtistNativeToolKind.PLACE_ASSET_SYMBOL -> {
-                val sym = ctx.availableSymbols.firstOrNull {
-                    it.name.equals(call.assetName.trim(), ignoreCase = true)
-                } ?: ctx.newSymbols.firstOrNull {
-                    it.name.equals(call.assetName.trim(), ignoreCase = true)
+                val query = call.assetName.ifBlank { call.prompt }.trim()
+                val sym = (ctx.editorContext.availableSymbols + ctx.availableSymbols + ctx.newSymbols).firstOrNull {
+                    it.name.equals(query, ignoreCase = true)
+                } ?: (ctx.editorContext.availableSymbols + ctx.availableSymbols + ctx.newSymbols).firstOrNull {
+                    query.isNotEmpty() && it.name.contains(query, ignoreCase = true)
                 }
-                if (sym == null) {
-                    ctx.errors.add("Asset \"${call.assetName}\" not found in library")
+                if (sym == null || sym.elements.isEmpty()) {
+                    ctx.errors.add("Asset \"$query\" not found in library")
                     return true
                 }
                 val dstIdx = if (call.layerName.isNotBlank()) ctx.findOrCreateLayer(call.layerName) else ctx.activeLayerIdx
                 val dst = ctx.project.layers.getOrNull(dstIdx) ?: return true
                 val sx = call.scaleX.coerceIn(0.2f, 2.5f)
                 val sy = call.scaleY.coerceIn(0.2f, 2.5f)
+                val targetCx = call.cameraCenterX + call.offsetX
+                val targetCy = call.cameraCenterY + call.offsetY
+                var sumX = 0f; var sumY = 0f; var count = 0
+                sym.elements.forEach { el -> el.points.forEach { p -> sumX += p.x; sumY += p.y; count++ } }
+                val origCx = if (count > 0) sumX / count else 0.5f
+                val origCy = if (count > 0) sumY / count else 0.5f
                 val placed = sym.elements.map { el ->
                     el.copy(
                         id = UUID.randomUUID().toString(),
                         points = el.points.map { p ->
-                            NormalizedPoint(
-                                ((p.x - 0.5f) * sx + 0.5f + call.offsetX).coerceIn(0.01f, 0.99f),
-                                ((p.y - 0.5f) * sy + 0.5f + call.offsetY).coerceIn(0.01f, 0.99f),
-                                p.pressure,
-                            )
+                            p.mapCoordinates { px, py ->
+                                (targetCx + (px - origCx) * sx).coerceIn(0.01f, 0.99f) to
+                                    (targetCy + (py - origCy) * sy).coerceIn(0.01f, 0.99f)
+                            }
                         },
                     )
                 }
                 val fl = dst.frames.toMutableList()
-                while (fl.size <= fi) fl.add(FrameData())
-                fl[fi] = fl[fi].copy(elements = fl[fi].elements + placed)
+                while (fl.size < ctx.project.frameCount) fl.add(FrameData())
+                val targetFrames = if (call.applyToAllFrames) fl.indices.toList() else listOf(fi)
+                targetFrames.forEach { idx ->
+                    while (fl.size <= idx) fl.add(FrameData())
+                    val cloned = placed.map { it.copy(id = UUID.randomUUID().toString()) }
+                    ctx.createdElementIds.addAll(cloned.map { it.id })
+                    fl[idx] = fl[idx].copy(elements = fl[idx].elements + cloned)
+                }
                 ctx.replaceLayer(dstIdx, dst.copy(frames = fl))
                 ctx.elementsAdded += placed.size
-                ctx.task = ctx.task.copy(aiAuthoredElementIds = ctx.task.aiAuthoredElementIds + placed.map { it.id })
+                ctx.task = ctx.task.copy(aiAuthoredElementIds = ctx.task.aiAuthoredElementIds + ctx.createdElementIds)
                 ctx.applied.add("Placed asset \"${sym.name}\" on \"${dst.name}\"")
             }
 
@@ -717,7 +762,10 @@ internal object AiArtistExtendedToolOps {
                 ctx.applied.add("Requested ${ctx.requestedExportFormat} export")
             }
 
-            else -> return AiArtistRoadmapToolOps.execute(ctx, call, fi, matchesTarget)
+            else -> {
+                if (AiArtistSceneAndPropOps.execute(ctx, call, fi)) return true
+                return AiArtistRoadmapToolOps.execute(ctx, call, fi, matchesTarget)
+            }
         }
         return true
     }

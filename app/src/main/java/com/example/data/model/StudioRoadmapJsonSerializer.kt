@@ -497,4 +497,117 @@ object StudioRoadmapJsonSerializer {
             scaleY = o.optDouble("sy", 1.0).toFloat(),
         )
     }
+
+    fun charactersToJson(list: List<CharacterIdentity>): JSONArray {
+        val arr = JSONArray()
+        for (c in list) {
+            arr.put(JSONObject().apply {
+                put("id", c.characterId)
+                put("n", c.name)
+                put("sp", c.styleProfile.name)
+                put("prop", JSONObject().apply {
+                    put("htb", r4(c.proportions.headToBodyRatio))
+                    put("hh", r4(c.proportions.headHeightNorm))
+                    put("sw", r4(c.proportions.shoulderWidthRatio))
+                    put("hw", r4(c.proportions.hipWidthRatio))
+                    put("ww", r4(c.proportions.waistWidthRatio))
+                    put("tl", r4(c.proportions.torsoLengthRatio))
+                    put("al", r4(c.proportions.armLengthRatio))
+                    put("ll", r4(c.proportions.legLengthRatio))
+                })
+                put("skin", paletteToJson(c.skinPalette))
+                put("hair", paletteToJson(c.hairPalette))
+                put("eye", paletteToJson(c.eyePalette))
+                put("outfit", paletteToJson(c.outfitPalette))
+                put("accent", paletteToJson(c.accentPalette))
+                if (c.distinguishingFeatures.isNotEmpty()) put("feat", JSONArray(c.distinguishingFeatures))
+                put("views", JSONArray(c.supportedViews.map { it.name }))
+                put("expr", JSONArray().apply {
+                    c.expressionsAndPoses.forEach { ep ->
+                        put(JSONObject().apply {
+                            put("id", ep.id)
+                            put("n", ep.name)
+                            put("k", ep.kind)
+                            if (ep.description.isNotBlank()) put("d", ep.description)
+                        })
+                    }
+                })
+                if (c.partRegistry.isNotEmpty()) put("parts", JSONArray(c.partRegistry))
+                if (c.constructionGuidesVisible) put("gv", true)
+            })
+        }
+        return arr
+    }
+
+    fun charactersFromJson(arr: JSONArray?): List<CharacterIdentity> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").trim()
+                val name = o.optString("n").trim()
+                if (id.isEmpty() || name.isEmpty()) continue
+                val p = o.optJSONObject("prop")
+                val props = if (p != null) CharacterProportions(
+                    headToBodyRatio = p.optDouble("htb", 7.2).toFloat(),
+                    headHeightNorm = p.optDouble("hh", 0.11).toFloat(),
+                    shoulderWidthRatio = p.optDouble("sw", 2.0).toFloat(),
+                    hipWidthRatio = p.optDouble("hw", 1.45).toFloat(),
+                    waistWidthRatio = p.optDouble("ww", 1.15).toFloat(),
+                    torsoLengthRatio = p.optDouble("tl", 2.25).toFloat(),
+                    armLengthRatio = p.optDouble("al", 2.65).toFloat(),
+                    legLengthRatio = p.optDouble("ll", 3.85).toFloat(),
+                ) else CharacterProportions()
+                val feats = o.optJSONArray("feat")?.let { fa -> List(fa.length()) { fa.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
+                val views = o.optJSONArray("views")?.let { va ->
+                    List(va.length()) { runCatching { CharacterTurnaroundView.valueOf(va.optString(it)) }.getOrNull() }.filterNotNull()
+                }?.takeIf { it.isNotEmpty() } ?: CharacterTurnaroundView.entries
+                val exprs = o.optJSONArray("expr")?.let { ea ->
+                    buildList {
+                        for (j in 0 until ea.length()) {
+                            val eo = ea.optJSONObject(j) ?: continue
+                            val eid = eo.optString("id").trim()
+                            val en = eo.optString("n").trim()
+                            if (eid.isNotEmpty() && en.isNotEmpty()) {
+                                add(CharacterExpressionSpec(eid, en, eo.optString("k", "EXPRESSION"), eo.optString("d", "")))
+                            }
+                        }
+                    }
+                }?.takeIf { it.isNotEmpty() } ?: CharacterIdentity.defaultExpressionsAndPoses()
+                val parts = o.optJSONArray("parts")?.let { pa -> List(pa.length()) { pa.optString(it) }.filter { it.isNotBlank() } }
+                    ?.takeIf { it.isNotEmpty() } ?: CharacterIdentity.defaultPartRegistry()
+                add(
+                    CharacterIdentity(
+                        characterId = id,
+                        name = name,
+                        styleProfile = AnimeStyleProfile.resolve(o.optString("sp")),
+                        proportions = props,
+                        skinPalette = paletteFromJson(o.optJSONObject("skin"), CharacterColorPalette("#F9E1D2", "#DFB39E", "#FFF5EE")),
+                        hairPalette = paletteFromJson(o.optJSONObject("hair"), CharacterColorPalette("#D6DCE8", "#8B98B4", "#F4F8FF")),
+                        eyePalette = paletteFromJson(o.optJSONObject("eye"), CharacterColorPalette("#3D8BFF", "#193A8A", "#C4F0FF")),
+                        outfitPalette = paletteFromJson(o.optJSONObject("outfit"), CharacterColorPalette("#1F2028", "#0F1016", "#4B4E62")),
+                        accentPalette = paletteFromJson(o.optJSONObject("accent"), CharacterColorPalette("#D92638", "#821120", "#FF6B7B")),
+                        distinguishingFeatures = feats,
+                        supportedViews = views,
+                        expressionsAndPoses = exprs,
+                        partRegistry = parts,
+                        constructionGuidesVisible = o.optBoolean("gv", false),
+                    )
+                )
+            }
+        }
+    }
+
+    private fun paletteToJson(p: CharacterColorPalette): JSONObject = JSONObject().apply {
+        put("b", p.baseHex)
+        put("s", p.shadowHex)
+        put("h", p.highlightHex)
+    }
+
+    private fun paletteFromJson(o: JSONObject?, fallback: CharacterColorPalette): CharacterColorPalette =
+        if (o == null) fallback else CharacterColorPalette(
+            baseHex = o.optString("b", fallback.baseHex),
+            shadowHex = o.optString("s", fallback.shadowHex),
+            highlightHex = o.optString("h", fallback.highlightHex),
+        )
 }

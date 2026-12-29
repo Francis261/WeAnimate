@@ -8,6 +8,9 @@ import com.example.ai.AiProviderProtocol
 import com.example.ai.AiProviderStore
 import com.example.ai.AiSecretCipher
 import com.example.ai.ExternalAiChatClient
+import com.example.ai.artist.AiArtistSystemPrompts
+import com.example.ai.artist.ArtistNativeToolKind
+import com.example.ai.artist.FirebaseAiArtistProvider
 import com.example.ai.maskApiKeyHint
 import com.example.ai.validateProviderBaseUrl
 import org.junit.Assert.assertEquals
@@ -150,29 +153,27 @@ class AiProviderSettingsTest {
     }
 
     @Test
-    fun parseFlexibleTurnResponseHandlesJsonFencedProseAndPlanMode() {
+    fun parseStepAndPlanJsonHandleFencedPayloadAndStructuredStages() {
         val drawJson = """
             ```json
-            {"reply":"Adding a glowing background.","tools":[{"tool":"SET_PALETTE","paletteName":"Neon","colorsHex":["#FF1F71","#38BDF8"]}],"plan":{"objective":"Style scene","summary":"Create neon palette","existingContextCheck":"Checked layers","styleNotes":"Crisp ink","paletteHexes":["#FF1F71"],"steps":[{"title":"Palette","targetLayer":"Base","role":"BASE_COLOR","goal":"Apply colors","alreadyExists":false}]}}
+            {"reply":"Adding a glowing background.","observation":"Checked canvas layers.","intent":"ACT","done":false,"tools":[{"tool":"SET_PALETTE","assetName":"Neon","hexColors":["#FF1F71","#38BDF8"]}]}
             ```
         """.trimIndent()
 
-        val drawTurn = ExternalAiChatClient.parseFlexibleTurnResponse(drawJson, "OpenAI · GPT-4.1", AiChatMode.DRAW)
+        val drawTurn = FirebaseAiArtistProvider.parseStepJson(drawJson, "OpenAI · GPT-4.1")
         assertEquals("Adding a glowing background.", drawTurn.reply)
         assertEquals(1, drawTurn.toolCalls.size)
-        assertNotNull(drawTurn.planCard)
+        assertEquals(ArtistNativeToolKind.SET_PALETTE, drawTurn.toolCalls.first().tool)
 
-        val planTurn = ExternalAiChatClient.parseFlexibleTurnResponse(drawJson, "Claude · Sonnet 4", AiChatMode.PLAN)
-        assertTrue("Plan mode must remain read-only with no tool calls", planTurn.toolCalls.isEmpty())
-        assertNotNull(planTurn.planCard)
-
-        val proseTurn = ExternalAiChatClient.parseFlexibleTurnResponse(
-            "Start with a 3-frame anticipation pose before the jump.",
-            "Grok · Grok 3",
-            AiChatMode.DRAW,
-        )
-        assertEquals("Start with a 3-frame anticipation pose before the jump.", proseTurn.reply)
-        assertTrue(proseTurn.toolCalls.isEmpty())
+        val planJson = """
+            ```json
+            {"mainObjective":"Style scene","summary":"Create neon palette","styleNotes":"Crisp ink","paletteHexes":["#FF1F71"],"stages":[{"title":"Palette","targetLayerName":"Base","layerRole":"BASE_COLOR","goal":"Apply colors"}]}
+            ```
+        """.trimIndent()
+        val plan = FirebaseAiArtistProvider.parsePlanJson(planJson, "Fallback")
+        assertEquals("Style scene", plan.mainObjective)
+        assertEquals("Create neon palette", plan.summary)
+        assertEquals(1, plan.stages.size)
     }
 
     @Test
@@ -238,9 +239,10 @@ class AiProviderSettingsTest {
             dir.deleteRecursively()
         }
 
-        val emptyReplyJson = """{"reply":"","tools":[],"plan":{"objective":"Bounce","summary":"6-frame bounce cycle","existingContextCheck":"ok","styleNotes":"ink","paletteHexes":["#FF1F71"],"steps":[]}}"""
-        val turn = ExternalAiChatClient.parseFlexibleTurnResponse(emptyReplyJson, "NVIDIA · Nemotron 3 Nano", AiChatMode.PLAN)
-        assertEquals("6-frame bounce cycle", turn.reply)
+        val planOnlyJson = """{"mainObjective":"Bounce","summary":"6-frame bounce cycle","styleNotes":"ink","paletteHexes":["#FF1F71"],"stages":[]}"""
+        val plan = FirebaseAiArtistProvider.parsePlanJson(planOnlyJson, "Bounce")
+        assertEquals("6-frame bounce cycle", plan.summary)
+        assertTrue("Empty stages should populate default multi-layer pipeline", plan.stages.isNotEmpty())
     }
 
     @Test
@@ -280,30 +282,30 @@ class AiProviderSettingsTest {
 
     @Test
     fun unifiedAgentProtocolAliasesShortLabelsAndAccountError() {
-        // 1. Casual greeting parses as CHAT, done=true, no tools, no plan
-        val chatJson = """{"thought":"User only said hi.","intent":"CHAT","done":true,"reply":"Hey! What would you like to animate?","tools":[],"plan":null}"""
-        val chatTurn = ExternalAiChatClient.parseFlexibleTurnResponse(chatJson, "NVIDIA · Nemotron 3.5 Lite", AiChatMode.DRAW)
+        // 1. Casual greeting parses as CHAT, done=true, no tools
+        val chatJson = """{"thought":"User only said hi.","intent":"CHAT","done":true,"reply":"Hey! What would you like to animate?","tools":[]}"""
+        val chatTurn = FirebaseAiArtistProvider.parseStepJson(chatJson, "NVIDIA · Nemotron 3.5 Lite")
         assertEquals("CHAT", chatTurn.intent)
-        assertTrue(chatTurn.isDone)
-        assertEquals("User only said hi.", chatTurn.thought)
+        assertTrue(chatTurn.taskFinished)
+        assertEquals("User only said hi.", chatTurn.observation)
         assertTrue(chatTurn.toolCalls.isEmpty())
 
-        // 2. Action step with SET_BG_COLOR alias maps cleanly to SET_DIRECTOR_STYLE with bgHex
+        // 2. Action step with SET_BG_COLOR alias maps cleanly to SET_DIRECTOR_STYLE with colorHex
         val bgJson = """{"thought":"User wants a yellow background.","intent":"ACT","done":false,"reply":"Changing background to yellow.","tools":[{"tool":"SET_BG_COLOR","colorHex":"#FFE047"}]}"""
-        val bgTurn = ExternalAiChatClient.parseFlexibleTurnResponse(bgJson, "NVIDIA · Qwen 4 35B", AiChatMode.DRAW)
+        val bgTurn = FirebaseAiArtistProvider.parseStepJson(bgJson, "NVIDIA · Qwen 4 35B")
         assertEquals("ACT", bgTurn.intent)
-        assertFalse(bgTurn.isDone)
+        assertFalse(bgTurn.taskFinished)
         assertEquals(1, bgTurn.toolCalls.size)
-        assertEquals(com.example.ai.AiToolKind.SET_DIRECTOR_STYLE, bgTurn.toolCalls.first().tool)
-        assertEquals("#FFE047", bgTurn.toolCalls.first().bgHex)
+        assertEquals(ArtistNativeToolKind.SET_DIRECTOR_STYLE, bgTurn.toolCalls.first().tool)
+        assertEquals("#FFE047", bgTurn.toolCalls.first().colorHex)
 
-        // 3. System prompt exposes concrete JSON tool schemas and Think-First / no-plan-stall rules
-        val drawSys = ExternalAiChatClient.buildSystemPrompt(AiChatMode.DRAW, stepIndex = 2)
-        assertTrue(drawSys.contains("THINK FIRST"))
+        // 3. System prompt exposes unified native tool schemas and quality/steering rules
+        val drawSys = AiArtistSystemPrompts.STEP_SYSTEM_PROMPT
+        assertTrue(drawSys.contains("ARTISTIC QUALITY STANDARDS"))
         assertTrue(drawSys.contains("SET_DIRECTOR_STYLE"))
-        assertTrue(drawSys.contains("DRAW_ARTWORK"))
-        assertTrue(drawSys.contains("PREVIOUS_STEP_OBSERVATIONS"))
-        assertTrue(drawSys.contains("LIVE_USER_STEERING"))
+        assertTrue(drawSys.contains("DRAW_ELEMENTS"))
+        assertTrue(drawSys.contains("HONEST VISION CHECK"))
+        assertTrue(drawSys.contains("NEW_USER_STEERING_INSTRUCTIONS"))
 
         // 4. Short friendly model label strips vendor prefix and stays readable
         val shortNvidia = com.example.ai.formatShortModelLabel("nvidia/nemotron-3.5-lightning-30b-a3b")

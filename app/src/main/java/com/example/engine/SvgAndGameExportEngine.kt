@@ -291,17 +291,33 @@ object SvgAndGameExportEngine {
             out.append("    <circle cx=\"${fmt(p.x * width)}\" cy=\"${fmt(p.y * height)}\" r=\"${fmt(strokeW / 2f)}\" fill=\"$strokeHex\"$opacityAttr$metaAttrs/>\n")
             return
         }
+        val isClosed = el.isClosedPath || (el.shapeFilled && el.points.size >= 3)
+        val hasHandles = BrushStampRenderer.hasCubicHandles(el.points)
         val d = buildString {
             val p0 = el.points.first()
             append("M ${fmt(p0.x * width)} ${fmt(p0.y * height)}")
-            for (i in 1 until el.points.size) {
-                val p = el.points[i]
-                append(" L ${fmt(p.x * width)} ${fmt(p.y * height)}")
+            val segCount = if (isClosed) el.points.size else el.points.size - 1
+            for (i in 0 until segCount) {
+                val a = el.points[i]
+                val b = el.points[(i + 1) % el.points.size]
+                if (hasHandles && (a.hasOutHandle || b.hasInHandle)) {
+                    val c1x = (if (a.hasOutHandle) a.outHandleX!! else a.x) * width
+                    val c1y = (if (a.hasOutHandle) a.outHandleY!! else a.y) * height
+                    val c2x = (if (b.hasInHandle) b.inHandleX!! else b.x) * width
+                    val c2y = (if (b.hasInHandle) b.inHandleY!! else b.y) * height
+                    append(" C ${fmt(c1x)} ${fmt(c1y)}, ${fmt(c2x)} ${fmt(c2y)}, ${fmt(b.x * width)} ${fmt(b.y * height)}")
+                } else {
+                    append(" L ${fmt(b.x * width)} ${fmt(b.y * height)}")
+                }
             }
+            if (isClosed) append(" Z")
         }
-        out.append(
-            "    <path d=\"$d\" fill=\"none\" stroke=\"$strokeHex\" stroke-width=\"${fmt(strokeW)}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"$opacityAttr$metaAttrs/>\n"
-        )
+        val fillAttr = if (el.shapeFilled && !el.isEraser) {
+            "fill=\"$strokeHex\" fill-rule=\"evenodd\" stroke=\"none\""
+        } else {
+            "fill=\"none\" stroke=\"$strokeHex\" stroke-width=\"${fmt(strokeW)}\" stroke-linecap=\"round\" stroke-linejoin=\"round\""
+        }
+        out.append("    <path d=\"$d\" $fillAttr$opacityAttr$metaAttrs/>\n")
     }
 
     private fun argbToHex(argb: Long): String {

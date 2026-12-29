@@ -226,6 +226,112 @@ object AiStudioInspector {
                 base.recycle()
                 out
             }
+            ArtistViewportMode.LINE_ART -> {
+                val (w, h) = computeDims(ratio, FULL_MAX_DIM)
+                val lineLayers = project.layers.map { layer ->
+                    val skipLayer = layer.name.contains("bg", ignoreCase = true) ||
+                        layer.name.contains("background", ignoreCase = true) ||
+                        layer.name.contains("shade", ignoreCase = true) ||
+                        layer.name.contains("shadow", ignoreCase = true) ||
+                        layer.name.contains("highlight", ignoreCase = true) ||
+                        layer.name.contains("fx", ignoreCase = true) ||
+                        layer.name.contains("glow", ignoreCase = true) ||
+                        layer.name.contains("guide", ignoreCase = true)
+                    layer.copy(
+                        isVisible = layer.isVisible && !skipLayer,
+                        frames = layer.frames.mapIndexed { idx, frame ->
+                            if (idx != fi) frame else frame.copy(
+                                elements = frame.elements.filter { el ->
+                                    !el.shapeFilled &&
+                                        el.fillColorArgb == null &&
+                                        el.poseRole != com.example.data.model.AnimeConstructionGuideEngine.GUIDE_ROLE
+                                }
+                            )
+                        },
+                    )
+                }
+                CanvasRenderer.renderProjectFrameToBitmap(
+                    project = project.copy(backgroundColorArgb = 0xFFFFFFFFL, layers = lineLayers),
+                    frameIndex = fi,
+                    width = w,
+                    height = h,
+                    includeOnionSkin = false,
+                    includeGrid = false,
+                    applyCamera = false,
+                )
+            }
+            ArtistViewportMode.COLOR_PASS -> {
+                val (w, h) = computeDims(ratio, FULL_MAX_DIM)
+                val colorLayers = project.layers.map { layer ->
+                    val isGuideOrLine = layer.name.contains("line", ignoreCase = true) ||
+                        layer.name.contains("ink", ignoreCase = true) ||
+                        layer.name.contains("sketch", ignoreCase = true) ||
+                        layer.name.contains("guide", ignoreCase = true)
+                    layer.copy(
+                        isVisible = layer.isVisible && !isGuideOrLine,
+                        frames = layer.frames.mapIndexed { idx, frame ->
+                            if (idx != fi) frame else frame.copy(
+                                elements = frame.elements.filter { el ->
+                                    (el.shapeFilled || el.fillColorArgb != null || el.strokeWidthNorm >= 0.01f) &&
+                                        el.poseRole != com.example.data.model.AnimeConstructionGuideEngine.GUIDE_ROLE
+                                }
+                            )
+                        },
+                    )
+                }
+                CanvasRenderer.renderProjectFrameToBitmap(
+                    project = project.copy(layers = colorLayers),
+                    frameIndex = fi,
+                    width = w,
+                    height = h,
+                    includeOnionSkin = false,
+                    includeGrid = false,
+                    applyCamera = false,
+                )
+            }
+            ArtistViewportMode.CHARACTER_ONLY -> {
+                val (w, h) = computeDims(ratio, FULL_MAX_DIM)
+                val targetCharId = request.layerName.trim().takeIf { it.isNotBlank() }
+                val hasSemanticChars = project.layers.any { l ->
+                    l.frames.getOrNull(fi)?.elements?.any { !it.characterId.isNullOrBlank() } == true
+                }
+                val charLayers = project.layers.map { layer ->
+                    val isCharLayer = layer.name.contains("char", ignoreCase = true) ||
+                        layer.name.contains("hero", ignoreCase = true) ||
+                        layer.name.contains("fighter", ignoreCase = true) ||
+                        layer.name.contains("warrior", ignoreCase = true) ||
+                        layer.name.contains("line", ignoreCase = true)
+                    val filteredFrames = layer.frames.mapIndexed { idx, frame ->
+                        if (idx != fi) frame else frame.copy(
+                            elements = frame.elements.filter { el ->
+                                if (el.poseRole == com.example.data.model.AnimeConstructionGuideEngine.GUIDE_ROLE) return@filter false
+                                if (hasSemanticChars) {
+                                    if (targetCharId != null && project.characters.any { it.characterId.equals(targetCharId, true) }) {
+                                        el.characterId.equals(targetCharId, ignoreCase = true)
+                                    } else {
+                                        !el.characterId.isNullOrBlank()
+                                    }
+                                } else {
+                                    isCharLayer
+                                }
+                            }
+                        )
+                    }
+                    layer.copy(
+                        isVisible = layer.isVisible && (hasSemanticChars || isCharLayer),
+                        frames = filteredFrames,
+                    )
+                }
+                CanvasRenderer.renderProjectFrameToBitmap(
+                    project = project.copy(backgroundColorArgb = 0xFFF2F4F8L, layers = charLayers),
+                    frameIndex = fi,
+                    width = w,
+                    height = h,
+                    includeOnionSkin = false,
+                    includeGrid = false,
+                    applyCamera = false,
+                )
+            }
             ArtistViewportMode.MOTION_PATH -> {
                 val (w, h) = computeDims(ratio, FULL_MAX_DIM)
                 val bmp = CanvasRenderer.renderProjectFrameToBitmap(
