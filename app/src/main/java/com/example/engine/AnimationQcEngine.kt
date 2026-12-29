@@ -232,6 +232,107 @@ object AnimationQcEngine {
                         )
                     )
                 }
+                val lCy = (lEye[1] + lEye[3]) * 0.5f
+                val rCy = (rEye[1] + rEye[3]) * 0.5f
+                if (kotlin.math.abs(lCy - rCy) > 0.025f) {
+                    findings.add(
+                        QcFinding(
+                            category = QcCategory.PROPORTION,
+                            severity = QcSeverity.WARNING,
+                            frameIndex = fi,
+                            message = "Vertical eye asymmetry (${"%.3f".format(kotlin.math.abs(lCy - rCy))}) on character \"$cid\" (F${fi + 1}).",
+                            suggestedFix = "Align eye_left and eye_right along the facial eye construction line.",
+                        )
+                    )
+                }
+            }
+
+            // Character palette consistency check against registered CharacterIdentity
+            val identity = project.characters.firstOrNull { it.characterId == cid }
+            if (identity != null) {
+                fun hexToRgb(hex: String): Triple<Int, Int, Int>? {
+                    val clean = hex.trim().removePrefix("#")
+                    val rgb = clean.takeLast(6).toIntOrNull(16) ?: return null
+                    return Triple((rgb shr 16) and 0xFF, (rgb shr 8) and 0xFF, rgb and 0xFF)
+                }
+                fun colorDist(argb: Long, hex: String): Int {
+                    val target = hexToRgb(hex) ?: return 0
+                    val r = ((argb shr 16) and 0xFFL).toInt()
+                    val g = ((argb shr 8) and 0xFFL).toInt()
+                    val b = (argb and 0xFFL).toInt()
+                    val dr = r - target.first
+                    val dg = g - target.second
+                    val db = b - target.third
+                    return kotlin.math.sqrt((dr * dr + dg * dg + db * db).toDouble()).toInt()
+                }
+                fun matchesPalette(argb: Long, pal: com.example.data.model.CharacterColorPalette): Boolean {
+                    val dBase = colorDist(argb, pal.baseHex)
+                    val dShad = colorDist(argb, pal.shadowHex)
+                    val dHigh = colorDist(argb, pal.highlightHex)
+                    return minOf(dBase, minOf(dShad, dHigh)) <= 95
+                }
+                val baseLayers = project.layers.filter {
+                    it.isVisible &&
+                        it.blendMode == com.example.data.model.LayerBlendMode.NORMAL &&
+                        !it.name.contains("shade", true) &&
+                        !it.name.contains("shadow", true) &&
+                        !it.name.contains("highlight", true) &&
+                        !it.name.contains("line", true)
+                }
+                val driftParts = mutableListOf<String>()
+                baseLayers.forEach { layer ->
+                    layer.frames.getOrNull(fi)?.elements.orEmpty().forEach { el ->
+                        if (el.characterId != cid || el.isHidden || !el.shapeFilled) return@forEach
+                        val fill = el.fillColorArgb ?: el.colorArgb
+                        val p = el.partId?.lowercase() ?: return@forEach
+                        val expectedPal = when {
+                            p == "hair_bangs" || p == "hair_back" -> identity.hairPalette
+                            p == "torso" || p == "coat_tail" -> identity.outfitPalette
+                            else -> null
+                        }
+                        if (expectedPal != null && !matchesPalette(fill, expectedPal)) {
+                            driftParts.add(p)
+                        }
+                    }
+                }
+                if (driftParts.isNotEmpty()) {
+                    findings.add(
+                        QcFinding(
+                            category = QcCategory.PROPORTION,
+                            severity = QcSeverity.WARNING,
+                            frameIndex = fi,
+                            message = "Palette drift on ${driftParts.distinct().joinToString(", ")} for \"${identity.name}\" (F${fi + 1}).",
+                            suggestedFix = "Match base fills to ${identity.name}'s registered CharacterIdentity palette.",
+                        )
+                    )
+                }
+
+                // Shading & highlight completeness (only for detailed single-frame illustrations)
+                val charEls = project.layers.filter { it.isVisible }.flatMap { l ->
+                    l.frames.getOrNull(fi)?.elements.orEmpty().filter {
+                        it.characterId == cid && !it.isHidden &&
+                            it.poseRole != com.example.data.model.AnimeConstructionGuideEngine.GUIDE_ROLE
+                    }
+                }
+                val hasShadeOrHigh = project.layers.any { l ->
+                    l.isVisible && (
+                        l.blendMode in setOf(com.example.data.model.LayerBlendMode.MULTIPLY, com.example.data.model.LayerBlendMode.SCREEN, com.example.data.model.LayerBlendMode.ADD) ||
+                            l.name.contains("shade", true) ||
+                            l.name.contains("shadow", true) ||
+                            l.name.contains("highlight", true)
+                        ) && (l.frames.getOrNull(fi)?.elements?.isNotEmpty() == true)
+                }
+                if (project.frameCount == 1 && charEls.size >= 10 && !hasShadeOrHigh) {
+                    findings.add(
+                        QcFinding(
+                            category = QcCategory.SILHOUETTE,
+                            severity = QcSeverity.INFO,
+                            frameIndex = fi,
+                            message = "Character \"${identity.name}\" has no visible shading or highlight pass on F${fi + 1}.",
+                            suggestedFix = "Add a MULTIPLY cel-shadow pass and SCREEN/ADD rim-light highlight layer.",
+                        )
+                    )
+                }
             }
         }
 

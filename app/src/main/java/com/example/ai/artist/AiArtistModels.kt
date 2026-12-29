@@ -208,6 +208,9 @@ enum class ArtistNativeToolKind {
     SOLVE_IK,
     CREATE_ANIMATION_CLIP,
     ANALYZE_MOTION,
+    // Character Identity & Model Sheets
+    REGISTER_CHARACTER,
+    CREATE_MODEL_SHEET,
     // Scene, Backdrop, Prop, Production, Review & Media
     PAINT_ANIME_BACKDROP,
     PLACE_STUDIO_PROP,
@@ -470,6 +473,20 @@ data class ArtistNativeToolCall(
     val textAnimation: String = "",
     val textLetterSpacing: Float = 0f,
     val playbackAction: String = "",
+    // Character Identity & Model Sheet fields
+    val characterId: String = "",
+    val characterName: String = "",
+    val characterDescription: String = "",
+    val headToBodyRatio: Float = 7.2f,
+    val skinHex: String = "",
+    val hairHex: String = "",
+    val eyeHex: String = "",
+    val outfitHex: String = "",
+    val eyeShape: String = "",
+    val hairstyle: String = "",
+    val clothingDescription: String = "",
+    val features: List<String> = emptyList(),
+    val accessories: List<String> = emptyList(),
 )
 
 data class ArtistPlanResponse(

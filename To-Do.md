@@ -537,3 +537,59 @@ Consolidated WeAnimate onto **ONE AI Animator only** — **Native AI Artist** (`
 - **Honest limitations:**
   - No Android emulator, physical device, or ADB exists in this build container, so streaming-emulator UI interaction, GPU rendering fidelity, and hardware profiling remain unverified here.
   - Live external LLM artistic quality (including Gemini 4 Hydrogen and NVIDIA/OpenRouter creative runs) was not re-executed live after this refactor in this container.
+
+---
+
+## Master Engineering Directive Implementation Report — 2026-12-29
+
+Upgraded WeAnimate's single unified **Native AI Artist** pipeline (`com.example.ai.artist.*`) without restoring any retired agent or creating a second execution engine.
+
+- **Changes implemented:**
+  - **Vector stroke engine (`app/src/main/java/com/example/engine/BrushStampRenderer.kt`):**
+    - Updated `sampleAlongPoints(...)` to accept `closed: Boolean = false`, reuse `buildSmoothPath(..., closed = closed)` so cubic Bézier handles and closed contours are faithfully sampled across pixel/halftone/spray/stamp brushes, and smoothly interpolate per-point pressure.
+    - Forwarded `closed = el.isClosedPath` from `drawPixelStroke`, `drawHalftoneOrDither`, `drawSprayDots`, and `drawStampTrail`.
+  - **Animation, rigging & side-bone bugfix (`app/src/main/java/com/example/engine/MotionAnalysisEngine.kt`):**
+    - Fixed critical bone-matching bug where `.contains("r", true)`/`.contains("l", true)` matched substrings inside `"Upper"` and `"Arm"` (leaving `r_upper_arm` unanimated). Replaced with boundary-aware `findSideBoneId(...)`.
+    - Upgraded `generateFightSequencePoseKeyframes(...)` to animate forearms/elbows and shins/knees alongside hips/spine/head/upper arms/thighs across combat beats.
+    - Added `createActionClip(...)` and `generateActionPoseKeyframes(...)` supporting `WALK`, `ATTACK`, `RUN`, `JUMP`, `LAND`, `BLOCK`, `HIT`, `RECOVER`, and `IDLE` (including event markers and `FootContactInterval`s for `WALK` and `RUN`).
+  - **Character identity, serialization & native tools:**
+    - `app/src/main/java/com/example/data/model/CharacterIdentityModels.kt` — added optional backward-compatible fields `description`, `eyeShape`, `hairstyle`, `clothingDescription`, and `accessories` to `CharacterIdentity`.
+    - `app/src/main/java/com/example/data/model/StudioRoadmapJsonSerializer.kt` — serialized/deserialized the new fields (`desc`, `es`, `hs`, `cl`, `acc`) with safe defaults for legacy JSON.
+    - `app/src/main/java/com/example/ai/artist/AiArtistModels.kt` & `AiArtistProviders.kt` — added `REGISTER_CHARACTER` and `CREATE_MODEL_SHEET` tool kinds and JSON parsing for all character identity parameters.
+    - `app/src/main/java/com/example/ai/artist/AiArtistRoadmapToolOps.kt` — implemented `REGISTER_CHARACTER`, `CREATE_MODEL_SHEET` (reusing `AiStudioSceneBuilders.buildCharacterModelSheet(...)`), and upgraded `CREATE_ANIMATION_CLIP` to generate real pose keyframes via `MotionAnalysisEngine` for all 9 procedural action types when a skeleton is present.
+    - `app/src/main/java/com/example/ai/artist/AiStudioInspector.kt` — added `charactersSummary` to `StudioStateSnapshot` and emitted registered character identities/palettes/proportions into `toPromptText()`.
+    - `app/src/main/java/com/example/ai/artist/AiArtistSystemPrompts.kt` — documented `REGISTER_CHARACTER`, `CREATE_MODEL_SHEET`, and expanded `CREATE_ANIMATION_CLIP` support concisely.
+  - **Anime artist & scene builders (`app/src/main/java/com/example/ai/artist/AiStudioSceneBuilders.kt`):**
+    - Populated `defaultSilverWarriorIdentity()` metadata fields.
+    - Upgraded `buildAnimeWarriorProject(...)` with ears, both eyebrows (`brow_left` & `brow_right`), neck contour lines, open/gripping hands with fingers/knuckles, `addAnimeEye(...)` helper (sclera, radial iris, pupil, dual catchlights, lower lash), cheek-framing side hair locks, clothing fold lines & crimson trim, multi-part cel shadows (`neck_ao_shadow`, etc.), and rim highlights (`hair_rim_highlight`, `coat_rim_highlight`, `katana_specular_glint`).
+    - Added `renderCharacterSilhouetteForPose(...)` so `buildLoopingWalkCycleProject(...)` and `buildTwoCharacterFightProject(...)` render connected filled anime silhouettes driven by evaluated rigs (plus `slash_arc`, `impact_spark`, and `impact_shockwave` FX on attack/impact frames).
+    - Enhanced `buildRainyTokyoStreetBackground(...)` with horizon mist, tower windows, road centerline, awnings, storefront windows, lantern reflection, puddle specular highlights, 18 rain streaks, and pole crossbar/wires.
+  - **Artistic & consistency QC (`app/src/main/java/com/example/engine/AnimationQcEngine.kt`):**
+    - Added vertical eye asymmetry check (`WARNING`), character palette drift check against `project.characters` (`WARNING`), and shading/highlight completeness hint (`INFO` on single-frame illustrations with `>= 10` character elements).
+  - **Expanded benchmark & regression test suite (`app/src/test/java/com/example/AiMasterBenchmarkSuiteTest.kt`):**
+    - Kept `@Config(sdk = [36])` and strengthened Benchmarks A–F assertions (including explicit regression test confirming BOTH `l_upper_arm` and `r_upper_arm`, plus forearms and shins, rotate across fight frames).
+    - Added 5 regression tests: `qcConsistency_detectsEyeAsymmetryAndPaletteDrift`, `motionEngine_createActionClipAndKeyframesForAllClipTypes`, `characterIdentity_jsonRoundTripAndLegacyBackwardCompatibility`, `nativeTools_registerCharacterAndCreateModelSheetPopulateSnapshotAndProject`, and `brushStampRenderer_sampleAlongPointsHonorsCubicBezierAndClosedPath` (`317 → 322` tests).
+    - Generated real rendered PNG previews and 2×2 animation contact sheets saved under `app/build/reports/benchmarks/`:
+      - `benchmark_a_anime_warrior.png` (1.1M)
+      - `benchmark_b_model_sheet.png` (641K)
+      - `benchmark_c_walk_cycle_sheet.png` (1.2M)
+      - `benchmark_d_fight_sequence_sheet.png` (789K)
+      - `benchmark_e_rainy_tokyo_street.png` (577K)
+
+- **Exact verification commands & results:**
+  - `./gradlew :app:testDebugUnitTest --console=plain` → `BUILD SUCCESSFUL in 33s`
+  - XML report totals: `suites=47 tests=322 failures=0 errors=0 skipped=2` (the 2 skipped tests are the env-gated `LiveNvidiaParityTest` and `LiveOpenRouterParityTest`).
+  - `compile_applet` → `Build succeeded - the applet is compiled`
+
+- **Unused legacy files observed (left untouched for minimal risk):**
+  - `app/src/main/java/com/example/ai/AiAnimationAgent.kt`
+  - `app/src/main/java/com/example/ai/AiToolExecutor.kt`
+  - `app/src/main/java/com/example/ai/AiAgentQualityPolicy.kt`
+  - `app/src/main/java/com/example/ai/AiInteractiveToolOps.kt`
+  - *(Note: these files are unreferenced from `MainActivity`, `EditorViewModel`, UI, and tests; `AiAgentModels.kt` IS actively used and retained.)*
+
+- **Honest limitations:**
+  - `ClipActionType.TURN`, `FALL`, and `CUSTOM` still create valid clips with event markers but do not yet generate procedural bone-pose keyframes (`generateActionPoseKeyframes` returns `emptyList()` for those 3 types).
+  - No Android emulator, physical device, or ADB exists in this build environment, so live streaming-emulator interaction, GPU rendering/FPS profiling, and OS force-stop recovery were not verified on hardware.
+  - `app/google-services.json` is absent from the GitHub import (non-fatal warning via `MissingGoogleServicesStrategy.WARN`), and no live Gemini or paid external LLM creative runs were executed during this turn.
+

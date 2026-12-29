@@ -504,6 +504,7 @@ object StudioRoadmapJsonSerializer {
             arr.put(JSONObject().apply {
                 put("id", c.characterId)
                 put("n", c.name)
+                if (c.description.isNotBlank()) put("desc", c.description)
                 put("sp", c.styleProfile.name)
                 put("prop", JSONObject().apply {
                     put("htb", r4(c.proportions.headToBodyRatio))
@@ -520,6 +521,10 @@ object StudioRoadmapJsonSerializer {
                 put("eye", paletteToJson(c.eyePalette))
                 put("outfit", paletteToJson(c.outfitPalette))
                 put("accent", paletteToJson(c.accentPalette))
+                if (c.eyeShape.isNotBlank()) put("es", c.eyeShape)
+                if (c.hairstyle.isNotBlank()) put("hs", c.hairstyle)
+                if (c.clothingDescription.isNotBlank()) put("cl", c.clothingDescription)
+                if (c.accessories.isNotEmpty()) put("acc", JSONArray(c.accessories))
                 if (c.distinguishingFeatures.isNotEmpty()) put("feat", JSONArray(c.distinguishingFeatures))
                 put("views", JSONArray(c.supportedViews.map { it.name }))
                 put("expr", JSONArray().apply {
@@ -558,6 +563,7 @@ object StudioRoadmapJsonSerializer {
                     armLengthRatio = p.optDouble("al", 2.65).toFloat(),
                     legLengthRatio = p.optDouble("ll", 3.85).toFloat(),
                 ) else CharacterProportions()
+                val accs = o.optJSONArray("acc")?.let { aa -> List(aa.length()) { aa.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
                 val feats = o.optJSONArray("feat")?.let { fa -> List(fa.length()) { fa.optString(it) }.filter { it.isNotBlank() } } ?: emptyList()
                 val views = o.optJSONArray("views")?.let { va ->
                     List(va.length()) { runCatching { CharacterTurnaroundView.valueOf(va.optString(it)) }.getOrNull() }.filterNotNull()
@@ -580,6 +586,7 @@ object StudioRoadmapJsonSerializer {
                     CharacterIdentity(
                         characterId = id,
                         name = name,
+                        description = o.optString("desc", ""),
                         styleProfile = AnimeStyleProfile.resolve(o.optString("sp")),
                         proportions = props,
                         skinPalette = paletteFromJson(o.optJSONObject("skin"), CharacterColorPalette("#F9E1D2", "#DFB39E", "#FFF5EE")),
@@ -587,6 +594,10 @@ object StudioRoadmapJsonSerializer {
                         eyePalette = paletteFromJson(o.optJSONObject("eye"), CharacterColorPalette("#3D8BFF", "#193A8A", "#C4F0FF")),
                         outfitPalette = paletteFromJson(o.optJSONObject("outfit"), CharacterColorPalette("#1F2028", "#0F1016", "#4B4E62")),
                         accentPalette = paletteFromJson(o.optJSONObject("accent"), CharacterColorPalette("#D92638", "#821120", "#FF6B7B")),
+                        eyeShape = o.optString("es", ""),
+                        hairstyle = o.optString("hs", ""),
+                        clothingDescription = o.optString("cl", ""),
+                        accessories = accs,
                         distinguishingFeatures = feats,
                         supportedViews = views,
                         expressionsAndPoses = exprs,

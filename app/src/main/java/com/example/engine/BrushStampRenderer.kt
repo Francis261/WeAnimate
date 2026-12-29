@@ -43,22 +43,15 @@ object BrushStampRenderer {
         height: Float,
         spacingPx: Float,
         maxSamples: Int = 220,
+        closed: Boolean = false,
     ): List<SamplePoint> {
         if (points.isEmpty()) return emptyList()
         if (points.size == 1) {
             return listOf(SamplePoint(points[0].x * width, points[0].y * height, 0f, points[0].pressure, 0f))
         }
-        val path = Path()
-        path.moveTo(points[0].x * width, points[0].y * height)
-        for (i in 1 until points.size - 1) {
-            val c = points[i]
-            val n = points[i + 1]
-            path.quadTo(c.x * width, c.y * height, (c.x + n.x) * 0.5f * width, (c.y + n.y) * 0.5f * height)
-        }
-        val last = points.last()
-        path.lineTo(last.x * width, last.y * height)
+        val path = buildSmoothPath(points, width, height, closed = closed)
 
-        val pm = PathMeasure(path, false)
+        val pm = PathMeasure(path, closed)
         val totalLen = pm.length
         if (totalLen <= 0.5f) {
             return listOf(SamplePoint(points[0].x * width, points[0].y * height, 0f, points[0].pressure, 0f))
@@ -68,17 +61,21 @@ object BrushStampRenderer {
         val tan = FloatArray(2)
         val out = ArrayList<SamplePoint>()
         var d = 0f
+        val maxIdx = (points.size - 1).coerceAtLeast(0)
         while (d <= totalLen) {
             if (pm.getPosTan(d, pos, tan)) {
                 val t = (d / totalLen).coerceIn(0f, 1f)
-                val idxF = t * (points.size - 1)
-                val p0 = points[idxF.toInt().coerceIn(0, points.lastIndex)]
+                val idxF = if (closed) t * points.size else t * maxIdx
+                val i0 = idxF.toInt().coerceIn(0, maxIdx)
+                val i1 = if (closed) (i0 + 1) % points.size else (i0 + 1).coerceAtMost(maxIdx)
+                val frac = (idxF - idxF.toInt()).coerceIn(0f, 1f)
+                val interpPressure = points[i0].pressure + (points[i1].pressure - points[i0].pressure) * frac
                 out.add(
                     SamplePoint(
                         x = pos[0],
                         y = pos[1],
                         angleRad = atan2(tan[1].toDouble(), tan[0].toDouble()).toFloat(),
-                        pressure = p0.pressure.coerceIn(0.35f, 1.45f),
+                        pressure = interpPressure.coerceIn(0.25f, 1.5f),
                         progress = t,
                     ),
                 )
@@ -99,7 +96,7 @@ object BrushStampRenderer {
         chunky: Boolean,
     ) {
         val cell = (strokePx * if (chunky) 1.55f else 0.9f).coerceAtLeast(3f)
-        val samples = sampleAlongPoints(el.points, width, height, cell * 0.45f, maxSamples = 320)
+        val samples = sampleAlongPoints(el.points, width, height, cell * 0.45f, maxSamples = 320, closed = el.isClosedPath)
         val p = Paint(basePaint).apply {
             isAntiAlias = isDot
             style = Paint.Style.FILL
@@ -130,7 +127,7 @@ object BrushStampRenderer {
         mode: Int, // 0 = halftone dot, 1 = screentone line, 2 = dither checker
     ) {
         val spacing = (strokePx * 0.72f).coerceAtLeast(4.5f)
-        val samples = sampleAlongPoints(el.points, width, height, spacing * 0.55f, maxSamples = 260)
+        val samples = sampleAlongPoints(el.points, width, height, spacing * 0.55f, maxSamples = 260, closed = el.isClosedPath)
         val radiusSpan = max(1, ((strokePx * 0.95f) / spacing).roundToInt())
         val p = Paint(basePaint).apply { style = Paint.Style.FILL }
         val visited = HashSet<Long>()
@@ -190,7 +187,7 @@ object BrushStampRenderer {
     ) {
         val rng = Random(seed)
         val spacing = (strokePx * 0.55f).coerceAtLeast(3f)
-        val samples = sampleAlongPoints(el.points, width, height, spacing, maxSamples = 180)
+        val samples = sampleAlongPoints(el.points, width, height, spacing, maxSamples = 180, closed = el.isClosedPath)
         val p = Paint(basePaint).apply { style = Paint.Style.FILL }
         val baseA = basePaint.alpha
         for (s in samples) {
@@ -239,7 +236,7 @@ object BrushStampRenderer {
             BrushStyle.CROSSHATCH -> 0.78f
             else -> 1.2f
         }
-        val samples = sampleAlongPoints(el.points, width, height, (strokePx * spacingMult).coerceAtLeast(4f), maxSamples = 140)
+        val samples = sampleAlongPoints(el.points, width, height, (strokePx * spacingMult).coerceAtLeast(4f), maxSamples = 140, closed = el.isClosedPath)
         val p = Paint(basePaint)
         val baseColor = basePaint.color
         val baseA = basePaint.alpha

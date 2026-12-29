@@ -41,6 +41,7 @@ data class StudioStateSnapshot(
     val activeAnnotations: List<String> = emptyList(),
     val skeletonSummary: String = "",
     val clipSummary: String = "",
+    val charactersSummary: String = "",
 ) {
     fun toPromptText(): String = buildString {
         appendLine("STUDIO_STATE:")
@@ -52,6 +53,7 @@ data class StudioStateSnapshot(
         if (guidesSummary.isNotBlank()) appendLine("  guides: $guidesSummary")
         if (cameraSummary.isNotBlank()) appendLine("  camera: $cameraSummary")
         if (directorSummary.isNotBlank()) appendLine("  director: $directorSummary")
+        if (charactersSummary.isNotBlank()) appendLine("  CHARACTERS (preserve identity, palette & proportions): $charactersSummary")
         if (skeletonSummary.isNotBlank()) appendLine("  skeletons: $skeletonSummary")
         if (clipSummary.isNotBlank()) appendLine("  clips: $clipSummary")
         if (activeAnnotations.isNotEmpty()) {
@@ -132,6 +134,14 @@ object AiStudioInspector {
                 ).joinToString(",")
                 "\"${n.text}\" @ (${"%.2f".format(n.x)},${"%.2f".format(n.y)})${if (target.isNotEmpty()) " [$target]" else ""}"
             }
+        val charactersSummary = project.characters.joinToString(" | ") { c ->
+            val traits = (c.distinguishingFeatures + c.accessories).take(3).joinToString(",")
+            val style = c.styleProfile.name
+            val p = "skin=${c.skinPalette.baseHex},hair=${c.hairPalette.baseHex},eye=${c.eyePalette.baseHex},outfit=${c.outfitPalette.baseHex},accent=${c.accentPalette.baseHex}"
+            val ratioTxt = "${"%.1f".format(c.proportions.headToBodyRatio)}hd"
+            val viewsTxt = c.supportedViews.joinToString("/") { it.label }
+            "${c.characterId}(\"${c.name}\",$style,$ratioTxt,$p${if (traits.isNotEmpty()) ",traits=[$traits]" else ""},views=$viewsTxt)"
+        }
         val skeletonSummary = project.skeletons.joinToString { "${it.name}(${it.bones.size}b,${it.ikTargets.size}ik)" }
         val clipSummary = project.animationClips.joinToString { "${it.name}[${it.actionType.name}:F${it.startFrame + 1}-F${it.endFrame + 1}@${it.fps}fps]" }
 
@@ -162,6 +172,7 @@ object AiStudioInspector {
             activeAnnotations = activeAnnotations,
             skeletonSummary = skeletonSummary,
             clipSummary = clipSummary,
+            charactersSummary = charactersSummary,
         )
     }
 

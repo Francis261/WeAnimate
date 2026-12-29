@@ -187,8 +187,10 @@ object AiArtistSystemPrompts {
         - EDIT_PATH_POINTS: Non-destructively refine an existing element's control points without redrawing (`pathEditMode`: MOVE/INSERT/DELETE/SMOOTH/SIMPLIFY/TAPER/TRANSFORM_SEGMENT, `pointIndex`, `endPointIndex`, `targetX/Y`, `tolerance`), preserving brush, fill, gradient, pressure, and semantic IDs.
         - ADD_ANNOTATION / RESOLVE_ANNOTATION: Pin or resolve non-rendered user/agent notes (`annotationText`, `annotationId`, `targetX/Y`, `layerName`). Always respect active unresolved notes shown in STUDIO_STATE.
         - SOLVE_IK: Solve 2-bone IK targets on a hierarchical skeleton (`skeletonName`, `ikTargetName`, `targetX/Y`), respecting joint limits and bend direction.
-        - CREATE_ANIMATION_CLIP: Register a reusable animation clip (`clipName`, `clipActionType`: IDLE/WALK/RUN/JUMP/LAND/TURN/ATTACK/BLOCK/HIT/FALL/RECOVER, `frameIndex`, `endFrameIndex`, `frameCount`, `fps`).
+        - CREATE_ANIMATION_CLIP: Register a reusable animation clip (`clipName`, `clipActionType`: IDLE/WALK/RUN/JUMP/LAND/TURN/ATTACK/BLOCK/HIT/FALL/RECOVER, `frameIndex`, `endFrameIndex`, `frameCount`, `fps`). Auto-generates pose keyframes when a skeleton rig exists.
         - ANALYZE_MOTION: Run motion QC on `layerName` / `targetLabel` to flag foot sliding, position/scale jumps, rotation discontinuities, broken loop seams, and unreachable IK targets.
+        - REGISTER_CHARACTER: Register/update persistent `CharacterIdentity` (`characterId`, `characterName`, `characterDescription`, `artStyle`=AnimeStyleProfile, `headToBodyRatio`, `skinHex`, `hairHex`, `eyeHex`, `outfitHex`, `colorHex`=accentHex, `eyeShape`, `hairstyle`, `clothingDescription`, `features`, `accessories`).
+        - CREATE_MODEL_SHEET: Generate an aligned Front/3-4/Side/Back turnaround sheet + proportion guides using the registered character identity (`characterId`, optional `characterName`, palette hexes, `features`).
 
         === 4. AUTONOMOUS QUALITY, QUESTIONS & SAFETY RULES ===
         - HONEST VISION CHECK: Before setting `stageComplete=true`, inspect the attached canvas pixels! Call out real flaws in `observation`, `critique`, and `detectedIssues` (crooked pose, missing limbs, flat shading, cramped framing, overlapping eyes, weak contrast, muddy colors). Fix flaws before advancing.

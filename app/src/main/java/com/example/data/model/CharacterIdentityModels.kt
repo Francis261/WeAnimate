@@ -196,6 +196,7 @@ data class CharacterColorPalette(
 data class CharacterIdentity(
     val characterId: String,
     val name: String,
+    val description: String = "",
     val styleProfile: AnimeStyleProfile = AnimeStyleProfile.MODERN_ANIME,
     val proportions: CharacterProportions = CharacterProportions(),
     val skinPalette: CharacterColorPalette = CharacterColorPalette("#F9E1D2", "#DFB39E", "#FFF5EE"),
@@ -203,6 +204,10 @@ data class CharacterIdentity(
     val eyePalette: CharacterColorPalette = CharacterColorPalette("#3D8BFF", "#193A8A", "#C4F0FF"),
     val outfitPalette: CharacterColorPalette = CharacterColorPalette("#1F2028", "#0F1016", "#4B4E62"),
     val accentPalette: CharacterColorPalette = CharacterColorPalette("#D92638", "#821120", "#FF6B7B"),
+    val eyeShape: String = "",
+    val hairstyle: String = "",
+    val clothingDescription: String = "",
+    val accessories: List<String> = emptyList(),
     val distinguishingFeatures: List<String> = emptyList(),
     val supportedViews: List<CharacterTurnaroundView> = CharacterTurnaroundView.entries,
     val expressionsAndPoses: List<CharacterExpressionSpec> = defaultExpressionsAndPoses(),

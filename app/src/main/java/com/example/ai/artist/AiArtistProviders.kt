@@ -564,6 +564,19 @@ class FirebaseAiArtistProvider(
                     textAnimation = t.optString("textAnimation", "").trim().uppercase(),
                     textLetterSpacing = t.optDouble("textLetterSpacing", 0.0).toFloat(),
                     playbackAction = t.optString("playbackAction", "").trim().uppercase(),
+                    characterId = t.optString("characterId", "").trim(),
+                    characterName = t.optString("characterName", t.optString("name", "")).trim(),
+                    characterDescription = t.optString("characterDescription", t.optString("description", "")).trim(),
+                    headToBodyRatio = t.optDouble("headToBodyRatio", 7.2).toFloat().coerceIn(2.0f, 9.0f),
+                    skinHex = t.optString("skinHex", "").trim(),
+                    hairHex = t.optString("hairHex", "").trim(),
+                    eyeHex = t.optString("eyeHex", "").trim(),
+                    outfitHex = t.optString("outfitHex", "").trim(),
+                    eyeShape = t.optString("eyeShape", "").trim(),
+                    hairstyle = t.optString("hairstyle", "").trim(),
+                    clothingDescription = t.optString("clothingDescription", "").trim(),
+                    features = parseStringList(t.optJSONArray("features")),
+                    accessories = parseStringList(t.optJSONArray("accessories")),
                 )
                 if (kind == ArtistNativeToolKind.INSPECT_CANVAS) {
                     val mode = runCatching { ArtistViewportMode.valueOf(call.inspectionMode) }.getOrDefault(ArtistViewportMode.FULL_CANVAS)

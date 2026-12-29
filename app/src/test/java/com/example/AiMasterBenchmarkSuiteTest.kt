@@ -1,6 +1,13 @@
 package com.example
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import com.example.ai.artist.AiArtistNativeToolExecutor
+import com.example.ai.artist.ArtistNativeToolCall
+import com.example.ai.artist.ArtistNativeToolKind
+import com.example.ai.artist.ArtistTaskState
 import com.example.ai.artist.FirebaseAiArtistProvider
 import com.example.ai.artist.AiStudioInspector
 import com.example.ai.artist.AiStudioSceneBuilders
@@ -11,12 +18,19 @@ import com.example.ai.artist.ArtistViewportMode
 import com.example.data.model.AnimeStyleProfile
 import com.example.data.model.AnimationJsonSerializer
 import com.example.data.model.BrushStyle
+import com.example.data.model.CharacterColorPalette
+import com.example.data.model.CharacterIdentity
+import com.example.data.model.CharacterProportions
 import com.example.data.model.CharacterTurnaroundView
+import com.example.data.model.ClipActionType
+import com.example.data.model.DrawingTool
 import com.example.data.model.FrameData
+import org.json.JSONArray
 import com.example.data.model.LayerData
 import com.example.data.model.NormalizedPoint
 import com.example.data.model.ProjectData
 import com.example.data.model.StrokeElement
+import com.example.data.model.StudioRoadmapJsonSerializer
 import com.example.data.model.SymmetryMode
 import com.example.engine.AnimationQcEngine
 import com.example.engine.BrushStampRenderer
@@ -24,7 +38,11 @@ import com.example.engine.CanvasRenderer
 import com.example.engine.MotionAnalysisEngine
 import com.example.engine.PathEditEngine
 import com.example.engine.QcCategory
+import com.example.engine.QcSeverity
+import com.example.engine.SkeletonEngine
 import com.example.engine.SvgAndGameExportEngine
+import java.io.File
+import java.io.FileOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -37,6 +55,48 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class AiMasterBenchmarkSuiteTest {
+
+    private val benchmarkOutDir: File by lazy {
+        File("build/reports/benchmarks").apply { mkdirs() }
+    }
+
+    private fun savePng(bitmap: Bitmap, fileName: String) {
+        val out = File(benchmarkOutDir, fileName)
+        FileOutputStream(out).use { fos ->
+            assertTrue("Failed compressing PNG $fileName", bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos))
+        }
+        assertTrue("Saved PNG $fileName must be non-empty", out.exists() && out.length() > 0L)
+    }
+
+    private fun saveContactSheet(project: ProjectData, frameIndices: List<Int>, fileName: String) {
+        val cols = 2
+        val rows = 2
+        val cellW = 280
+        val cellH = (cellW / project.aspectRatio.coerceIn(0.6f, 2.0f)).toInt().coerceIn(180, 320)
+        val sheet = Bitmap.createBitmap(cellW * cols, cellH * rows, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(sheet)
+        canvas.drawColor(Color.rgb(20, 22, 30))
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 18f
+        }
+        frameIndices.take(cols * rows).forEachIndexed { i, fi ->
+            val rawBmp = AiStudioInspector.renderInspectionBitmap(
+                project,
+                fi,
+                ArtistInspectionRequest(mode = ArtistViewportMode.FULL_CANVAS),
+            )
+            val frameBmp = Bitmap.createScaledBitmap(rawBmp, cellW, cellH, true)
+            if (frameBmp !== rawBmp) rawBmp.recycle()
+            val dx = (i % cols) * cellW
+            val dy = (i / cols) * cellH
+            canvas.drawBitmap(frameBmp, dx.toFloat(), dy.toFloat(), null)
+            canvas.drawText("F${fi + 1}", dx + 10f, dy + 24f, labelPaint)
+            frameBmp.recycle()
+        }
+        savePng(sheet, fileName)
+        sheet.recycle()
+    }
 
     @Test
     fun unification_singleNativeArtistPipelinePreservesPressureBezierTuningAndSemanticIds() {
@@ -224,14 +284,19 @@ class AiMasterBenchmarkSuiteTest {
         assertTrue("Expected cubic Bézier contours", allEls.any { el -> el.points.any { it.hasCubicHandles } })
         assertTrue("Expected variable pressure strokes", allEls.any { el -> el.points.zipWithNext().any { (a, b) -> kotlin.math.abs(a.pressure - b.pressure) > 0.1f } })
         assertTrue("Expected katana blade element", allEls.any { it.label == "katana_blade" })
+        assertTrue("Expected ears drawn", allEls.any { it.partId == "ear_left" } && allEls.any { it.partId == "ear_right" })
+        assertTrue("Expected BOTH eyebrows drawn", allEls.any { it.label == "brow_left" } && allEls.any { it.label == "brow_right" })
+        assertTrue("Expected neck AO & hair/coat rim highlights", allEls.any { it.label == "neck_ao_shadow" } && allEls.any { it.label == "hair_rim_highlight" } && allEls.any { it.label == "coat_rim_highlight" } && allEls.any { it.label == "katana_specular_glint" })
         assertTrue("Expected construction guide layer hidden by default", project.layers.first { it.name == "Construction Guides" }.isVisible.not())
 
         val qc = AnimationQcEngine.evaluateProject(project, 0)
         assertTrue("TEST A technical QC failed: ${qc.findings}", qc.technicalPassed)
         assertTrue("TEST A artistic QC failed: ${qc.findings}", qc.artisticPassed)
+        assertTrue("Expected zero palette drift warnings, got: ${qc.findings}", qc.findings.none { it.message.contains("palette drift", ignoreCase = true) })
+        assertTrue("Expected zero eye asymmetry warnings, got: ${qc.findings}", qc.findings.none { it.message.contains("vertical asymmetry", ignoreCase = true) })
         assertTrue("Expected high QC score, got ${qc.score}", qc.score >= 85)
 
-        // Verify all new + core inspection modes render valid non-empty bitmaps
+        // Verify all new + core inspection modes render valid non-empty bitmaps & save preview PNG
         listOf(
             ArtistViewportMode.FULL_CANVAS,
             ArtistViewportMode.SILHOUETTE,
@@ -242,6 +307,9 @@ class AiMasterBenchmarkSuiteTest {
             val bmp = AiStudioInspector.renderInspectionBitmap(project, 0, ArtistInspectionRequest(mode = mode))
             assertTrue("Mode $mode width > 0", bmp.width > 0)
             assertTrue("Mode $mode height > 0", bmp.height > 0)
+            if (mode == ArtistViewportMode.FULL_CANVAS) {
+                savePng(bmp, "benchmark_a_anime_warrior.png")
+            }
             bmp.recycle()
         }
 
@@ -264,6 +332,9 @@ class AiMasterBenchmarkSuiteTest {
         }
         assertTrue("All 4 turnaround views (Front, 3/4, Side, Back) must share characterId", viewsPresent)
         assertEquals(6, sheet.characters.first().expressionsAndPoses.size)
+        val sheetBmp = AiStudioInspector.renderInspectionBitmap(sheet, 0, ArtistInspectionRequest(mode = ArtistViewportMode.FULL_CANVAS))
+        savePng(sheetBmp, "benchmark_b_model_sheet.png")
+        sheetBmp.recycle()
 
         val restored = AnimationJsonSerializer.fromJson(AnimationJsonSerializer.toJson(sheet))
         assertEquals(cid, restored.characters.first().characterId)
@@ -276,9 +347,13 @@ class AiMasterBenchmarkSuiteTest {
         assertEquals(12, walk.frameCount)
         assertEquals(1, walk.skeletons.size)
         assertTrue(walk.skeletons.first().poseKeyframes.size >= 7)
+        val walkF0 = walk.layers.first().frames.first().elements
+        assertTrue("Walk cycle should render filled head silhouette", walkF0.any { it.partId == "head" && it.shapeFilled })
+        assertTrue("Walk cycle should render filled hair silhouette", walkF0.any { it.partId == "hair_bangs" && it.shapeFilled })
         val qc = AnimationQcEngine.evaluateProject(walk, 0)
         assertTrue("TEST C technical QC failed: ${qc.findings}", qc.technicalPassed)
         assertEquals(0, qc.rigErrorCount)
+        saveContactSheet(walk, listOf(0, 3, 6, 9), "benchmark_c_walk_cycle_sheet.png")
     }
 
     @Test
@@ -289,11 +364,30 @@ class AiMasterBenchmarkSuiteTest {
         assertEquals(MotionAnalysisEngine.FightBeat.entries.size, clip.events.size)
         val labels = clip.events.map { it.label }
         assertTrue(labels.containsAll(listOf("Stance", "Anticipation", "Attack", "Impact", "Reaction", "Recovery", "Stance Reset")))
+
+        // Regression test for fixed findSideBoneId: BOTH left AND right upper arms, forearms, and shins must animate!
+        val atk = fight.skeletons.first()
+        fun rotSpan(boneId: String): Float {
+            val rots: List<Float> = (0 until fight.frameCount).map { fi ->
+                val evalSk = SkeletonEngine.evaluateSkeletonAtFrame(atk, fi)
+                evalSk.bones.first { it.id == boneId }.poseTransform.localRotationDeg
+            }
+            return (rots.maxOrNull() ?: 0f) - (rots.minOrNull() ?: 0f)
+        }
+        assertTrue("l_upper_arm must animate across fight beats", rotSpan("l_upper_arm") > 15f)
+        assertTrue("r_upper_arm must animate across fight beats (regression for side-bone match bug)", rotSpan("r_upper_arm") > 15f)
+        assertTrue("r_forearm must animate across fight beats", rotSpan("r_forearm") > 10f)
+        assertTrue("l_shin must animate across fight beats", rotSpan("l_shin") > 10f)
+
+        val attackIdx = kotlin.math.round(MotionAnalysisEngine.FightBeat.ATTACK.fraction * 13).toInt()
         val impactIdx = kotlin.math.round(MotionAnalysisEngine.FightBeat.IMPACT.fraction * 13).toInt()
+        val fxOnAttack = fight.layers.first { it.name == "Impact FX" }.frames[attackIdx].elements
         val fxOnImpact = fight.layers.first { it.name == "Impact FX" }.frames[impactIdx].elements
-        assertTrue("Impact spark FX expected on impact frame", fxOnImpact.isNotEmpty())
+        assertTrue("Slash arc FX expected on attack frame", fxOnAttack.any { it.label == "slash_arc" })
+        assertTrue("Impact spark & shockwave FX expected on impact frame", fxOnImpact.any { it.label == "impact_spark" } && fxOnImpact.any { it.label == "impact_shockwave" })
         val qc = AnimationQcEngine.evaluateProject(fight, impactIdx)
         assertTrue("TEST D technical QC failed: ${qc.findings}", qc.technicalPassed)
+        saveContactSheet(fight, listOf(0, attackIdx, impactIdx, 11), "benchmark_d_fight_sequence_sheet.png")
     }
 
     @Test
@@ -305,10 +399,14 @@ class AiMasterBenchmarkSuiteTest {
         val els = street.layers.flatMap { it.frames.first().elements }
         assertTrue(els.any { it.label == "wet_reflection_pink" })
         assertTrue(els.any { it.label == "wet_reflection_cyan" })
-        assertTrue(els.count { it.brushStyle == BrushStyle.RAIN_STREAK } >= 10)
+        assertTrue(els.any { it.label == "wet_reflection_lantern" })
+        assertTrue(els.count { it.brushStyle == BrushStyle.RAIN_STREAK } >= 18)
         val qc = AnimationQcEngine.evaluateProject(street, 0)
         assertTrue("TEST E technical QC failed: ${qc.findings}", qc.technicalPassed)
         assertTrue("TEST E artistic QC failed: ${qc.findings}", qc.artisticPassed)
+        val streetBmp = AiStudioInspector.renderInspectionBitmap(street, 0, ArtistInspectionRequest(mode = ArtistViewportMode.FULL_CANVAS))
+        savePng(streetBmp, "benchmark_e_rainy_tokyo_street.png")
+        streetBmp.recycle()
     }
 
     @Test
@@ -397,5 +495,188 @@ class AiMasterBenchmarkSuiteTest {
         assertEquals(2, el.points.size)
         assertFalse(el.isClosedPath)
         assertFalse(el.points.any { it.hasCubicHandles })
+    }
+
+    @Test
+    fun qcConsistency_detectsEyeAsymmetryAndPaletteDrift() {
+        val clean = AiStudioSceneBuilders.buildAnimeWarriorProject()
+        val cid = clean.characters.first().characterId
+        val driftedHair = StrokeElement(
+            id = "drift_hair_test",
+            points = listOf(NormalizedPoint(0.45f, 0.14f), NormalizedPoint(0.55f, 0.18f)),
+            colorArgb = 0xFF00FF00L, // vivid green vs silver hair palette
+            fillColorArgb = 0xFF00FF00L,
+            shapeFilled = true,
+            characterId = cid,
+            partId = "hair_bangs",
+        )
+        val skewedEye = StrokeElement(
+            id = "skewed_eye_test",
+            points = listOf(NormalizedPoint(0.53f, 0.28f), NormalizedPoint(0.56f, 0.30f)),
+            colorArgb = 0xFF000000L,
+            characterId = cid,
+            partId = "eye_right",
+        )
+        val mutatedLayers = clean.layers.map { l ->
+            when (l.name) {
+                "Character Base Colors" -> l.copy(frames = listOf(FrameData(elements = l.frames.first().elements + driftedHair)))
+                "Character Line Art" -> l.copy(frames = listOf(FrameData(elements = l.frames.first().elements + skewedEye)))
+                else -> l
+            }
+        }
+        val qc = AnimationQcEngine.evaluateProject(clean.copy(layers = mutatedLayers), 0)
+        assertTrue("Expected palette drift warning, got: ${qc.findings}", qc.findings.any { it.severity == QcSeverity.WARNING && it.message.contains("palette drift", ignoreCase = true) })
+        assertTrue("Expected eye vertical asymmetry warning, got: ${qc.findings}", qc.findings.any { it.severity == QcSeverity.WARNING && it.message.contains("asymmetry", ignoreCase = true) })
+    }
+
+    @Test
+    fun motionEngine_createActionClipAndKeyframesForAllClipTypes() {
+        val sk = com.example.engine.RigWeightBrushEngine.createHumanoidRig(name = "Action Rig", hipX = 0.5f, hipY = 0.5f)
+        val proceduralActions = setOf(
+            ClipActionType.IDLE,
+            ClipActionType.WALK,
+            ClipActionType.RUN,
+            ClipActionType.JUMP,
+            ClipActionType.LAND,
+            ClipActionType.ATTACK,
+            ClipActionType.BLOCK,
+            ClipActionType.HIT,
+            ClipActionType.RECOVER,
+        )
+        ClipActionType.entries.forEach { action ->
+            val clip = MotionAnalysisEngine.createActionClip(
+                actionType = action,
+                startFrame = 0,
+                frameCount = 10,
+                fps = 12,
+                skeletonId = sk.id,
+            )
+            val keys = MotionAnalysisEngine.generateActionPoseKeyframes(action, sk, startFrame = 0, frameCount = 10)
+            assertEquals("Clip action mismatch for $action", action, clip.actionType)
+            assertTrue("Clip $action should have at least 1 event marker", clip.events.isNotEmpty())
+            if (action in proceduralActions) {
+                assertTrue("Clip $action should generate real pose keyframes", keys.size >= 2)
+                assertTrue("Clip $action keyframes must mutate at least one bone", keys.any { it.boneTransforms.isNotEmpty() })
+            }
+            if (action == ClipActionType.WALK || action == ClipActionType.RUN) {
+                assertTrue("Locomotion clip $action should emit foot contacts", clip.footContacts.isNotEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun characterIdentity_jsonRoundTripAndLegacyBackwardCompatibility() {
+        val rich = CharacterIdentity(
+            characterId = "char_kuro",
+            name = "Kuro",
+            description = "Shadow runner in tattered indigo cloak",
+            styleProfile = AnimeStyleProfile.SHONEN_ACTION,
+            proportions = CharacterProportions(headToBodyRatio = 7.2f),
+            skinPalette = CharacterColorPalette("#F2D4C0", "#C9A18C", "#FFF0E4"),
+            hairPalette = CharacterColorPalette("#202436", "#10121C", "#485175"),
+            eyePalette = CharacterColorPalette("#F43F5E", "#9F1239", "#FFE4E6"),
+            outfitPalette = CharacterColorPalette("#1E293B", "#0F172A", "#475569"),
+            eyeShape = "narrow sharp",
+            hairstyle = "windswept asymmetric bob",
+            clothingDescription = "High-collar scarf over strapped vest",
+            accessories = listOf("crimson ribbon", "twin daggers"),
+            distinguishingFeatures = listOf("scar over left brow"),
+        )
+        val json = StudioRoadmapJsonSerializer.charactersToJson(listOf(rich))
+        val decoded = StudioRoadmapJsonSerializer.charactersFromJson(json)
+        assertEquals(1, decoded.size)
+        assertEquals(rich.description, decoded.first().description)
+        assertEquals(rich.eyeShape, decoded.first().eyeShape)
+        assertEquals(rich.hairstyle, decoded.first().hairstyle)
+        assertEquals(rich.clothingDescription, decoded.first().clothingDescription)
+        assertEquals(rich.accessories, decoded.first().accessories)
+
+        // Legacy JSON missing desc/es/hs/cl/acc must decode cleanly with safe defaults
+        val legacy = JSONArray("""[{"id":"old_c","n":"Legacy Hero","sp":"SHONEN","htb":6.5}]""")
+        val legacyDecoded = StudioRoadmapJsonSerializer.charactersFromJson(legacy)
+        assertEquals(1, legacyDecoded.size)
+        assertEquals("", legacyDecoded.first().description)
+        assertEquals("", legacyDecoded.first().eyeShape)
+        assertTrue(legacyDecoded.first().accessories.isEmpty())
+    }
+
+    @Test
+    fun nativeTools_registerCharacterAndCreateModelSheetPopulateSnapshotAndProject() {
+        val base = ProjectData(title = "Tool Test", frameCount = 1, layers = listOf(LayerData(name = "Layer 1", frames = listOf(FrameData()))))
+        val task = ArtistTaskState(originalRequest = "Register and sheet", mainObjective = "Create character sheet")
+        val calls = listOf(
+            ArtistNativeToolCall(
+                tool = ArtistNativeToolKind.REGISTER_CHARACTER,
+                characterId = "char_akira",
+                characterName = "Akira",
+                characterDescription = "Cyberpunk courier",
+                artStyle = "MODERN_ANIME",
+                headToBodyRatio = 7.0f,
+                skinHex = "#F6DCC6",
+                hairHex = "#2563EB",
+                eyeHex = "#F59E0B",
+                outfitHex = "#1E293B",
+                eyeShape = "large determined",
+                hairstyle = "spiky layered",
+                clothingDescription = "Tech jacket with hood",
+                features = listOf("band-aid on cheek"),
+                accessories = listOf("visor goggles"),
+            ),
+            ArtistNativeToolCall(
+                tool = ArtistNativeToolKind.CREATE_MODEL_SHEET,
+                characterId = "char_akira",
+            ),
+        )
+        val outcome = AiArtistNativeToolExecutor.executeBatch(
+            initialProject = base,
+            initialTask = task,
+            frameIndex = 0,
+            initialActiveLayerIndex = 0,
+            calls = calls,
+        )
+        assertTrue("Expected zero tool errors, got ${outcome.errors}", outcome.errors.isEmpty())
+        val registered = outcome.updatedProject.characters.firstOrNull { it.characterId == "char_akira" }
+        assertNotNull("Expected char_akira registered on project", registered)
+        assertEquals("Cyberpunk courier", registered!!.description)
+        assertEquals("large determined", registered.eyeShape)
+        assertEquals(listOf("visor goggles"), registered.accessories)
+        assertTrue("Model sheet should add multiple layers", outcome.updatedProject.layers.size >= 4)
+
+        val snapshotText = AiStudioInspector.buildStudioSnapshot(
+            project = outcome.updatedProject,
+            currentFrameIndex = 0,
+            activeLayerIndex = 0,
+            activeTool = DrawingTool.DRAW,
+            brushColorArgb = 0xFF1F1A24L,
+            brushSizeNorm = 0.01f,
+            selectedElementCount = 0,
+            symbols = emptyList(),
+        ).toPromptText()
+        assertTrue("Snapshot prompt must include CHARACTERS section", snapshotText.contains("CHARACTERS"))
+        assertTrue("Snapshot prompt must include Akira", snapshotText.contains("Akira"))
+    }
+
+    @Test
+    fun brushStampRenderer_sampleAlongPointsHonorsCubicBezierAndClosedPath() {
+        val curve = listOf(
+            NormalizedPoint(0.2f, 0.5f, pressure = 0.25f, outHandleX = 0.25f, outHandleY = 0.10f),
+            NormalizedPoint(0.8f, 0.5f, pressure = 1.15f, inHandleX = 0.75f, inHandleY = 0.10f),
+        )
+        val openSamples = BrushStampRenderer.sampleAlongPoints(curve, 200f, 200f, spacingPx = 8f, closed = false)
+        assertTrue("Expected smooth cubic curve samples", openSamples.size >= 10)
+        // Midpoint of elevated cubic arch should sit clearly above chord y=100
+        val midY = openSamples[openSamples.size / 2].y
+        assertTrue("Cubic Bézier handle should bend sampled arc upward, got midY=$midY", midY < 80f)
+        // Pressure interpolates smoothly from start to end
+        assertTrue(openSamples.first().pressure < openSamples.last().pressure)
+
+        val tri = listOf(
+            NormalizedPoint(0.2f, 0.2f, 0.5f),
+            NormalizedPoint(0.8f, 0.2f, 0.8f),
+            NormalizedPoint(0.5f, 0.8f, 1.0f),
+        )
+        val openTri = BrushStampRenderer.sampleAlongPoints(tri, 200f, 200f, spacingPx = 10f, closed = false)
+        val closedTri = BrushStampRenderer.sampleAlongPoints(tri, 200f, 200f, spacingPx = 10f, closed = true)
+        assertTrue("Closed path sampling must be longer than open path", closedTri.size > openTri.size)
     }
 }

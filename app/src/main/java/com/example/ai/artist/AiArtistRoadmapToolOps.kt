@@ -127,32 +127,27 @@ internal object AiArtistRoadmapToolOps {
                 val action = runCatching { ClipActionType.valueOf(call.clipActionType.uppercase()) }
                     .getOrDefault(ClipActionType.CUSTOM)
                 val sk = ctx.project.skeletons.firstOrNull()
-                val clipDur = if (action == ClipActionType.WALK) {
-                    if (call.frameCount in 8..60) call.frameCount else ctx.project.frameCount.coerceIn(12, 24)
-                } else {
-                    ((if (call.endFrameIndex >= fi) call.endFrameIndex else ctx.project.frameCount - 1) - fi + 1).coerceAtLeast(1)
+                val defaultDur = when (action) {
+                    ClipActionType.WALK -> ctx.project.frameCount.coerceIn(12, 24)
+                    ClipActionType.ATTACK -> 14
+                    ClipActionType.RUN -> 10
+                    ClipActionType.JUMP -> 12
+                    ClipActionType.IDLE -> 8
+                    else -> ((if (call.endFrameIndex >= fi) call.endFrameIndex else ctx.project.frameCount - 1) - fi + 1).coerceAtLeast(4)
                 }
-                val clip = if (action == ClipActionType.WALK) {
-                    MotionAnalysisEngine.createWalkCycleClip(
-                        name = call.clipName.ifBlank { "Walk Cycle" }.take(32),
-                        startFrame = fi,
-                        frameCount = clipDur,
-                        fps = if (call.fps in 4..30) call.fps else ctx.project.fps,
-                        skeletonId = sk?.id,
-                    )
-                } else {
-                    val endF = (if (call.endFrameIndex >= fi) call.endFrameIndex else ctx.project.frameCount - 1)
-                        .coerceIn(fi, (ctx.project.frameCount - 1).coerceAtLeast(fi))
-                    AnimationClip(
-                        name = call.clipName.ifBlank { action.label }.take(32),
-                        actionType = action,
-                        startFrame = fi,
-                        endFrame = endF,
-                        fps = if (call.fps in 4..30) call.fps else ctx.project.fps,
-                        loop = action in setOf(ClipActionType.IDLE, ClipActionType.WALK, ClipActionType.RUN),
-                        skeletonId = sk?.id,
-                    )
+                val clipDur = when {
+                    call.frameCount in 4..60 -> call.frameCount
+                    call.endFrameIndex >= fi -> (call.endFrameIndex - fi + 1).coerceAtLeast(4)
+                    else -> defaultDur
                 }
+                val clip = MotionAnalysisEngine.createActionClip(
+                    actionType = action,
+                    name = call.clipName,
+                    startFrame = fi,
+                    frameCount = clipDur,
+                    fps = if (call.fps in 4..30) call.fps else ctx.project.fps,
+                    skeletonId = sk?.id,
+                )
                 val neededFrames = (clip.endFrame + 1).coerceAtLeast(ctx.project.frameCount)
                 val expandedLayers = if (neededFrames > ctx.project.frameCount) {
                     ctx.project.layers.map { layer ->
@@ -165,13 +160,20 @@ internal object AiArtistRoadmapToolOps {
                     ctx.project.layers
                 }
                 var poseCount = 0
-                val updatedSkeletons = if (action == ClipActionType.WALK && sk != null) {
-                    val walkKeys = MotionAnalysisEngine.generateWalkCyclePoseKeyframes(sk, clip.startFrame, clipDur)
-                    poseCount = walkKeys.size
-                    val walkFrames = walkKeys.map { it.frameIndex }.toSet()
-                    val merged = (sk.poseKeyframes.filterNot { it.frameIndex in walkFrames } + walkKeys).sortedBy { it.frameIndex }
-                    val posed = SkeletonEngine.evaluateSkeletonAtFrame(sk.copy(poseKeyframes = merged), fi)
-                    ctx.project.skeletons.mapIndexed { idx, s -> if (idx == 0) posed else s }
+                val updatedSkeletons = if (sk != null) {
+                    val actionKeys = MotionAnalysisEngine.generateActionPoseKeyframes(
+                        actionType = action,
+                        skeleton = sk,
+                        startFrame = clip.startFrame,
+                        frameCount = (clip.endFrame - clip.startFrame + 1).coerceAtLeast(4),
+                    )
+                    poseCount = actionKeys.size
+                    if (actionKeys.isNotEmpty()) {
+                        val keyFrames = actionKeys.map { it.frameIndex }.toSet()
+                        val merged = (sk.poseKeyframes.filterNot { it.frameIndex in keyFrames } + actionKeys).sortedBy { it.frameIndex }
+                        val posed = SkeletonEngine.evaluateSkeletonAtFrame(sk.copy(poseKeyframes = merged), fi)
+                        ctx.project.skeletons.mapIndexed { idx, s -> if (idx == 0) posed else s }
+                    } else ctx.project.skeletons
                 } else {
                     ctx.project.skeletons
                 }
@@ -181,10 +183,11 @@ internal object AiArtistRoadmapToolOps {
                     skeletons = updatedSkeletons,
                     animationClips = ctx.project.animationClips + clip,
                 )
-                val poseNote = if (action == ClipActionType.WALK) {
-                    if (poseCount > 0) " with $poseCount pose keyframes & foot contacts"
-                    else " (markers only — add a rig for auto-animated poses)"
-                } else ""
+                val poseNote = when {
+                    poseCount > 0 -> " with $poseCount pose keyframes${if (clip.footContacts.isNotEmpty()) " & foot contacts" else ""}"
+                    sk == null && action != ClipActionType.CUSTOM -> " (markers only — add a rig for auto-animated poses)"
+                    else -> ""
+                }
                 ctx.applied.add("Created clip \"${clip.name}\" (F${clip.startFrame + 1}–F${clip.endFrame + 1})$poseNote")
             }
 
@@ -202,6 +205,95 @@ internal object AiArtistRoadmapToolOps {
                     val first = report.issues.first()
                     ctx.applied.add("Motion QC found ${report.issues.size} issue(s): ${first.detail}")
                 }
+            }
+
+            ArtistNativeToolKind.REGISTER_CHARACTER -> {
+                val cid = call.characterId.trim().ifBlank {
+                    "char_" + call.characterName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "hero" }
+                }
+                val existing = ctx.project.characters.firstOrNull { it.characterId == cid }
+                val base = existing ?: com.example.data.model.CharacterIdentity(
+                    characterId = cid,
+                    name = call.characterName.ifBlank { cid },
+                )
+                val style = if (call.artStyle.isNotBlank()) com.example.data.model.AnimeStyleProfile.resolve(call.artStyle) else base.styleProfile
+                val ratio = if (call.headToBodyRatio in 2.0f..9.0f) call.headToBodyRatio else base.proportions.headToBodyRatio
+                fun mergePalette(basePal: com.example.data.model.CharacterColorPalette, hex: String): com.example.data.model.CharacterColorPalette {
+                    val clean = hex.trim()
+                    if (clean.isEmpty()) return basePal
+                    return basePal.copy(baseHex = if (clean.startsWith("#")) clean else "#$clean")
+                }
+                val updated = base.copy(
+                    name = call.characterName.ifBlank { base.name },
+                    description = call.characterDescription.ifBlank { base.description },
+                    styleProfile = style,
+                    proportions = base.proportions.copy(headToBodyRatio = ratio),
+                    skinPalette = mergePalette(base.skinPalette, call.skinHex),
+                    hairPalette = mergePalette(base.hairPalette, call.hairHex),
+                    eyePalette = mergePalette(base.eyePalette, call.eyeHex),
+                    outfitPalette = mergePalette(base.outfitPalette, call.outfitHex),
+                    accentPalette = mergePalette(base.accentPalette, call.colorHex),
+                    eyeShape = call.eyeShape.ifBlank { base.eyeShape },
+                    hairstyle = call.hairstyle.ifBlank { base.hairstyle },
+                    clothingDescription = call.clothingDescription.ifBlank { base.clothingDescription },
+                    distinguishingFeatures = call.features.ifEmpty { base.distinguishingFeatures },
+                    accessories = call.accessories.ifEmpty { base.accessories },
+                )
+                val nextChars = if (existing != null) {
+                    ctx.project.characters.map { if (it.characterId == cid) updated else it }
+                } else {
+                    ctx.project.characters + updated
+                }
+                ctx.project = ctx.project.copy(characters = nextChars)
+                ctx.applied.add("${if (existing != null) "Updated" else "Registered"} character \"${updated.name}\" ($cid, ${updated.styleProfile.name})")
+            }
+
+            ArtistNativeToolKind.CREATE_MODEL_SHEET -> {
+                val cid = call.characterId.trim()
+                val base = ctx.project.characters.firstOrNull {
+                    (cid.isNotBlank() && it.characterId == cid) ||
+                        (call.characterName.isNotBlank() && it.name.equals(call.characterName.trim(), ignoreCase = true))
+                } ?: AiStudioSceneBuilders.defaultSilverWarriorIdentity().let { def ->
+                    def.copy(
+                        characterId = cid.ifBlank { def.characterId },
+                        name = call.characterName.ifBlank { def.name },
+                        description = call.characterDescription.ifBlank { def.description },
+                        skinPalette = if (call.skinHex.isNotBlank()) def.skinPalette.copy(baseHex = call.skinHex) else def.skinPalette,
+                        hairPalette = if (call.hairHex.isNotBlank()) def.hairPalette.copy(baseHex = call.hairHex) else def.hairPalette,
+                        eyePalette = if (call.eyeHex.isNotBlank()) def.eyePalette.copy(baseHex = call.eyeHex) else def.eyePalette,
+                        outfitPalette = if (call.outfitHex.isNotBlank()) def.outfitPalette.copy(baseHex = call.outfitHex) else def.outfitPalette,
+                        accentPalette = if (call.colorHex.isNotBlank()) def.accentPalette.copy(baseHex = call.colorHex) else def.accentPalette,
+                        distinguishingFeatures = call.features.ifEmpty { def.distinguishingFeatures },
+                        accessories = call.accessories.ifEmpty { def.accessories },
+                    )
+                }
+                val sheet = AiStudioSceneBuilders.buildCharacterModelSheet(base)
+                val neededFrames = ctx.project.frameCount.coerceAtLeast(1)
+                val addedLayerIds = mutableListOf<String>()
+                var addedEls = 0
+                val appendedLayers = sheet.layers.map { sheetLayer ->
+                    val elList = sheetLayer.frames.firstOrNull()?.elements.orEmpty()
+                    addedEls += elList.size
+                    val nextLayer = sheetLayer.copy(
+                        frames = List(neededFrames) { com.example.data.model.FrameData(elements = elList) }
+                    )
+                    addedLayerIds.add(nextLayer.id)
+                    nextLayer
+                }
+                val nextChars = if (ctx.project.characters.any { it.characterId == base.characterId }) {
+                    ctx.project.characters
+                } else {
+                    ctx.project.characters + base
+                }
+                ctx.project = ctx.project.copy(
+                    layers = ctx.project.layers + appendedLayers,
+                    characters = nextChars,
+                )
+                ctx.createdLayerIds.addAll(addedLayerIds)
+                ctx.affectedLayerIds.addAll(addedLayerIds)
+                ctx.elementsAdded += addedEls
+                ctx.activeLayerIdx = (ctx.project.layers.lastIndex).coerceAtLeast(0)
+                ctx.applied.add("Created Front/3-4/Side/Back model sheet for \"${base.name}\" ($addedEls elements)")
             }
 
             else -> return true
