@@ -138,8 +138,16 @@ data class DirectorComponentSpec(
     val attempts: Int = 0,
     val maxAttempts: Int = 4,
     val outstandingCorrections: List<String> = emptyList(),
+    // Distinct frame lifecycle tracking (never equate populated content with task completion!)
+    val populatedFrames: Set<Int> = emptySet(),
+    val drawnCompleteFrames: Set<Int> = emptySet(),
+    val technicallyVerifiedFrames: Set<Int> = emptySet(),
+    val visuallyReviewedFrames: Set<Int> = emptySet(),
 ) {
     val totalFrames: Int get() = (frameEnd - frameStart + 1).coerceAtLeast(1)
+    val allPlannedFrames: Set<Int> get() = (frameStart..frameEnd.coerceAtLeast(frameStart)).toSet()
+    val hasAllFramesDrawnComplete: Boolean get() = purpose == "POLISH" || allPlannedFrames.all { it in drawnCompleteFrames }
+    val hasAllFramesVisuallyReviewed: Boolean get() = purpose == "POLISH" || allPlannedFrames.all { it in visuallyReviewedFrames }
 }
 
 /**
@@ -262,6 +270,10 @@ data class AnimationPlan(
                         put("attempts", c.attempts)
                         put("maxAttempts", c.maxAttempts)
                         put("outstandingCorrections", JSONArray(c.outstandingCorrections))
+                        put("populatedFrames", JSONArray(c.populatedFrames.sorted()))
+                        put("drawnCompleteFrames", JSONArray(c.drawnCompleteFrames.sorted()))
+                        put("technicallyVerifiedFrames", JSONArray(c.technicallyVerifiedFrames.sorted()))
+                        put("visuallyReviewedFrames", JSONArray(c.visuallyReviewedFrames.sorted()))
                     }
                 )
             }
@@ -359,6 +371,10 @@ data class AnimationPlan(
                         attempts = cp.optInt("attempts", 0),
                         maxAttempts = cp.optInt("maxAttempts", 4),
                         outstandingCorrections = cp.strList("outstandingCorrections"),
+                        populatedFrames = cp.intList("populatedFrames").toSet(),
+                        drawnCompleteFrames = cp.intList("drawnCompleteFrames").toSet(),
+                        technicallyVerifiedFrames = cp.intList("technicallyVerifiedFrames").toSet(),
+                        visuallyReviewedFrames = cp.intList("visuallyReviewedFrames").toSet(),
                     )
                 )
             }
@@ -572,6 +588,7 @@ data class AiDirectorQualityEvaluation(
     val status: DirectorCompletionStatus,
     val defectSummary: List<String>,
     val suggestedFixes: List<String>,
+    val visualReviewSource: String = "UNREVIEWED", // VISION_MODEL | DETERMINISTIC_GEOMETRY | UNREVIEWED
 ) {
     val overallPassed: Boolean get() = technicalPassed && artisticPassed && animationPassed
 }

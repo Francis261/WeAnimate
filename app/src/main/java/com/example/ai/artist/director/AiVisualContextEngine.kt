@@ -81,6 +81,126 @@ object AiVisualContextEngine {
         return rendered to false
     }
 
+    /**
+     * Authoritative visual-context payload prepared for a single AI provider call.
+     * Distinguishes honestly between an image actually attached to the model request
+     * vs. a structured text/geometry fallback (non-vision model or unchanged frame skip).
+     */
+    data class ProviderVisualContext(
+        val bitmap: Bitmap?,
+        val ownsBitmap: Boolean, // true if caller must NOT recycle cached LRU entry (always false for LRU hits)
+        val wasImageAttached: Boolean,
+        val skippedUnchangedUpload: Boolean,
+        val visualSignature: String,
+        val mode: ArtistViewportMode,
+        val adjacentPreview: AdjacentFramePreview?,
+        val structuredGeometrySummary: String,
+    )
+
+    fun buildProviderVisualContext(
+        project: ProjectData,
+        frameIndex: Int,
+        projectRevision: Long,
+        targetLayerId: String,
+        requestedMode: ArtistViewportMode,
+        supportsVision: Boolean,
+        lastSentSignature: String?,
+        forceUpload: Boolean = false,
+    ): ProviderVisualContext {
+        val effectiveMode = if (frameIndex > 0 && requestedMode == ArtistViewportMode.FULL_CANVAS) {
+            ArtistViewportMode.ONION_SKIN
+        } else requestedMode
+
+        val sig = "${project.id}|rev=$projectRevision|layer=$targetLayerId|f=$frameIndex|mode=${effectiveMode.name}"
+        val shouldRenderAdjacentOnion = supportsVision &&
+            (forceUpload || lastSentSignature != sig) &&
+            effectiveMode == ArtistViewportMode.ONION_SKIN &&
+            targetLayerId.isNotBlank()
+
+        val adjPreview = if (targetLayerId.isNotBlank()) {
+            buildAdjacentFramePreview(
+                project = project,
+                layerId = targetLayerId,
+                frameIndex = frameIndex,
+                projectRevision = projectRevision,
+                renderBitmaps = shouldRenderAdjacentOnion,
+            )
+        } else null
+
+        val structured = buildString {
+            val layer = project.layers.firstOrNull { it.id == targetLayerId }
+            append("VISUAL_CONTEXT(mode=${effectiveMode.name}, f=${frameIndex + 1}/${project.frameCount}")
+            if (layer != null) append(", layer=\"${layer.name}\"")
+            append("): ")
+            adjPreview?.previousSummary?.let { pStats ->
+                append("prevF=${pStats.frameIndex + 1}(els=${pStats.elementCount}")
+                if (pStats.centroidX != null && pStats.centroidY != null) {
+                    append(", center=(%.2f,%.2f)".format(Locale.US, pStats.centroidX, pStats.centroidY))
+                }
+                append("); ")
+            }
+            adjPreview?.currentSummary?.let { cStats ->
+                append("currF=${cStats.frameIndex + 1}(els=${cStats.elementCount}")
+                if (cStats.centroidX != null && cStats.centroidY != null) {
+                    append(", center=(%.2f,%.2f)".format(Locale.US, cStats.centroidX, cStats.centroidY))
+                }
+                append(")")
+            }
+            if (adjPreview != null && adjPreview.geometricDeltaHint.isNotBlank()) {
+                append(" | ${adjPreview.geometricDeltaHint}")
+            }
+        }
+
+        if (!supportsVision) {
+            return ProviderVisualContext(
+                bitmap = null,
+                ownsBitmap = false,
+                wasImageAttached = false,
+                skippedUnchangedUpload = false,
+                visualSignature = sig,
+                mode = effectiveMode,
+                adjacentPreview = adjPreview,
+                structuredGeometrySummary = "[Non-vision model — structured geometry fallback] $structured",
+            )
+        }
+
+        if (!forceUpload && lastSentSignature == sig) {
+            return ProviderVisualContext(
+                bitmap = null,
+                ownsBitmap = false,
+                wasImageAttached = false,
+                skippedUnchangedUpload = true,
+                visualSignature = sig,
+                mode = effectiveMode,
+                adjacentPreview = adjPreview,
+                structuredGeometrySummary = "[Frame unchanged since last visual send — skipped duplicate upload] $structured",
+            )
+        }
+
+        val rendered = if (shouldRenderAdjacentOnion && adjPreview?.onionSkinBitmap != null && !adjPreview.onionSkinBitmap.isRecycled) {
+            adjPreview.onionSkinBitmap
+        } else {
+            val (bmp, _) = getOrRenderPreview(
+                project = project,
+                frameIndex = frameIndex,
+                revision = projectRevision,
+                layerId = if (effectiveMode == ArtistViewportMode.ONION_SKIN || effectiveMode == ArtistViewportMode.SINGLE_LAYER) targetLayerId else "",
+                mode = effectiveMode,
+            )
+            bmp
+        }
+        return ProviderVisualContext(
+            bitmap = rendered,
+            ownsBitmap = false, // owned by LRU cache — do NOT recycle in caller!
+            wasImageAttached = !rendered.isRecycled,
+            skippedUnchangedUpload = false,
+            visualSignature = sig,
+            mode = effectiveMode,
+            adjacentPreview = adjPreview,
+            structuredGeometrySummary = structured,
+        )
+    }
+
     fun buildAdjacentFramePreview(
         project: ProjectData,
         layerId: String,
@@ -316,6 +436,7 @@ object AiVisualContextEngine {
         frameIndex: Int,
         projectRevision: Long,
         visualReviewPerformed: Boolean,
+        visualReviewSource: String = if (visualReviewPerformed) "DETERMINISTIC_GEOMETRY" else "UNREVIEWED",
     ): AiDirectorQualityEvaluation {
         val qcReport = AnimationQcEngine.evaluateProject(project, frameIndex)
         val nonBgLayers = project.layers.filter { !it.isBackgroundFill && it.isVisible }
@@ -365,6 +486,7 @@ object AiVisualContextEngine {
             status = status,
             defectSummary = allDefects,
             suggestedFixes = suggestedFixes,
+            visualReviewSource = visualReviewSource,
         )
     }
 

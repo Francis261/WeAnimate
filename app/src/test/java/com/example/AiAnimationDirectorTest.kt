@@ -370,6 +370,7 @@ class AiAnimationDirectorTest {
                 ),
                 memoryDir = memDir,
                 renderPreviewBitmaps = (fi == 1), // verify real onion-skin bitmap rendered on F2
+                markFrameDrawingComplete = true,
             )
             session = res.session
             project = res.project
@@ -445,6 +446,7 @@ class AiAnimationDirectorTest {
                     )
                 ),
                 memoryDir = memDir,
+                markFrameDrawingComplete = true,
             )
             session = res.session
             project = res.project
@@ -529,6 +531,7 @@ class AiAnimationDirectorTest {
                         )
                     ),
                     memoryDir = memDir,
+                    markFrameDrawingComplete = true,
                 )
                 session = res.session
                 project = res.project
@@ -543,7 +546,7 @@ class AiAnimationDirectorTest {
         // 9. Final visual review passes all 3 pillars and transitions to ACCEPTED!
         val (finalSession, finalEval) = AiAnimationDirector.runVisualReviewAndAdvance(session, project, rev, memDir)
         assertTrue("Final eval should pass: ${finalEval.defectSummary}", finalEval.overallPassed)
-        assertEquals(DirectorCompletionStatus.ACCEPTED, finalSession.overallStatus)
+        assertEquals("Final eval defects=${finalEval.defectSummary} comps=${finalSession.plan.components.map { "${it.id}:${it.status}:${it.drawnCompleteFrames.size}/${it.allPlannedFrames.size}" }}", DirectorCompletionStatus.ACCEPTED, finalSession.overallStatus)
         assertTrue(finalSession.task.isCompleted)
         assertTrue(finalSession.checkpoints.isNotEmpty())
         assertTrue(finalSession.plan.components.all { it.status == DirectorCompletionStatus.ACCEPTED })

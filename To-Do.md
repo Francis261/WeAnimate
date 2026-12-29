@@ -841,3 +841,34 @@ Transformed the existing **Native AI Artist** (`com.example.ai.artist.*`) into a
   - Skipped (env-gated live key tests): `com.example.LiveNvidiaParityTest.endToEndNvidiaNimPlanStepExecuteQcAndSerialize`, `com.example.LiveOpenRouterParityTest.endToEndOpenRouterPlanStepVisionExecuteQcAndSerialize`
 - `compile_applet` → `Build succeeded - the applet is compiled`
 
+## AI Animation Director Production Integration Audit & Fixes — 2026-12-29
+
+### Root Cause Found
+- `EditorViewModelAiArtistOps.kt` previously invoked `AiArtistNativeToolExecutor.executeBatch()` directly inside `executeExpandedArtistCalls()`, bypassing `AiAnimationDirector.executeDirectedStep()`.
+
+### Corrections Implemented
+1. **Single authoritative production execution path:** Replaced the direct `AiArtistNativeToolExecutor.executeBatch()` call inside `executeExpandedArtistCalls()` with `AiAnimationDirector.executeDirectedStep()` (lazy-initializing `activeDirectorSession` if null, preserving progressive rendering, cancellation, confirmations, undo/redo, tool results, media ops, and UI updates). Added observability counters (`directorStepsExecuted`, `visualImagesAttachedCount`, `visualUploadsSkippedCount`, `nonVisionFallbacksCount`) on `AiArtistRuntime`. Confirmed via `grep` that `AiAnimationDirector.kt:391` is the sole orchestrator caller in the production AI Artist loop (note: two non-loop single-shot helpers remain outside the loop: `StudioToolBridge.kt:462` for external project-scoped bridge commands and `EditorViewModelAiOps.kt:548` for fallback backdrop painting after failed media gen).
+2. **4-state frame completion semantics:** Separated `populatedFrames`, `drawnCompleteFrames`, `technicallyVerifiedFrames`, and `visuallyReviewedFrames` on `DirectorComponentSpec` (persisted in `AnimationPlan` JSON). `syncPlanFromLiveState()` no longer auto-completes partially drawn frames, invalidates `visuallyReviewedFrames` when a frame is mutated, and drops `ACCEPTED` if a layer is deleted/missing. Added `markComponentFramesComplete(...)`.
+3. **Real adjacent-frame visual context delivery:** Added `ProviderVisualContext` and `AiVisualContextEngine.buildProviderVisualContext(...)` wired directly into `runArtistExecutionLoop`. Vision models receive real onion-skin adjacent-frame bitmaps on `frameIndex > 0` with signature-based deduplication to skip redundant unchanged uploads; non-vision models receive `bitmap = null` plus structured geometry fallback text without claiming an image was inspected. Guarded all 4 `beforeBmp.recycle()` call sites with `if (visualCtx.bitmap == null)` because LRU cache owns rendered preview bitmaps. Fixed nullable `task.activeLayerId` access at line 1712.
+4. **Task & layer ownership:** Preserved stable ID reuse, rename/deletion handling, and user-created layer isolation across production loop execution and persistence.
+5. **Hardened quality gate & failure handling:** Added `visualReviewSource` (`VISION_MODEL` | `DETERMINISTIC_GEOMETRY` | `UNREVIEWED`) and `expectedDocumentRevision` stale-revision rejection (`STALE_QUALITY_RESULT` -> `NEEDS_REVIEW`). Incomplete components and `BLOCKER` defects block `ACCEPTED`; failed visual review or `NEEDS_REVIEW` components surface `NEEDS_REVIEW` instead of hiding behind `IN_PROGRESS`. Non-blocking `WARNING` findings no longer falsely block `ACCEPTED` when all 3 quality pillars pass and zero blockers remain (suggestions remain preserved). Iteration exhaustion marks `activeDirectorSession` as `BLOCKED` (never `ACCEPTED`).
+6. **True production-path integration test:** Added `app/src/test/java/com/example/ProductionDirectorWorkflowTest.kt` (3 tests) driving the real `EditorViewModel` production loop (`EditorViewModelAiArtistOpsKt.runArtistExecutionLoop`) with a deterministic fake `AiArtistProvider` (honestly distinguished from live cloud LLM tests), verifying `executeDirectedStep()` routing, real bitmap delivery + Director directive injection, non-vision fallback & upload deduplication, partial-frame & stale-revision blocking, duplicate `opId` idempotency (6 elements, not 12), user-layer preservation, working-memory/plan persistence, and interrupted-task cold-restart recovery.
+
+### Files Modified / Added
+- Modified: `app/src/main/java/com/example/ai/artist/director/AiDirectorModels.kt`
+- Modified: `app/src/main/java/com/example/ai/artist/director/AiVisualContextEngine.kt`
+- Modified: `app/src/main/java/com/example/ai/artist/director/AiAnimationDirector.kt`
+- Modified: `app/src/main/java/com/example/viewmodel/EditorViewModelAiArtistOps.kt`
+- Modified: `app/src/test/java/com/example/AiAnimationDirectorTest.kt`
+- Added: `app/src/test/java/com/example/ProductionDirectorWorkflowTest.kt`
+
+### Verification Results & Environment Notes
+- `./gradlew :app:testDebugUnitTest --console=plain` → `BUILD SUCCESSFUL in 43s`
+- XML test totals (`app/build/test-results/testDebugUnitTest/TEST-*.xml`): `suites=51 tests=352 failures=0 errors=0 skipped=2`
+  - Skipped (env-gated live key tests): `com.example.LiveNvidiaParityTest.endToEndNvidiaNimPlanStepExecuteQcAndSerialize`, `com.example.LiveOpenRouterParityTest.endToEndOpenRouterPlanStepVisionExecuteQcAndSerialize`
+- `compile_applet` → `Build succeeded - the applet is compiled`
+- Secret scan on changed files: `NO_SECRETS_FOUND`
+- `git status --short`: workspace is not a git repository (`fatal: not a git repository`).
+- Remaining limitations: no live cloud LLM API keys and no physical Android device/emulator in this container; live provider benchmarks and on-device visual/performance QA remain to be run externally.
+
+

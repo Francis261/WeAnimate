@@ -5,6 +5,7 @@ import com.example.ai.artist.AiArtistNativeToolExecutor
 import com.example.ai.artist.AiArtistWorkingMemory
 import com.example.ai.artist.AnimationTaskManager
 import com.example.ai.artist.AnimationTaskStatus
+import com.example.ai.artist.AiToolEditorContext
 import com.example.ai.artist.ArtistLayerRole
 import com.example.ai.artist.ArtistNativeToolCall
 import com.example.ai.artist.ArtistPlanResponse
@@ -15,6 +16,7 @@ import com.example.ai.artist.DirectorUiSummary
 import com.example.ai.artist.NativeArtistExecOutcome
 import com.example.data.model.FrameData
 import com.example.data.model.ProjectData
+import com.example.data.model.SymbolItem
 import java.io.File
 
 /**
@@ -285,6 +287,10 @@ object AiAnimationDirector {
         memoryDir: File? = null,
         renderPreviewBitmaps: Boolean = false,
         userConfirmedDestructive: Boolean = false,
+        availableSymbols: List<SymbolItem> = emptyList(),
+        editorContext: AiToolEditorContext = AiToolEditorContext(availableSymbols = availableSymbols),
+        markFrameDrawingComplete: Boolean = false,
+        skipAutoVisualPreview: Boolean = false,
     ): DirectedStepResult {
         val (preSession, directive) = prepareNextStepDirective(
             session = session,
@@ -334,7 +340,7 @@ object AiAnimationDirector {
         }
 
         // Acquire real adjacent-frame onion-skin context BEFORE executing drawing calls
-        val adjPreview = if (directive.targetLayerId.isNotBlank()) {
+        val adjPreview = if (!skipAutoVisualPreview && directive.targetLayerId.isNotBlank()) {
             AiVisualContextEngine.buildAdjacentFramePreview(
                 project = project,
                 layerId = directive.targetLayerId,
@@ -389,6 +395,8 @@ object AiAnimationDirector {
             initialActiveLayerIndex = activeLayerIdx,
             calls = enrichedCalls,
             userConfirmedDestructive = userConfirmedDestructive,
+            availableSymbols = availableSymbols,
+            editorContext = editorContext,
         )
 
         val nextRev = if (exec.updatedProject != project) liveRevision + 1L else liveRevision
@@ -427,9 +435,39 @@ object AiAnimationDirector {
             }
         }
 
-        // Reconcile state & update plan component statuses
+        // Record explicit frame completion & technical verification per frame
+        val verifiedFrameSet = if (verification?.verified == true && verification.phase != OperationPhase.FAILED) {
+            exec.affectedFrameIndices
+        } else emptySet()
+        val drawnDoneByCall = mutableSetOf<Int>()
+        if (markFrameDrawingComplete) {
+            drawnDoneByCall.addAll(exec.affectedFrameIndices)
+            if (drawnDoneByCall.isEmpty() && directive.targetFrameIndex >= 0) {
+                drawnDoneByCall.add(directive.targetFrameIndex)
+            }
+        }
+        // Multi-frame generative tools that synthesize complete ranges mark those generated frames done
+        enrichedCalls.forEach { c ->
+            if (c.tool == com.example.ai.artist.ArtistNativeToolKind.CREATE_PRODUCTION ||
+                c.tool == com.example.ai.artist.ArtistNativeToolKind.TWEEN_FRAMES ||
+                c.tool == com.example.ai.artist.ArtistNativeToolKind.COPY_FRAME_ELEMENTS
+            ) {
+                val endF = if (c.endFrameIndex >= c.frameIndex) c.endFrameIndex else exec.updatedProject.frameCount - 1
+                drawnDoneByCall.addAll((c.frameIndex.coerceAtLeast(0))..endF.coerceAtMost((exec.updatedProject.frameCount - 1).coerceAtLeast(0)))
+            }
+        }
+
+        // Reconcile state & update plan component statuses (never auto-completing partially drawn frames!)
         val (reconciledTask, _) = AnimationTaskManager.reconcile(exec.updatedTask, exec.updatedProject, nextRev)
-        var updatedPlan = syncPlanFromLiveState(preSession.plan, reconciledTask, exec.updatedProject)
+        var updatedPlan = syncPlanFromLiveState(
+            plan = preSession.plan,
+            task = reconciledTask,
+            project = exec.updatedProject,
+            newlyDrawnCompleteFrames = drawnDoneByCall,
+            newlyVerifiedFrames = verifiedFrameSet,
+            mutatedFrames = if (exec.elementsAddedCount > 0) exec.affectedFrameIndices else emptySet(),
+            targetLayerIdHint = resultingLayerId,
+        )
 
         // Check if active component just completed all its planned frames -> save checkpoint!
         var checkpoints = preSession.checkpoints
@@ -510,25 +548,47 @@ object AiAnimationDirector {
         project: ProjectData,
         liveRevision: Long,
         memoryDir: File? = null,
+        visualReviewSource: String = "DETERMINISTIC_GEOMETRY",
+        expectedDocumentRevision: Long = liveRevision,
     ): Pair<DirectorSession, AiDirectorQualityEvaluation> {
         val eval = AiVisualContextEngine.evaluateQuality(
             project = project,
             plan = session.plan,
             frameIndex = session.task.activeFrameIndex,
-            projectRevision = liveRevision,
+            projectRevision = expectedDocumentRevision,
             visualReviewPerformed = true,
+            visualReviewSource = visualReviewSource,
         )
-        val defectsByLayerId = eval.continuityReports.associate { it.layerId to it.defects }
+        // Guard: Stale quality evaluation must NEVER approve a newer document revision!
+        if (eval.projectRevision < liveRevision) {
+            return session.copy(
+                lastQualityEvaluation = eval,
+                lastError = DirectorError(
+                    code = "STALE_QUALITY_RESULT",
+                    message = "Quality evaluation for revision ${eval.projectRevision} is stale (current revision=$liveRevision).",
+                    recoverable = true,
+                ),
+            ) to eval.copy(
+                status = DirectorCompletionStatus.NEEDS_REVIEW,
+                defectSummary = (eval.defectSummary + "Stale review revision ${eval.projectRevision} < $liveRevision").distinct(),
+            )
+        }
 
-        val updatedComps = session.plan.components.map { comp ->
-            val boundLayerId = session.plan.layerSpecs.firstOrNull { it.specId == comp.layerSpecId }?.boundLayerId.orEmpty()
+        val defectsByLayerId = eval.continuityReports.associate { it.layerId to it.defects }
+        val syncedBasePlan = syncPlanFromLiveState(session.plan, session.task, project)
+
+        val updatedComps = syncedBasePlan.components.map { comp ->
+            val boundLayerId = syncedBasePlan.layerSpecs.firstOrNull { it.specId == comp.layerSpecId }?.boundLayerId.orEmpty()
                 .ifBlank { session.task.animationTasks.firstOrNull { it.id == comp.id }?.layerId.orEmpty() }
             val layerDefects = defectsByLayerId[boundLayerId].orEmpty()
             val blockers = layerDefects.filter { it.severity == "BLOCKER" }
 
             when {
-                comp.purpose == "POLISH" -> if (eval.overallPassed) comp.copy(status = DirectorCompletionStatus.ACCEPTED, outstandingCorrections = emptyList())
-                else comp.copy(status = DirectorCompletionStatus.NEEDS_REVIEW, outstandingCorrections = eval.suggestedFixes.take(4))
+                comp.purpose == "POLISH" -> if (eval.overallPassed && blockers.isEmpty()) {
+                    comp.copy(status = DirectorCompletionStatus.ACCEPTED, outstandingCorrections = emptyList())
+                } else {
+                    comp.copy(status = DirectorCompletionStatus.NEEDS_REVIEW, outstandingCorrections = eval.suggestedFixes.take(4))
+                }
 
                 blockers.isNotEmpty() -> {
                     val nextAttempts = comp.attempts + 1
@@ -539,21 +599,45 @@ object AiAnimationDirector {
                     )
                 }
 
+                // Never skip incomplete components or auto-accept partially drawn frames!
+                !comp.hasAllFramesDrawnComplete -> {
+                    val missing = (comp.allPlannedFrames - comp.drawnCompleteFrames).sorted()
+                    val note = "Incomplete frame task(s): ${missing.take(6).joinToString(",") { "F${it + 1}" }}"
+                    comp.copy(
+                        status = if (comp.populatedFrames.isNotEmpty()) DirectorCompletionStatus.IN_PROGRESS else DirectorCompletionStatus.NOT_STARTED,
+                        outstandingCorrections = (comp.outstandingCorrections + note).distinct().take(4),
+                    )
+                }
+
                 comp.status == DirectorCompletionStatus.TECHNICALLY_COMPLETE ||
                     comp.status == DirectorCompletionStatus.VISUALLY_REVIEWED ||
                     comp.status == DirectorCompletionStatus.NEEDS_REVIEW -> {
-                    val target = if (eval.overallPassed) DirectorCompletionStatus.ACCEPTED else DirectorCompletionStatus.VISUALLY_REVIEWED
-                    comp.copy(status = target, outstandingCorrections = layerDefects.map { it.suggestedFix }.distinct().take(3))
+                    val clean = eval.overallPassed && blockers.isEmpty()
+                    val target = when {
+                        clean -> DirectorCompletionStatus.ACCEPTED
+                        eval.overallPassed -> DirectorCompletionStatus.VISUALLY_REVIEWED
+                        else -> DirectorCompletionStatus.NEEDS_REVIEW
+                    }
+                    comp.copy(
+                        status = target,
+                        visuallyReviewedFrames = if (clean) comp.allPlannedFrames else comp.visuallyReviewedFrames,
+                        outstandingCorrections = layerDefects.map { it.suggestedFix }.distinct().take(3),
+                    )
                 }
 
                 else -> comp
             }
         }
-        val nextPlan = session.plan.copy(components = updatedComps)
+        val nextPlan = syncedBasePlan.copy(components = updatedComps)
+        val hasBlockers = nextPlan.components.any { it.status == DirectorCompletionStatus.BLOCKED }
+        val hasNeedsReview = nextPlan.components.any { it.status == DirectorCompletionStatus.NEEDS_REVIEW }
+        val hasIncomplete = nextPlan.components.any { !it.hasAllFramesDrawnComplete }
         val allAccepted = nextPlan.components.all { it.status == DirectorCompletionStatus.ACCEPTED }
         val overallStatus = when {
-            allAccepted && eval.overallPassed -> DirectorCompletionStatus.ACCEPTED
-            nextPlan.components.any { it.status == DirectorCompletionStatus.BLOCKED } -> DirectorCompletionStatus.BLOCKED
+            allAccepted && eval.overallPassed && !hasBlockers && !hasIncomplete -> DirectorCompletionStatus.ACCEPTED
+            hasBlockers -> DirectorCompletionStatus.BLOCKED
+            hasNeedsReview || !eval.overallPassed -> DirectorCompletionStatus.NEEDS_REVIEW
+            hasIncomplete -> DirectorCompletionStatus.IN_PROGRESS
             eval.overallPassed -> DirectorCompletionStatus.VISUALLY_REVIEWED
             else -> DirectorCompletionStatus.NEEDS_REVIEW
         }
@@ -669,10 +753,42 @@ object AiAnimationDirector {
         )) to result
     }
 
+    fun markComponentFramesComplete(
+        session: DirectorSession,
+        componentId: String,
+        frameIndices: Set<Int>,
+        project: ProjectData,
+    ): DirectorSession {
+        val nextPlan = session.plan.copy(
+            components = session.plan.components.map { comp ->
+                if (comp.id != componentId) comp else {
+                    val valid = frameIndices.filter { it in comp.allPlannedFrames }.toSet()
+                    val mergedDone = comp.drawnCompleteFrames + valid
+                    val allDone = comp.allPlannedFrames.all { it in mergedDone }
+                    comp.copy(
+                        drawnCompleteFrames = mergedDone,
+                        status = when {
+                            comp.status == DirectorCompletionStatus.ACCEPTED -> DirectorCompletionStatus.ACCEPTED
+                            allDone && comp.outstandingCorrections.isEmpty() -> DirectorCompletionStatus.TECHNICALLY_COMPLETE
+                            mergedDone.isNotEmpty() || comp.populatedFrames.isNotEmpty() -> DirectorCompletionStatus.IN_PROGRESS
+                            else -> comp.status
+                        },
+                    )
+                }
+            },
+        )
+        val synced = syncPlanFromLiveState(nextPlan, session.task, project)
+        return session.copy(plan = synced)
+    }
+
     private fun syncPlanFromLiveState(
         plan: AnimationPlan,
         task: ArtistTaskState,
         project: ProjectData,
+        newlyDrawnCompleteFrames: Set<Int> = emptySet(),
+        newlyVerifiedFrames: Set<Int> = emptySet(),
+        mutatedFrames: Set<Int> = emptySet(),
+        targetLayerIdHint: String = "",
     ): AnimationPlan {
         val layersById = project.layers.associateBy { it.id }
         val updatedSpecs = plan.layerSpecs.map { spec ->
@@ -688,24 +804,53 @@ object AiAnimationDirector {
             if (comp.purpose == "POLISH") {
                 comp
             } else if (layer == null) {
-                if (comp.status == DirectorCompletionStatus.ACCEPTED) comp else comp
+                // Missing/deleted layer: never silently stay ACCEPTED
+                if (comp.status == DirectorCompletionStatus.ACCEPTED) {
+                    comp.copy(
+                        status = DirectorCompletionStatus.IN_PROGRESS,
+                        populatedFrames = emptySet(),
+                        drawnCompleteFrames = emptySet(),
+                        technicallyVerifiedFrames = emptySet(),
+                        visuallyReviewedFrames = emptySet(),
+                    )
+                } else comp
             } else if (layer.isLocked && comp.status != DirectorCompletionStatus.ACCEPTED) {
                 comp.copy(status = DirectorCompletionStatus.BLOCKED, targetLayerName = layer.name)
             } else {
                 val maxF = (project.frameCount - 1).coerceAtLeast(0)
                 val fStart = comp.frameStart.coerceIn(0, maxF)
                 val fEnd = comp.frameEnd.coerceIn(fStart, maxF)
-                val done = AnimationTaskManager.populatedFrameIndices(layer).count { it in fStart..fEnd }
-                val total = (fEnd - fStart + 1).coerceAtLeast(1)
+                val rangeSet = (fStart..fEnd).toSet()
+                val livePopulated = AnimationTaskManager.populatedFrameIndices(layer).filter { it in rangeSet }.toSet()
+                val isTargetedLayer = targetLayerIdHint.isNotBlank() && layer.id == targetLayerIdHint
+                val nextDrawnComplete = (comp.drawnCompleteFrames.filter { it in livePopulated }.toSet()) +
+                    if (isTargetedLayer) newlyDrawnCompleteFrames.filter { it in rangeSet } else emptySet()
+                val nextVerified = (comp.technicallyVerifiedFrames.filter { it in livePopulated }.toSet()) +
+                    if (isTargetedLayer) newlyVerifiedFrames.filter { it in rangeSet } else emptySet()
+                val nextReviewed = if (isTargetedLayer && mutatedFrames.isNotEmpty()) {
+                    comp.visuallyReviewedFrames - mutatedFrames
+                } else {
+                    comp.visuallyReviewedFrames
+                }.filter { it in livePopulated }.toSet()
+
+                val allDrawnDone = rangeSet.all { it in nextDrawnComplete }
+                val allReviewed = rangeSet.all { it in nextReviewed }
                 val nextStatus = when {
-                    comp.status == DirectorCompletionStatus.ACCEPTED && done >= total -> DirectorCompletionStatus.ACCEPTED
-                    comp.status == DirectorCompletionStatus.VISUALLY_REVIEWED && done >= total -> DirectorCompletionStatus.VISUALLY_REVIEWED
+                    comp.status == DirectorCompletionStatus.ACCEPTED && allDrawnDone && allReviewed -> DirectorCompletionStatus.ACCEPTED
+                    comp.status == DirectorCompletionStatus.VISUALLY_REVIEWED && allDrawnDone && allReviewed -> DirectorCompletionStatus.VISUALLY_REVIEWED
                     comp.outstandingCorrections.isNotEmpty() -> DirectorCompletionStatus.NEEDS_REVIEW
-                    done >= total -> DirectorCompletionStatus.TECHNICALLY_COMPLETE
-                    done > 0 -> DirectorCompletionStatus.IN_PROGRESS
+                    allDrawnDone -> DirectorCompletionStatus.TECHNICALLY_COMPLETE
+                    livePopulated.isNotEmpty() -> DirectorCompletionStatus.IN_PROGRESS
                     else -> if (comp.status == DirectorCompletionStatus.BLOCKED) DirectorCompletionStatus.NOT_STARTED else comp.status
                 }
-                comp.copy(targetLayerName = layer.name, status = nextStatus)
+                comp.copy(
+                    targetLayerName = layer.name,
+                    status = nextStatus,
+                    populatedFrames = livePopulated,
+                    drawnCompleteFrames = nextDrawnComplete,
+                    technicallyVerifiedFrames = nextVerified,
+                    visuallyReviewedFrames = nextReviewed,
+                )
             }
         }
         return plan.copy(layerSpecs = updatedSpecs, components = updatedComps)

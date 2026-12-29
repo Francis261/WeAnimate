@@ -103,6 +103,11 @@ internal object AiArtistRuntime {
     var pendingConfirmedOnce: Boolean = false
     var provider: AiArtistProvider = FirebaseAiArtistProvider()
     var activeDirectorSession: AiAnimationDirector.DirectorSession? = null
+    // Production observability counters (used to verify single authoritative path & visual delivery)
+    var directorStepsExecuted: Int = 0
+    var visualImagesAttachedCount: Int = 0
+    var visualUploadsSkippedCount: Int = 0
+    var nonVisionFallbacksCount: Int = 0
 }
 
 fun EditorViewModel.setAiArtistRunMode(mode: AiArtistRunMode) {
@@ -1143,6 +1148,18 @@ private suspend fun EditorViewModel.executeExpandedArtistCalls(
     var aggColorUpdate: AiColorStateUpdate? = null
     var aggPlaybackCmd: AiPlaybackCommand? = null
 
+    val memDir = File(getApplication<Application>().filesDir, "ai_artist_memory")
+    var liveRev = _uiState.value.revision.toLong()
+    var directorSession = AiArtistRuntime.activeDirectorSession?.copy(task = workingTask) ?: run {
+        val (initSession, _) = AiAnimationDirector.initializeSession(
+            userRequest = workingTask.originalRequest.ifBlank { stage.goal },
+            project = workingProj,
+            projectRevision = liveRev,
+            memoryDir = memDir,
+        )
+        initSession.copy(task = workingTask)
+    }
+
     for ((callIdx, singleCall) in expandedCalls.withIndex()) {
         var curTaskCheck = _uiState.value.aiArtistState.task ?: break
         while (curTaskCheck.isPaused && !curTaskCheck.isStopped) {
@@ -1151,13 +1168,21 @@ private suspend fun EditorViewModel.executeExpandedArtistCalls(
         }
         if (curTaskCheck.isStopped) break
 
-        val stepExec = withContext(Dispatchers.Default) {
-            AiArtistNativeToolExecutor.executeBatch(
-                initialProject = workingProj,
-                initialTask = workingTask,
-                frameIndex = frameIdx,
-                initialActiveLayerIndex = workingActiveLayer,
-                calls = listOf(singleCall),
+        // SINGLE AUTHORITATIVE PRODUCTION PATH: execute through AiAnimationDirector.executeDirectedStep
+        val stepSessionInput = directorSession.copy(
+            task = workingTask.copy(activeFrameIndex = frameIdx),
+        )
+        val directedResult = withContext(Dispatchers.Default) {
+            AiAnimationDirector.executeDirectedStep(
+                session = stepSessionInput,
+                project = workingProj,
+                liveRevision = liveRev,
+                toolCalls = listOf(singleCall),
+                operationId = singleCall.operationId,
+                expectedRevision = liveRev,
+                memoryDir = memDir,
+                renderPreviewBitmaps = false,
+                skipAutoVisualPreview = true,
                 userConfirmedDestructive = confirmApproved,
                 availableSymbols = _uiState.value.symbols,
                 editorContext = execCtx.copy(
@@ -1166,9 +1191,19 @@ private suspend fun EditorViewModel.executeExpandedArtistCalls(
                 ),
             )
         }
-        workingProj = stepExec.updatedProject
-        workingTask = stepExec.updatedTask
+        AiArtistRuntime.directorStepsExecuted++
+        directorSession = directedResult.session
+        AiArtistRuntime.activeDirectorSession = directorSession
+        val stepExec = directedResult.execOutcome
+        val prevProj = workingProj
+        workingProj = directedResult.project
+        workingTask = directedResult.session.task
         workingActiveLayer = stepExec.activeLayerIndex
+        liveRev = if (directedResult.project != prevProj) {
+            maxOf(liveRev + 1L, directedResult.session.task.projectRevision)
+        } else {
+            maxOf(liveRev, directedResult.session.task.projectRevision)
+        }
         totalElementsAdded += stepExec.elementsAddedCount
         totalSkipped += stepExec.skippedDuplicates
         aggApplied.addAll(stepExec.appliedOps)
@@ -1497,21 +1532,40 @@ private fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
     persistArtistTask(nextTask)
     AiArtistRuntime.activeDirectorSession?.let { ds ->
         val memDir = File(getApplication<Application>().filesDir, "ai_artist_memory")
+        var syncedDs = ds.copy(task = nextTask)
+        if (canAdvanceStage) {
+            val comp = syncedDs.plan.components.firstOrNull { it.id == curStage.id }
+            val framesToMark = comp?.allPlannedFrames ?: setOf(frameIdx)
+            syncedDs = AiAnimationDirector.markComponentFramesComplete(syncedDs, curStage.id, framesToMark, projectForInspect)
+        }
+        val reviewSource = if (AiArtistRuntime.provider.capabilities.supportsVision) "VISION_MODEL" else "DETERMINISTIC_GEOMETRY"
         val updatedDs = if (finished || canAdvanceStage) {
             val (reviewed, eval) = AiAnimationDirector.runVisualReviewAndAdvance(
-                session = ds.copy(task = nextTask),
+                session = syncedDs,
                 project = projectForInspect,
                 liveRevision = currentDocRevision,
                 memoryDir = memDir,
+                visualReviewSource = reviewSource,
+                expectedDocumentRevision = currentDocRevision,
             )
             if (eval.defectSummary.isNotEmpty() && !finished) {
                 nextTask = nextTask.copy(
                     identifiedIssues = (nextTask.identifiedIssues + eval.defectSummary).distinct().takeLast(8),
                 )
             }
+            if (finished && !eval.overallPassed) {
+                // Quality gate veto: cannot finish if Director evaluation failed!
+                finished = false
+                pauseForManualReview = true
+                nextTask = nextTask.copy(
+                    isCompleted = false,
+                    isPaused = true,
+                    lastOperation = "Blocked by Director quality gate (${eval.defectSummary.size} defect(s))",
+                )
+            }
             reviewed
         } else {
-            ds.copy(task = nextTask)
+            syncedDs
         }
         AiArtistRuntime.activeDirectorSession = updatedDs
     }
@@ -1586,6 +1640,7 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
     var pendingFallbackObservation = ""
     var reviewCyclesDone = 0
     var forcedQualityRetries = 0
+    var lastSentVisualSignature: String? = null
 
     try {
         while (true) {
@@ -1617,12 +1672,19 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                         } else it
                     },
                 )
+                AiArtistRuntime.activeDirectorSession = AiArtistRuntime.activeDirectorSession?.let { ds ->
+                    ds.copy(overallStatus = DirectorCompletionStatus.BLOCKED, task = haltedTask)
+                }
                 persistArtistTask(haltedTask)
                 _uiState.update {
                     it.copy(
                         aiIsThinking = false,
                         aiThinkingLabel = "",
-                        aiArtistState = it.aiArtistState.copy(isRunning = false, task = haltedTask),
+                        aiArtistState = it.aiArtistState.copy(
+                            isRunning = false,
+                            task = haltedTask,
+                            directorSummary = AiAnimationDirector.buildUiSummary(AiArtistRuntime.activeDirectorSession, it.project),
+                        ),
                     )
                 }
                 showStatus("AI Artist paused for manual review (iteration limit reached before all stages passed QC).")
@@ -1647,7 +1709,22 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             val inspLabel = prepared.inspLabel
             if (prepared.shouldPersistTask) persistArtistTask(task)
 
-            val beforeBmp = withContext(Dispatchers.Default) {
+            val targetLayerIdForPreview = task.activeLayerId.orEmpty().ifBlank {
+                projBefore.layers.getOrNull(stEffective.activeLayerIndex)?.id.orEmpty()
+            }
+            val visualCtx = withContext(Dispatchers.Default) {
+                AiVisualContextEngine.buildProviderVisualContext(
+                    project = projBefore,
+                    frameIndex = frameIdx,
+                    projectRevision = revisionBeforeCall,
+                    targetLayerId = targetLayerIdForPreview,
+                    requestedMode = effectiveInspect.mode,
+                    supportsVision = provider.capabilities.supportsVision,
+                    lastSentSignature = lastSentVisualSignature,
+                    forceUpload = pendingReviewContactBmp != null,
+                )
+            }
+            val beforeBmp = visualCtx.bitmap ?: withContext(Dispatchers.Default) {
                 AiStudioInspector.renderInspectionBitmap(projBefore, frameIdx, effectiveInspect)
             }
             val visionPath = withContext(Dispatchers.IO) {
@@ -1659,11 +1736,27 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                     aiArtistState = it.aiArtistState.copy(
                         task = task,
                         latestVisionPath = visionPath,
+                        directorSummary = AiAnimationDirector.buildUiSummary(AiArtistRuntime.activeDirectorSession, projBefore),
                     ),
                 )
             }
 
-            val visionBmpToSend = pendingReviewContactBmp ?: beforeBmp
+            val visionBmpToSend: Bitmap? = when {
+                pendingReviewContactBmp != null -> pendingReviewContactBmp
+                visualCtx.wasImageAttached -> visualCtx.bitmap
+                else -> null
+            }
+            if (visionBmpToSend != null) {
+                AiArtistRuntime.visualImagesAttachedCount++
+                lastSentVisualSignature = visualCtx.visualSignature
+            } else if (visualCtx.skippedUnchangedUpload) {
+                AiArtistRuntime.visualUploadsSkippedCount++
+            } else if (!provider.capabilities.supportsVision) {
+                AiArtistRuntime.nonVisionFallbacksCount++
+            }
+            val enrichedStageGoal = if (visualCtx.structuredGeometrySummary.isNotBlank()) {
+                "${prepared.stageGoal}\n${visualCtx.structuredGeometrySummary}"
+            } else prepared.stageGoal
             pendingReviewObservation = ""
             pendingFallbackObservation = ""
 
@@ -1680,15 +1773,15 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                         _uiState.update { it.copy(aiThinkingLabel = "Retrying ${ev.attempt}/${ev.maxRetries} in ${sec}s…") }
                     },
                 ) {
-                    provider.executeArtistStep(prepared.memorySummary, prepared.studioSnap.toPromptText(), visionBmpToSend, prepared.stageGoal)
+                    provider.executeArtistStep(prepared.memorySummary, prepared.studioSnap.toPromptText(), visionBmpToSend, enrichedStageGoal)
                 }
             } catch (e: CancellationException) {
-                beforeBmp.recycle()
+                if (visualCtx.bitmap == null) beforeBmp.recycle()
                 pendingReviewContactBmp?.recycle()
                 pendingReviewContactBmp = null
                 throw e
             } catch (e: Exception) {
-                beforeBmp.recycle()
+                if (visualCtx.bitmap == null) beforeBmp.recycle()
                 pendingReviewContactBmp?.recycle()
                 pendingReviewContactBmp = null
                 consecutiveFailures++
@@ -1732,7 +1825,7 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
 
             val questionCard: AiQuestionCardData? = stepResp.questionCard
             if (questionCard != null) {
-                beforeBmp.recycle()
+                if (visualCtx.bitmap == null) beforeBmp.recycle()
                 val pausedForQ = task.copy(
                     isPaused = true,
                     lastOperation = "Waiting for your choice: ${questionCard.question.take(48)}",
@@ -1885,7 +1978,7 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             val afterVisionPath = latestReviewVisionPath ?: withContext(Dispatchers.IO) {
                 AiStudioInspector.saveVisionPreview(afterBmp, memDir)
             }
-            beforeBmp.recycle()
+            if (visualCtx.bitmap == null) beforeBmp.recycle()
             afterBmp.recycle()
 
             val sparseWarnings = AiArtistQualityPolicy.buildSparseDrawWarnings(
