@@ -408,9 +408,12 @@ class FirebaseAiArtistProvider(
                 val rawPreset = t.optString("preset", "").trim().uppercase()
                 val call = ArtistNativeToolCall(
                     tool = kind,
+                    layerId = t.optString("layerId", "").trim(),
                     layerName = t.optString("layerName", "").trim().take(28),
                     targetLayerName = t.optString("targetLayerName", "").trim().take(28),
                     layerRole = t.optString("layerRole", "").trim().uppercase(),
+                    layerPurpose = t.optString("layerPurpose", "").trim().uppercase(),
+                    taskId = t.optString("taskId", "").trim(),
                     layerIndex = when {
                         t.has("layerIndex") -> t.optInt("layerIndex", -1)
                         t.optString("zOrder").equals("BOTTOM", ignoreCase = true) -> 0

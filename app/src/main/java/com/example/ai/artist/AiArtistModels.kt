@@ -58,6 +58,7 @@ enum class ArtistViewportMode {
     MOTION_PATH,
     CONTACT_SHEET,
     LOOP_SEAM,
+    ONION_SKIN,
 }
 
 data class ArtistInspectionRequest(
@@ -128,6 +129,15 @@ data class ArtistTaskState(
     val isCompleted: Boolean = false,
     val awaitingConfirmation: ArtistPendingConfirmation? = null,
     val updatedAtMs: Long = System.currentTimeMillis(),
+    // Persistent Animation Task Manager state (backward-compatible defaults)
+    val layerEntries: Map<String, LayerRegistryEntry> = emptyMap(),
+    val animationTasks: List<AnimationTaskComponent> = emptyList(),
+    val activeLayerId: String? = null,
+    val activeFrameIndex: Int = 0,
+    val operationLedger: List<OperationRecord> = emptyList(),
+    val projectRevision: Long = 0L,
+    val lastReconciliationSummary: String = "",
+    val lastProgressLabel: String = "",
 ) {
     val progressPercent: Int
         get() {
@@ -332,9 +342,12 @@ data class ArtistFxSpec(
 
 data class ArtistNativeToolCall(
     val tool: ArtistNativeToolKind,
+    val layerId: String = "",
     val layerName: String = "",
     val targetLayerName: String = "", // destination for MOVE_ELEMENTS_TO_LAYER / parent layer name
     val layerRole: String = "",
+    val layerPurpose: String = "",
+    val taskId: String = "",
     val layerIndex: Int = -1, // for REORDER_LAYER
     val opacity: Float = -1f,
     val blendMode: String = "",

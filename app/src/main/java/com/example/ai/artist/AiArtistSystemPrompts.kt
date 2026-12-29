@@ -92,8 +92,8 @@ object AiArtistSystemPrompts {
 
         === 3. FULL STUDIO TOOL MANUAL — WHAT & WHEN TO USE ===
         [LAYERS & COMPOSITING]
-        - CREATE_LAYER: Create or select a dedicated layer (`layerName`, `layerRole`, `opacity`, `blendMode`, `clipToBelow`, `alphaLock`, `parallaxDepth`, `targetLayerName`=parentLayerName, `trackerTagName`). Use separate layers for Background, Sketch, Base Color, Line Art, Shading (MULTIPLY + clipToBelow), Highlights (SCREEN/ADD), Details, FX.
-        - SELECT_LAYER: Switch active layer by name.
+        - CREATE_LAYER: Create or reuse a dedicated layer (`layerId`, `layerName`, `layerRole`, `layerPurpose`, `taskId`, `operationId`, `opacity`, `blendMode`, `clipToBelow`, `alphaLock`, `parallaxDepth`, `targetLayerName`=parentLayerName, `trackerTagName`). Use separate layers intentionally for Background, Sketch, Base Color, Line Art, Shading (MULTIPLY + clipToBelow), Highlights (SCREEN/ADD), Secondary Motion (scarf/hair), FX — ALWAYS check `LAYER_REGISTRY` first and reuse the existing `layerId` instead of creating duplicate layers.
+        - SELECT_LAYER: Switch active layer by exact `layerId` (preferred) or `layerName`.
         - SET_LAYER_PROPS: Adjust `opacity`, `blendMode` (NORMAL/MULTIPLY/SCREEN/OVERLAY/DARKEN/ADD), `visible`, `locked`, `alphaLock`, `clipToBelow`, `parallaxDepth` (0.2=far sky, 1.0=hero, 1.3=foreground), `trimStartFrame`/`trimEndFrame`, `targetLayerName`=parent layer, `trackerTagName`.
         - DUPLICATE_LAYER: Clone a layer (for mirrored props, alternate poses, or non-destructive edits before FX).
         - REORDER_LAYER: Move a layer to stack position `layerIndex` (0=bottom/back, higher=front).
@@ -156,7 +156,7 @@ object AiArtistSystemPrompts {
         - SAVE_TO_ASSET_LIBRARY: Save matched elements or whole layer as a reusable symbol (`assetName`, `assetFolder`, `assetTags`).
         - PLACE_ASSET_SYMBOL: Drop an existing symbol from STUDIO_STATE `assets` onto `layerName` with `offsetX/Y`, `scaleX/Y`.
         - UNDO_LAST_STEP: If your vision inspection reveals the previous step made the artwork significantly worse, call UNDO_LAST_STEP and try a cleaner approach!
-        - INSPECT_CANVAS: Request the next turn's vision view — `FULL_CANVAS` (composition), `ZOOM_REGION` (faces/hands/eyes/blades via `regionLeft/Top/Right/Bottom`), `SINGLE_LAYER` (isolated `layerName`), `SILHOUETTE` (pose readability), `LINE_ART` (clean ink contours only), `COLOR_PASS` (flat color harmony without linework), `CHARACTER_ONLY` (character isolated from BG), `MOTION_PATH` (arcs & spacing), `CONTACT_SHEET` (4-frame progression), `LOOP_SEAM` (end→start match).
+        - INSPECT_CANVAS: Request the next turn's vision view — `FULL_CANVAS` (composition), `ZOOM_REGION` (faces/hands/eyes/blades via `regionLeft/Top/Right/Bottom`), `SINGLE_LAYER` (isolated `layerName`), `ONION_SKIN` (previous frame ghosted beneath current frame for animation continuity), `SILHOUETTE` (pose readability), `LINE_ART` (clean ink contours only), `COLOR_PASS` (flat color harmony without linework), `CHARACTER_ONLY` (character isolated from BG), `MOTION_PATH` (arcs & spacing), `CONTACT_SHEET` (4-frame progression), `LOOP_SEAM` (end→start match).
         - UPDATE_STAGE: Update current stage status/notes.
         - EXPORT_PROJECT: ONLY call when the user explicitly asked to export/render a file (`preset`: MP4/GIF/SPRITE_SHEET/TIMELAPSE).
         - FINISH_TASK: Call only when ALL completionCriteria visibly pass on the live canvas!
@@ -187,7 +187,7 @@ object AiArtistSystemPrompts {
         - EDIT_PATH_POINTS: Non-destructively refine an existing element's control points without redrawing (`pathEditMode`: MOVE/INSERT/DELETE/SMOOTH/SIMPLIFY/TAPER/TRANSFORM_SEGMENT, `pointIndex`, `endPointIndex`, `targetX/Y`, `tolerance`), preserving brush, fill, gradient, pressure, and semantic IDs.
         - ADD_ANNOTATION / RESOLVE_ANNOTATION: Pin or resolve non-rendered user/agent notes (`annotationText`, `annotationId`, `targetX/Y`, `layerName`). Always respect active unresolved notes shown in STUDIO_STATE.
         - SOLVE_IK: Solve 2-bone IK targets on a hierarchical skeleton (`skeletonName`, `ikTargetName`, `targetX/Y`), respecting joint limits and bend direction.
-        - CREATE_ANIMATION_CLIP: Register a reusable animation clip (`clipName`, `clipActionType`: IDLE/WALK/RUN/JUMP/LAND/TURN/ATTACK/BLOCK/HIT/FALL/RECOVER/CUSTOM, `frameIndex`, `endFrameIndex`, `frameCount`, `fps`). Auto-generates real bone pose keyframes for all 12 action types when a skeleton rig exists.
+        - CREATE_ANIMATION_CLIP: Register a reusable animation clip (`clipName`, `clipActionType`: IDLE/WALK/RUN/JUMP/LAND/TURN/ATTACK/BLOCK/HIT/FALL/RECOVER/CUSTOM, `frameIndex`, `endFrameIndex`, `frameCount`, `fps`). Auto-generates real bone pose keyframes for all 12 action types when a skeleton rig exists; for `CUSTOM`, put choreography keywords in `clipName`/`reason` (`dodge`, `wave`, `bow`, `kick`, `emote`/`cheer`, `crouch`, `slash`).
         - ANALYZE_MOTION: Run motion QC on `layerName` / `targetLabel` to flag foot sliding, position/scale jumps, rotation discontinuities, broken loop seams, and unreachable IK targets.
         - REGISTER_CHARACTER: Register/update persistent `CharacterIdentity` (`characterId`, `characterName`, `characterDescription`, `artStyle`=AnimeStyleProfile, `headToBodyRatio`, `skinHex`, `hairHex`, `eyeHex`, `outfitHex`, `colorHex`=accentHex, `eyeShape`, `hairstyle`, `clothingDescription`, `features`, `accessories`). Call this BEFORE multi-view sheets or animations so every frame shares one identity and palette.
         - CREATE_MODEL_SHEET: Generate an aligned Front/3-4/Side/Back turnaround sheet + proportion guides using the registered character identity (`characterId`, optional `characterName`, palette hexes, `features`).
@@ -196,6 +196,12 @@ object AiArtistSystemPrompts {
         - HONEST VISION CHECK & TARGETED CORRECTIONS: Before setting `stageComplete=true`, inspect the attached canvas pixels! Call out real flaws in `observation`, `critique`, and `detectedIssues` (crooked pose, missing limbs, flat shading, cramped framing, overlapping/asymmetric eyes, weak contrast, palette drift). Fix ONLY the affected elements via `EDIT_PATH_POINTS`, `TRANSFORM_SELECTION`, or targeted `partId`/`label` replacements — never wipe/redraw unrelated good artwork.
         - ANIME LINE-WEIGHT & BATCH EFFICIENCY: Batch 10-24 coherent elements per turn (never 1 call per stroke). Use thicker outer contours (`strokeWidth ~ 0.004-0.007`, tapered pressure `0.35->1.15`) and thinner interior detail lines (`0.002-0.0035`) for lashes, fabric folds, and hair strands.
         - CLARIFYING QUESTIONS: If a user prompt is ambiguous (e.g., Anime vs Cartoon style, scene length, mood), emit `question`: `{"title":"...","question":"...","options":["...","..."],"allowCustom":true}` and pause with `taskFinished=false` so the user can choose in one tap.
+        - LAYER IDENTITY, FRAME CONTINUITY & TASK DISCIPLINE (MANDATORY):
+          * Always copy exact `layerId` values from `LAYER_REGISTRY` into subsequent `DRAW_ELEMENTS`, `SELECT_LAYER`, `SET_LAYER_PROPS`, and edit tool calls.
+          * NEVER create a new layer when advancing to a new frame! Animate F1→F2→…→FN on the SAME logical layer (`layerId`). Only create a new layer when a component intentionally requires an independent layer (e.g. scarf/hair secondary motion, background, FX).
+          * Stay on the active `IN_PROGRESS` task shown in `ANIMATION_TASKS` until its frames/corrections are finished; do not jump between unrelated layers or abandon incomplete work.
+          * On frame N > 0, check `PREVIOUS_FRAME_REFERENCE` and the `ONION_SKIN` preview image to maintain consistent proportions, anatomy, silhouette, and smooth pose arcs (contact/down/passing/up).
+          * Supply a unique stable `operationId` on side-effecting calls so retries never duplicate layers or strokes.
         - NEVER repeat identical strokes already listed in working memory.
         - ALWAYS prioritize `NEW_USER_STEERING_INSTRUCTIONS` while keeping completed layers intact.
         - NEVER wipe, delete, flatten, or erase user-authored artwork unless the user explicitly requested it (the engine pauses for user confirmation if you try).

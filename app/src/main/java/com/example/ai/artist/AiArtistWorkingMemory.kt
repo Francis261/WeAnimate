@@ -40,7 +40,12 @@ object AiArtistWorkingMemory {
         val raw = buildString {
             append(stageId).append('|')
             append(call.tool.name).append('|')
+            append(call.layerId).append('|')
             append(call.layerName).append('|')
+            append(call.layerPurpose).append('|')
+            append(call.taskId).append('|')
+            append(call.frameIndex).append('|')
+            append(call.endFrameIndex).append('|')
             append(call.colorHex).append('|')
             append(call.targetLabel).append('|')
             append(call.preset).append('|')
@@ -48,7 +53,7 @@ object AiArtistWorkingMemory {
             call.elements.take(6).forEach { el ->
                 append(el.shape).append(':').append(el.colorHex).append(':')
                 el.points.take(3).forEach { p ->
-                    append("%.2f,%.2f;".format(p.x, p.y))
+                    append("%.2f,%.2f;".format(java.util.Locale.ROOT, p.x, p.y))
                 }
             }
         }
@@ -66,16 +71,47 @@ object AiArtistWorkingMemory {
         if (state.styleNotes.isNotBlank()) appendLine("STYLE: ${state.styleNotes}")
         if (state.paletteHexes.isNotEmpty()) appendLine("PALETTE: ${state.paletteHexes.joinToString(", ")}")
         appendLine("ITERATION: ${state.iterationCount + 1}/${state.maxIterations} (${state.progressPercent}% done)")
+        if (state.lastProgressLabel.isNotBlank()) {
+            appendLine("PROGRESS: ${state.lastProgressLabel}")
+        }
+        appendLine("ACTIVE_FRAME: F${state.activeFrameIndex + 1} | ACTIVE_LAYER_ID: ${state.activeLayerId ?: "none"} | PROJECT_REVISION: ${state.projectRevision}")
+        if (state.lastReconciliationSummary.isNotBlank()) {
+            appendLine("RECONCILIATION: ${state.lastReconciliationSummary}")
+        }
         if (state.completionCriteria.isNotEmpty()) {
             appendLine("COMPLETION_CRITERIA: ${state.completionCriteria.joinToString(" | ")}")
+        }
+        if (state.animationTasks.isNotEmpty()) {
+            val nextTask = AnimationTaskManager.nextActionableTask(state)
+            appendLine("ANIMATION_TASKS (finish active IN_PROGRESS task before switching; ALWAYS pass exact layerId):")
+            state.animationTasks.forEach { t ->
+                val mark = if (nextTask?.id == t.id) "-> " else "   "
+                val doneStr = if (t.completedFrames.isEmpty()) "none" else t.completedFrames.sorted().joinToString(",") { "F${it + 1}" }
+                val idStr = if (t.layerId.isNotBlank()) "id=${t.layerId}" else "id=UNBOUND"
+                val depStr = if (t.dependencies.isNotEmpty()) " deps=${t.dependencies.size}" else ""
+                val indepStr = if (t.requiresIndependentLayer) " [independent]" else " [shared]"
+                val corrStr = if (t.outstandingCorrections.isNotEmpty()) " fixes=[${t.outstandingCorrections.joinToString("; ")}]" else ""
+                appendLine("$mark\"${t.title}\" layer=\"${t.layerName}\" ($idStr, role=${t.purpose}$indepStr) F${t.frameStart + 1}-F${t.frameEnd + 1} done=[$doneStr] : ${t.status.name}$depStr$corrStr")
+            }
         }
         appendLine("STAGES:")
         state.stages.forEachIndexed { idx, s ->
             val mark = if (idx == state.activeStageIndex) "-> " else "   "
             appendLine("$mark[${idx + 1}] ${s.title} (${s.layerRole.name} -> \"${s.targetLayerName}\") : ${s.status.name} (attempts ${s.attempts}/${s.maxAttempts})${if (s.notes.isNotBlank()) " — ${s.notes}" else ""}")
         }
-        if (state.layerRegistry.isNotEmpty()) {
-            appendLine("LAYER_REGISTRY: ${state.layerRegistry.entries.joinToString { "${it.key}=${it.value.take(8)}" }}")
+        if (state.layerEntries.isNotEmpty()) {
+            appendLine("LAYER_REGISTRY (reuse exact layerId — NEVER create duplicate layers for the same purpose or across frames):")
+            state.layerEntries.values.sortedBy { it.orderIndex }.forEach { e ->
+                val doneStr = if (e.completedFrames.isEmpty()) "empty" else e.completedFrames.sorted().joinToString(",") { "F${it + 1}" }
+                val flags = buildList {
+                    if (e.isLocked) add("locked")
+                    if (!e.isVisible) add("hidden")
+                    if (e.characterOrObject.isNotBlank()) add("char=${e.characterOrObject}")
+                }.joinToString(",")
+                appendLine("  - #${e.orderIndex} \"${e.name}\" id=${e.layerId} purpose=${e.purpose} frames=[$doneStr] status=${e.status.name}${if (flags.isNotEmpty()) " ($flags)" else ""}")
+            }
+        } else if (state.layerRegistry.isNotEmpty()) {
+            appendLine("LAYER_REGISTRY: ${state.layerRegistry.entries.joinToString { "${it.key}=${it.value}" }}")
         }
         if (state.decisions.isNotEmpty()) {
             appendLine("RECENT_DECISIONS: ${state.decisions.takeLast(5).joinToString(" | ")}")
@@ -145,6 +181,73 @@ object AiArtistWorkingMemory {
         o.put("correctionsApplied", JSONArray(state.correctionsApplied))
         o.put("executedOpSignatures", JSONArray(state.executedOpSignatures.toList().takeLast(200)))
         o.put("pendingUserNotes", JSONArray(state.pendingUserNotes))
+        if (state.activeLayerId != null) o.put("activeLayerId", state.activeLayerId)
+        o.put("activeFrameIndex", state.activeFrameIndex)
+        o.put("projectRevision", state.projectRevision)
+        o.put("lastReconciliationSummary", state.lastReconciliationSummary)
+        o.put("lastProgressLabel", state.lastProgressLabel)
+
+        val entriesArr = JSONArray()
+        state.layerEntries.values.forEach { e ->
+            entriesArr.put(
+                JSONObject().apply {
+                    put("layerId", e.layerId)
+                    put("name", e.name)
+                    put("purpose", e.purpose)
+                    put("characterOrObject", e.characterOrObject)
+                    put("orderIndex", e.orderIndex)
+                    put("taskId", e.taskId)
+                    put("frameStart", e.frameStart)
+                    put("frameEnd", e.frameEnd)
+                    put("completedFrames", JSONArray(e.completedFrames.sorted()))
+                    put("status", e.status.name)
+                    put("isVisible", e.isVisible)
+                    put("isLocked", e.isLocked)
+                    put("isEditable", e.isEditable)
+                }
+            )
+        }
+        o.put("layerEntries", entriesArr)
+
+        val tasksArr = JSONArray()
+        state.animationTasks.forEach { t ->
+            tasksArr.put(
+                JSONObject().apply {
+                    put("id", t.id)
+                    put("title", t.title)
+                    put("layerId", t.layerId)
+                    put("layerName", t.layerName)
+                    put("purpose", t.purpose)
+                    put("characterOrObject", t.characterOrObject)
+                    put("frameStart", t.frameStart)
+                    put("frameEnd", t.frameEnd)
+                    put("keyFrames", JSONArray(t.keyFrames))
+                    put("completedFrames", JSONArray(t.completedFrames.sorted()))
+                    put("dependencies", JSONArray(t.dependencies))
+                    put("requiresIndependentLayer", t.requiresIndependentLayer)
+                    put("status", t.status.name)
+                    put("outstandingCorrections", JSONArray(t.outstandingCorrections))
+                }
+            )
+        }
+        o.put("animationTasks", tasksArr)
+
+        val ledgerArr = JSONArray()
+        state.operationLedger.takeLast(150).forEach { r ->
+            ledgerArr.put(
+                JSONObject().apply {
+                    put("operationId", r.operationId)
+                    put("signature", r.signature)
+                    put("toolName", r.toolName)
+                    put("returnedLayerId", r.returnedLayerId)
+                    put("frameIndex", r.frameIndex)
+                    put("timestampMs", r.timestampMs)
+                    put("succeeded", r.succeeded)
+                    put("summary", r.summary)
+                }
+            )
+        }
+        o.put("operationLedger", ledgerArr)
         return o.toString()
     }
 
@@ -180,6 +283,72 @@ object AiArtistWorkingMemory {
             val k = keys.next()
             reg[k] = regObj.optString(k, "")
         }
+        fun JSONObject.optIntList(key: String): List<Int> {
+            val arr = optJSONArray(key) ?: return emptyList()
+            return List(arr.length()) { arr.optInt(it, 0) }
+        }
+        val entriesMap = linkedMapOf<String, LayerRegistryEntry>()
+        val entriesArr = o.optJSONArray("layerEntries") ?: JSONArray()
+        for (i in 0 until entriesArr.length()) {
+            val e = entriesArr.optJSONObject(i) ?: continue
+            val lid = e.optString("layerId").trim()
+            if (lid.isEmpty()) continue
+            entriesMap[lid] = LayerRegistryEntry(
+                layerId = lid,
+                name = e.optString("name", ""),
+                purpose = e.optString("purpose", ""),
+                characterOrObject = e.optString("characterOrObject", ""),
+                orderIndex = e.optInt("orderIndex", i),
+                taskId = e.optString("taskId", ""),
+                frameStart = e.optInt("frameStart", 0),
+                frameEnd = e.optInt("frameEnd", 0),
+                completedFrames = e.optIntList("completedFrames").toSet(),
+                status = runCatching { AnimationTaskStatus.valueOf(e.optString("status")) }.getOrDefault(AnimationTaskStatus.NOT_STARTED),
+                isVisible = e.optBoolean("isVisible", true),
+                isLocked = e.optBoolean("isLocked", false),
+                isEditable = e.optBoolean("isEditable", true),
+            )
+        }
+        val animTasks = mutableListOf<AnimationTaskComponent>()
+        val tasksArr = o.optJSONArray("animationTasks") ?: JSONArray()
+        for (i in 0 until tasksArr.length()) {
+            val t = tasksArr.optJSONObject(i) ?: continue
+            animTasks.add(
+                AnimationTaskComponent(
+                    id = t.optString("id"),
+                    title = t.optString("title", "Task ${i + 1}"),
+                    layerId = t.optString("layerId", ""),
+                    layerName = t.optString("layerName", ""),
+                    purpose = t.optString("purpose", ""),
+                    characterOrObject = t.optString("characterOrObject", ""),
+                    frameStart = t.optInt("frameStart", 0),
+                    frameEnd = t.optInt("frameEnd", 0),
+                    keyFrames = t.optIntList("keyFrames"),
+                    completedFrames = t.optIntList("completedFrames").toSet(),
+                    dependencies = t.optStringList("dependencies"),
+                    requiresIndependentLayer = t.optBoolean("requiresIndependentLayer", false),
+                    status = runCatching { AnimationTaskStatus.valueOf(t.optString("status")) }.getOrDefault(AnimationTaskStatus.NOT_STARTED),
+                    outstandingCorrections = t.optStringList("outstandingCorrections"),
+                )
+            )
+        }
+        val ledger = mutableListOf<OperationRecord>()
+        val ledgerArr = o.optJSONArray("operationLedger") ?: JSONArray()
+        for (i in 0 until ledgerArr.length()) {
+            val r = ledgerArr.optJSONObject(i) ?: continue
+            ledger.add(
+                OperationRecord(
+                    operationId = r.optString("operationId", ""),
+                    signature = r.optString("signature", ""),
+                    toolName = r.optString("toolName", ""),
+                    returnedLayerId = r.optString("returnedLayerId", ""),
+                    frameIndex = r.optInt("frameIndex", -1),
+                    timestampMs = r.optLong("timestampMs", 0L),
+                    succeeded = r.optBoolean("succeeded", true),
+                    summary = r.optString("summary", ""),
+                )
+            )
+        }
         return ArtistTaskState(
             taskId = o.optString("taskId"),
             originalRequest = o.optString("originalRequest"),
@@ -212,6 +381,14 @@ object AiArtistWorkingMemory {
             isStopped = o.optBoolean("isStopped", false),
             isCompleted = o.optBoolean("isCompleted", false),
             updatedAtMs = o.optLong("updatedAtMs", System.currentTimeMillis()),
+            layerEntries = entriesMap,
+            animationTasks = animTasks,
+            activeLayerId = o.optString("activeLayerId", "").takeIf { it.isNotBlank() },
+            activeFrameIndex = o.optInt("activeFrameIndex", 0),
+            operationLedger = ledger,
+            projectRevision = o.optLong("projectRevision", 0L),
+            lastReconciliationSummary = o.optString("lastReconciliationSummary", ""),
+            lastProgressLabel = o.optString("lastProgressLabel", ""),
         )
     }
 }

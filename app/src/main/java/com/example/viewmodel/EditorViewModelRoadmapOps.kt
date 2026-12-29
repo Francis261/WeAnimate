@@ -285,30 +285,21 @@ fun EditorViewModel.createClipPreset(actionType: ClipActionType) {
     commitMutation(historyLabel = "Create ${actionType.label} clip") { project ->
         val sk = project.skeletons.firstOrNull()
         hasSkeleton = sk != null
-        val clipDuration = if (actionType == ClipActionType.WALK) {
-            project.frameCount.coerceIn(12, 24)
-        } else {
-            (project.frameCount - fi).coerceAtLeast(1)
+        val clipDuration = when (actionType) {
+            ClipActionType.WALK -> project.frameCount.coerceIn(12, 24)
+            ClipActionType.ATTACK -> (project.frameCount - fi).coerceAtLeast(14)
+            ClipActionType.RUN -> (project.frameCount - fi).coerceAtLeast(10)
+            ClipActionType.JUMP -> (project.frameCount - fi).coerceAtLeast(12)
+            else -> (project.frameCount - fi).coerceAtLeast(8)
         }
-        val clip = if (actionType == ClipActionType.WALK) {
-            MotionAnalysisEngine.createWalkCycleClip(
-                name = "Walk Cycle ${project.animationClips.size + 1}",
-                startFrame = fi,
-                frameCount = clipDuration,
-                fps = project.fps,
-                skeletonId = sk?.id,
-            )
-        } else {
-            AnimationClip(
-                name = "${actionType.label} ${project.animationClips.size + 1}",
-                actionType = actionType,
-                startFrame = fi,
-                endFrame = (project.frameCount - 1).coerceAtLeast(fi),
-                fps = project.fps,
-                loop = actionType in setOf(ClipActionType.IDLE, ClipActionType.RUN),
-                skeletonId = sk?.id,
-            )
-        }
+        val clip = MotionAnalysisEngine.createActionClip(
+            actionType = actionType,
+            name = "${actionType.label} ${project.animationClips.size + 1}",
+            startFrame = fi,
+            frameCount = clipDuration,
+            fps = project.fps,
+            skeletonId = sk?.id,
+        )
         val neededFrames = (clip.endFrame + 1).coerceAtLeast(project.frameCount)
         val expandedLayers = if (neededFrames > project.frameCount) {
             project.layers.map { layer ->
@@ -320,18 +311,22 @@ fun EditorViewModel.createClipPreset(actionType: ClipActionType) {
         } else {
             project.layers
         }
-        val updatedSkeletons = if (actionType == ClipActionType.WALK && sk != null) {
-            val walkKeys = MotionAnalysisEngine.generateWalkCyclePoseKeyframes(
+        val updatedSkeletons = if (sk != null) {
+            val actionKeys = MotionAnalysisEngine.generateActionPoseKeyframes(
+                actionType = actionType,
                 skeleton = sk,
                 startFrame = clip.startFrame,
-                frameCount = clipDuration,
+                frameCount = (clip.endFrame - clip.startFrame + 1).coerceAtLeast(4),
+                choreography = clip.name,
             )
-            generatedPoseCount = walkKeys.size
-            val walkFrames = walkKeys.map { it.frameIndex }.toSet()
-            val mergedKeys = (sk.poseKeyframes.filterNot { it.frameIndex in walkFrames } + walkKeys)
-                .sortedBy { it.frameIndex }
-            val updatedSk = SkeletonEngine.evaluateSkeletonAtFrame(sk.copy(poseKeyframes = mergedKeys), fi)
-            project.skeletons.mapIndexed { idx, s -> if (idx == 0) updatedSk else s }
+            generatedPoseCount = actionKeys.size
+            if (actionKeys.isNotEmpty()) {
+                val targetFrames = actionKeys.map { it.frameIndex }.toSet()
+                val mergedKeys = (sk.poseKeyframes.filterNot { it.frameIndex in targetFrames } + actionKeys)
+                    .sortedBy { it.frameIndex }
+                val updatedSk = SkeletonEngine.evaluateSkeletonAtFrame(sk.copy(poseKeyframes = mergedKeys), fi)
+                project.skeletons.mapIndexed { idx, s -> if (idx == 0) updatedSk else s }
+            } else project.skeletons
         } else {
             project.skeletons
         }
@@ -342,12 +337,11 @@ fun EditorViewModel.createClipPreset(actionType: ClipActionType) {
             animationClips = project.animationClips + clip,
         )
     }
-    if (actionType == ClipActionType.WALK) {
-        if (hasSkeleton && generatedPoseCount > 0) {
-            showStatus("Walk cycle created with $generatedPoseCount real pose keyframes & foot contacts.")
-        } else {
-            showStatus("Walk markers created only (no rig). Add a Humanoid rig to auto-animate poses.")
-        }
+    if (hasSkeleton && generatedPoseCount > 0) {
+        val contactNote = if (actionType == ClipActionType.WALK || actionType == ClipActionType.RUN) " & foot contacts" else ""
+        showStatus("${actionType.label} clip created with $generatedPoseCount real pose keyframes$contactNote.")
+    } else {
+        showStatus("${actionType.label} markers created only (no rig). Add a Humanoid rig to auto-animate poses.")
     }
 }
 

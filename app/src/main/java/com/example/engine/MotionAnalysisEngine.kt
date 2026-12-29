@@ -836,6 +836,7 @@ object MotionAnalysisEngine {
         startFrame: Int = 0,
         frameCount: Int = 12,
         facingDir: Float = 1f,
+        choreography: String = "",
     ): List<BonePoseKeyframe> = when (actionType) {
         ClipActionType.WALK -> generateWalkCyclePoseKeyframes(skeleton, startFrame, frameCount.coerceAtLeast(8))
         ClipActionType.ATTACK -> generateFightSequencePoseKeyframes(skeleton, startFrame, frameCount.coerceAtLeast(7), isAttacker = true, facingDir = facingDir)
@@ -917,14 +918,15 @@ object MotionAnalysisEngine {
         ClipActionType.TURN -> buildPoseKeyframesFromArc(
             skeleton = skeleton,
             startFrame = startFrame,
-            dur = frameCount.coerceAtLeast(4),
+            dur = frameCount.coerceAtLeast(5),
             facingDir = facingDir,
             arc = listOf(
-                SimplePose(0.00f,  0.00f,  0.000f,   4f,  -4f, -12f,  10f, -16f, -14f,  -6f,   6f,   8f,   8f),
-                SimplePose(0.28f, -0.01f,  0.016f,  14f, -18f,  28f, -34f, -34f, -42f, -22f,  18f,  28f,  24f),
-                SimplePose(0.58f,  0.00f, -0.010f,  -8f,  16f, -36f,  32f, -44f, -32f,  20f, -20f,  18f,  22f),
-                SimplePose(0.82f,  0.01f,  0.008f,  -6f,  10f, -18f,  18f, -24f, -20f,  12f, -10f,  12f,  12f),
-                SimplePose(1.00f,  0.01f,  0.000f,  -4f,   4f,   8f,  -8f, -16f, -14f,   6f,  -6f,   6f,   6f),
+                // Clear starting facing pose -> anticipation dip -> tight profile pivot -> opposite facing settle
+                SimplePose(0.00f,  0.00f,  0.000f,   8f, -10f, -24f,  18f, -22f, -14f, -10f,  10f,  10f,  10f, facingScaleX = 1.00f),
+                SimplePose(0.24f, -0.01f,  0.018f,  16f, -22f,  34f, -38f, -38f, -46f, -26f,  22f,  32f,  28f, facingScaleX = 0.72f),
+                SimplePose(0.50f,  0.00f, -0.014f,   0f,  28f,   6f,  -6f, -48f, -48f,   8f,  -8f,  20f,  20f, facingScaleX = 0.42f),
+                SimplePose(0.76f,  0.01f,  0.012f, -14f,  22f, -36f,  34f, -32f, -26f,  22f, -22f,  22f,  18f, facingScaleX = 0.78f),
+                SimplePose(1.00f,  0.02f,  0.000f,  -8f,  14f,  22f, -24f, -18f, -22f,  10f, -10f,  10f,  10f, facingScaleX = 1.00f),
             ),
         )
         ClipActionType.FALL -> buildPoseKeyframesFromArc(
@@ -933,11 +935,13 @@ object MotionAnalysisEngine {
             dur = frameCount.coerceAtLeast(5),
             facingDir = facingDir,
             arc = listOf(
-                SimplePose(0.00f,  0.00f,  0.000f, -16f, -12f, -88f, -64f, -18f, -26f,  24f,  -8f,  16f,  18f),
-                SimplePose(0.32f, -0.02f,  0.030f, -42f, -24f, -116f, -92f, -12f, -16f,  36f,  14f,  24f,  36f),
-                SimplePose(0.62f, -0.04f,  0.088f, -72f, -16f,  42f,  24f, -38f, -48f, -28f, -16f,  48f,  42f),
-                SimplePose(0.82f, -0.05f,  0.118f, -86f,  10f,  58f,  38f, -22f, -30f, -12f,  -4f,  28f,  22f),
-                SimplePose(1.00f, -0.05f,  0.112f, -82f,   6f,  48f,  30f, -18f, -24f,  -8f,  -2f,  18f,  16f),
+                // Loss of balance -> accelerated drop -> ground impact -> slight recoil bounce -> rest on ground
+                SimplePose(0.00f,  0.00f,  0.000f, -10f,  -8f, -92f, -66f, -18f, -26f,  26f,  -8f,  18f,  18f, hipRotDeg = -10f),
+                SimplePose(0.28f, -0.02f,  0.036f, -18f, -18f, -122f, -94f, -12f, -18f,  40f,  16f,  26f,  38f, hipRotDeg = -36f),
+                SimplePose(0.56f, -0.04f,  0.098f, -22f, -14f,  44f,  26f, -40f, -50f, -28f, -18f,  52f,  44f, hipRotDeg = -64f),
+                SimplePose(0.78f, -0.06f,  0.128f, -18f,  10f,  64f,  42f, -22f, -32f, -14f,  -6f,  30f,  24f, hipRotDeg = -84f),
+                SimplePose(0.90f, -0.06f,  0.114f, -14f,   8f,  52f,  32f, -20f, -26f, -10f,  -4f,  20f,  18f, hipRotDeg = -74f),
+                SimplePose(1.00f, -0.06f,  0.124f, -16f,   6f,  48f,  28f, -18f, -24f,  -8f,  -2f,  16f,  14f, hipRotDeg = -80f),
             ),
         )
         ClipActionType.CUSTOM -> buildPoseKeyframesFromArc(
@@ -945,15 +949,67 @@ object MotionAnalysisEngine {
             startFrame = startFrame,
             dur = frameCount.coerceAtLeast(4),
             facingDir = facingDir,
-            arc = listOf(
-                SimplePose(0.00f, 0.00f,  0.000f,   2f,  -2f,  -8f,   8f, -16f, -14f,  -4f,   4f,   6f,   6f),
-                SimplePose(0.50f, 0.01f, -0.012f,  12f,  -8f, -42f,  24f, -48f, -32f, -22f,  18f,  24f,  20f),
-                SimplePose(1.00f, 0.00f,  0.000f,   2f,  -2f,  -8f,   8f, -16f, -14f,  -4f,   4f,   6f,   6f),
-            ),
+            arc = resolveCustomChoreographyArc(choreography),
         )
     }
 
-    private data class SimplePose(
+    /**
+     * Resolves requested free-text choreography for [ClipActionType.CUSTOM] into distinct,
+     * expressive pose arcs instead of always returning a single generic animation.
+     */
+    internal fun resolveCustomChoreographyArc(choreography: String): List<SimplePose> {
+        val key = choreography.lowercase(java.util.Locale.ROOT)
+        return when {
+            key.contains("dodge") || key.contains("evade") || key.contains("sidestep") -> listOf(
+                SimplePose(0.00f,  0.00f,  0.008f,   8f,  -6f, -28f,  24f, -36f, -28f, -14f,  12f,  18f,  16f),
+                SimplePose(0.32f, -0.06f,  0.046f, -34f,  18f, -58f,  62f, -44f, -52f, -48f,  34f,  62f,  38f, facingScaleX = 0.80f),
+                SimplePose(0.68f, -0.05f,  0.032f, -20f,  12f, -42f,  48f, -38f, -42f, -32f,  22f,  44f,  26f),
+                SimplePose(1.00f,  0.00f,  0.004f,   6f,  -4f, -22f,  18f, -32f, -26f, -10f,  10f,  14f,  14f),
+            )
+            key.contains("wave") || key.contains("greet") || key.contains("hello") -> listOf(
+                SimplePose(0.00f,  0.00f,  0.000f,   2f,  -4f, -10f, -96f, -14f, -24f,  -2f,   2f,   4f,   4f),
+                SimplePose(0.30f,  0.00f, -0.005f,  -4f,   6f,  -8f, -128f, -12f, -42f,  -2f,   2f,   4f,   4f),
+                SimplePose(0.60f,  0.00f, -0.005f,  -4f,  -6f,  -8f, -110f, -12f,  12f,  -2f,   2f,   4f,   4f),
+                SimplePose(1.00f,  0.00f,  0.000f,   2f,   0f, -10f, -92f, -14f, -18f,  -2f,   2f,   4f,   4f),
+            )
+            key.contains("bow") || key.contains("salute") || key.contains("respect") -> listOf(
+                SimplePose(0.00f,  0.00f,  0.000f,   0f,   0f,   0f,   0f,  -8f,  -8f,   0f,   0f,   4f,   4f),
+                SimplePose(0.42f,  0.02f,  0.020f,  52f,  18f,  16f,  12f, -16f, -14f, -20f, -18f,  16f,  14f),
+                SimplePose(0.68f,  0.02f,  0.022f,  54f,  20f,  18f,  12f, -16f, -14f, -22f, -18f,  16f,  14f),
+                SimplePose(1.00f,  0.00f,  0.000f,   0f,   0f,   0f,   0f,  -8f,  -8f,   0f,   0f,   4f,   4f),
+            )
+            key.contains("kick") || key.contains("roundhouse") -> listOf(
+                SimplePose(0.00f,  0.00f,  0.006f,   6f,  -6f, -38f,  22f, -64f, -52f, -14f,  16f,  20f,  16f),
+                SimplePose(0.32f, -0.02f,  0.012f, -14f,   8f, -52f,  44f, -68f, -48f, -58f,  10f,  72f,  14f),
+                SimplePose(0.56f,  0.02f, -0.008f, -26f,  12f,  26f, -48f, -56f, -62f, -86f,  12f,   6f,  10f),
+                SimplePose(1.00f,  0.00f,  0.004f,   4f,  -4f, -28f,  18f, -54f, -44f, -12f,  12f,  16f,  14f),
+            )
+            key.contains("emote") || key.contains("cheer") || key.contains("victory") || key.contains("celebrat") -> listOf(
+                SimplePose(0.00f,  0.00f,  0.016f,  10f,  -6f, -32f, -28f, -48f, -44f, -24f, -20f,  34f,  30f),
+                SimplePose(0.38f,  0.00f, -0.044f,  -6f,  -8f, -138f, -132f, -14f, -16f,  16f, -18f,  24f,  28f),
+                SimplePose(0.72f,  0.00f, -0.020f,  -4f,  -4f, -118f, -112f, -22f, -24f,   8f,  -8f,  12f,  14f),
+                SimplePose(1.00f,  0.00f,  0.000f,   2f,   0f, -104f, -98f, -24f, -26f,  -4f,   4f,   8f,   8f),
+            )
+            key.contains("crouch") || key.contains("duck") || key.contains("sneak") -> listOf(
+                SimplePose(0.00f,  0.00f,  0.000f,   4f,  -2f,  -8f,   8f, -16f, -14f,  -4f,   4f,   6f,   6f),
+                SimplePose(0.45f,  0.01f,  0.064f,  34f, -22f,  34f,  28f, -58f, -52f, -64f, -58f,  86f,  82f),
+                SimplePose(1.00f,  0.01f,  0.060f,  30f, -20f,  28f,  22f, -54f, -48f, -60f, -54f,  82f,  78f),
+            )
+            key.contains("slash") || key.contains("swing") || key.contains("strike") -> listOf(
+                SimplePose(0.00f, -0.02f,  0.012f, -18f,  10f, -124f, -42f, -38f, -48f, -18f,  18f,  26f,  18f),
+                SimplePose(0.40f,  0.04f,  0.022f,  28f, -14f,  58f,  34f, -12f, -28f, -42f,  36f,  48f,  22f),
+                SimplePose(0.75f,  0.03f,  0.016f,  20f, -10f,  42f,  26f, -22f, -32f, -28f,  24f,  34f,  16f),
+                SimplePose(1.00f,  0.00f,  0.004f,   4f,  -2f,  -8f,  12f, -36f, -34f, -10f,  10f,  14f,  12f),
+            )
+            else -> listOf(
+                SimplePose(0.00f, 0.00f,  0.000f,   2f,  -2f,  -8f,   8f, -16f, -14f,  -4f,   4f,   6f,   6f),
+                SimplePose(0.50f, 0.01f, -0.012f,  12f,  -8f, -42f,  24f, -48f, -32f, -22f,  18f,  24f,  20f),
+                SimplePose(1.00f, 0.00f,  0.000f,   2f,  -2f,  -8f,   8f, -16f, -14f,  -4f,   4f,   6f,   6f),
+            )
+        }
+    }
+
+    internal data class SimplePose(
         val frac: Float,
         val hipDx: Float,
         val hipDy: Float,
@@ -967,6 +1023,8 @@ object MotionAnalysisEngine {
         val lThighDeg: Float,
         val rShinDeg: Float,
         val lShinDeg: Float,
+        val facingScaleX: Float = 1f,
+        val hipRotDeg: Float = 0f,
     )
 
     private fun buildPoseKeyframesFromArc(
@@ -1007,7 +1065,16 @@ object MotionAnalysisEngine {
                     )
                 )
                 tr = when (bone.id) {
-                    hipsId -> tr.copy(localX = tr.localX + bp.hipDx * dir, localY = tr.localY + bp.hipDy)
+                    hipsId -> tr.copy(
+                        localX = tr.localX + bp.hipDx * dir,
+                        localY = tr.localY + bp.hipDy,
+                        localRotationDeg = SkeletonEngine.wrapIntoConstraintRange(
+                            tr.localRotationDeg + bp.hipRotDeg * dir,
+                            bone.constraint.minRotationDeg,
+                            bone.constraint.maxRotationDeg,
+                        ),
+                        scaleX = (tr.scaleX * bp.facingScaleX).coerceIn(0.2f, 2f),
+                    )
                     spineId -> rot(bp.spineDeg)
                     headId -> rot(bp.headDeg)
                     rArmId -> rot(bp.rArmDeg)

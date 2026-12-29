@@ -83,13 +83,33 @@ internal class ArtistExecContext(
     var activeGradientStyle: com.example.data.model.GradientStyle = editorContext.activeGradientStyle,
     var activeGradientEndColorArgb: Long = editorContext.activeGradientEndColorArgb,
 ) {
-    fun resolveLayerIndex(name: String): Int =
-        if (name.isNotBlank()) {
+    fun resolveLayerIndex(
+        name: String,
+        layerId: String = "",
+        purpose: String = "",
+        role: String = "",
+        characterOrObject: String = "",
+    ): Int {
+        val reused = AnimationTaskManager.findReusableLayer(
+            project = project,
+            task = task,
+            requestedLayerId = layerId,
+            requestedName = name,
+            purpose = purpose,
+            role = role,
+            characterOrObject = characterOrObject,
+        )
+        if (reused != null) {
+            val foundIdx = project.layers.indexOfFirst { it.id == reused.id }
+            if (foundIdx >= 0) return foundIdx
+        }
+        return if (name.isNotBlank()) {
             project.layers.indexOfFirst { it.name.equals(name.trim(), ignoreCase = true) }
                 .takeIf { it >= 0 } ?: activeLayerIdx
         } else {
             activeLayerIdx
         }.coerceIn(0, (project.layers.size - 1).coerceAtLeast(0))
+    }
 
     fun replaceLayer(idx: Int, next: LayerData) {
         if (idx !in project.layers.indices) return
@@ -108,25 +128,64 @@ internal class ArtistExecContext(
         return created.id
     }
 
-    fun findOrCreateLayer(name: String, role: String = ""): Int {
+    fun findOrCreateLayer(
+        name: String,
+        role: String = "",
+        layerId: String = "",
+        purpose: String = "",
+        characterOrObject: String = "",
+        taskId: String = "",
+        allowIndependentCreate: Boolean = false,
+    ): Int {
         val clean = name.trim().ifBlank { task.currentStage?.targetLayerName ?: "AI Layer" }
-        val existingIdx = project.layers.indexOfFirst { it.name.equals(clean, ignoreCase = true) }
-        if (existingIdx >= 0) return existingIdx
+        val existingLayer = AnimationTaskManager.findReusableLayer(
+            project = project,
+            task = task,
+            requestedLayerId = layerId,
+            requestedName = clean,
+            purpose = purpose,
+            role = role,
+            characterOrObject = characterOrObject,
+            allowIndependentCreate = allowIndependentCreate,
+        )
+        if (existingLayer != null) {
+            val existingIdx = project.layers.indexOfFirst { it.id == existingLayer.id }
+            if (existingIdx >= 0) {
+                affectedLayerIds.add(existingLayer.id)
+                task = AnimationTaskManager.registerLayer(
+                    task = task,
+                    layer = existingLayer,
+                    orderIndex = existingIdx,
+                    frameCount = project.frameCount,
+                    purpose = purpose,
+                    role = role,
+                    characterOrObject = characterOrObject,
+                    taskId = taskId,
+                    isNewlyCreated = false,
+                )
+                return existingIdx
+            }
+        }
         val created = LayerData(
             name = clean.take(28),
             frames = List(project.frameCount.coerceAtLeast(1)) { FrameData() },
         )
         project = project.copy(layers = project.layers + created)
+        val newIdx = project.layers.lastIndex
         createdLayerIds.add(created.id)
         affectedLayerIds.add(created.id)
-        val reg = task.layerRegistry.toMutableMap()
-        reg[clean] = created.id
-        if (role.isNotBlank()) reg[role.uppercase()] = created.id
-        task = task.copy(
-            layerRegistry = reg,
-            aiAuthoredLayerIds = task.aiAuthoredLayerIds + created.id,
+        task = AnimationTaskManager.registerLayer(
+            task = task,
+            layer = created,
+            orderIndex = newIdx,
+            frameCount = project.frameCount,
+            purpose = purpose,
+            role = role,
+            characterOrObject = characterOrObject,
+            taskId = taskId,
+            isNewlyCreated = true,
         )
-        return project.layers.lastIndex
+        return newIdx
     }
 }
 
@@ -583,7 +642,7 @@ internal object AiArtistExtendedToolOps {
                 val fps = if (call.fps in 4..30) call.fps else ctx.project.fps
                 val bg = AiArtistNativeToolExecutor.parseNamedOrHexColor(call.colorHex.ifBlank { call.gradientBottomHex }) ?: ctx.project.backgroundColorArgb
                 val trFrames = if (call.durationFrames > 0) call.durationFrames.coerceIn(1, 24) else 4
-                runCatching { SceneTransition.valueOf(call.transition.uppercase()) }.getOrNull()?.let { tr ->
+                runCatching { SceneTransition.valueOf(call.transition.uppercase(java.util.Locale.ROOT)) }.getOrNull()?.let { tr ->
                     ctx.project = ctx.project.updateSceneTransition(ctx.project.activeSceneIndex, tr, trFrames)
                 }
                 ctx.project = ctx.project.addScene(name, fCount, fps, bg, call.copyBg)

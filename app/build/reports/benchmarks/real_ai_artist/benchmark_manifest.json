@@ -1,27 +1,11 @@
 {
-  "benchmark_directory": "app/build/reports/benchmarks/real_ai_artist/",
   "status": "BLOCKED_NO_LIVE_MODEL_ACCESS_IN_CONTAINER",
-  "date": "2026-12-29",
-  "firebase_project_id": "deft-gearbox-487419-i1",
-  "firebase_config_present": true,
   "model_requests_executed": 0,
   "vision_inspections_executed": 0,
-  "blockers": [
-    "No Android emulator, physical device, or ADB available in build container to run Firebase AI Logic with Play Services & App Check debug token.",
-    "No external AI provider API keys configured in container environment (OPENAI_API_KEY, ANTHROPIC_API_KEY, OPENROUTER_API_KEY, OPENROUTER_TEST_API_KEY, NVIDIA_API_KEY, NVIDIA_TEST_API_KEY all unset)."
-  ],
-  "procedural_outputs_kept_separate_at": "app/build/reports/benchmarks/",
-  "prepared_briefs": {
-    "section_4_character": "Create an original, high-quality modern anime action character: young adult male warrior, athletic proportions, distinctive silver layered hair, detailed expressive eyes, dark layered combat outfit, red accent accessories, detailed gloves and boots, sword attached to waist, confident action-ready pose, cel shading, highlights, shadows.",
-    "section_5_self_correction": "Inspect the rendered character PNG and apply targeted non-destructive corrections to facial proportions, hands/fingers, limb connections, hair volume, broken outlines, clothing folds, color consistency, and cel shadows/highlights without redrawing unrelated artwork.",
-    "section_6_model_sheet": "Generate Front, 3/4, Side, and Back turnaround views, 3 facial expressions, and 3 poses using the same registered CharacterIdentity.",
-    "section_7_animations": [
-      "WALK (12-frame looping walk cycle with foot contacts)",
-      "ATTACK (7-beat two-character fighting sequence)",
-      "JUMP / LAND (anticipation, takeoff, apex, landing)",
-      "TURN / FALL / CUSTOM (procedural bone pose keyframes)"
-    ]
-  },
-  "artifacts_exported_real_ai": [],
-  "errors_and_limitations": "Live model-driven artistic quality, vision self-correction, and physical Android GPU/memory profiling remain unverified until executed on a device/emulator or with live API credentials."
+  "reason": "Zero AI API keys, no Android emulator/ADB, and no FIREBASE_APPCHECK_DEBUG_TOKEN in this build container.",
+  "procedural_outputs_separated_at": "app/build/reports/benchmarks/",
+  "prior_live_runs_documented_in_todo_md": [
+    "NVIDIA NIM (text/tool calling; vision unstable due to HTTP 503 / timeout)",
+    "OpenRouter (text/tool calling + live vision verified in prior session)"
+  ]
 }

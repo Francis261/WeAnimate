@@ -37,6 +37,8 @@ import com.example.ai.artist.AiPlaybackCommand
 import com.example.ai.artist.AiQcGatePolicy
 import com.example.ai.artist.AiStudioInspector
 import com.example.ai.artist.AiToolEditorContext
+import com.example.ai.artist.AnimationTaskManager
+import com.example.ai.artist.AnimationTaskStatus
 import com.example.ai.artist.ArtistInspectionRequest
 import com.example.ai.artist.ArtistPendingConfirmation
 import com.example.ai.artist.ArtistRoutingDecision
@@ -693,16 +695,22 @@ fun EditorViewModel.startAutonomousAiArtist(
             val stages = plan.stages.mapIndexed { idx, st ->
                 if (idx == 0) st.copy(status = ArtistStageStatus.IN_PROGRESS) else st
             }
-            task = task.copy(
+            val initialAnimTasks = AnimationTaskManager.buildInitialAnimationTasks(stages, projNow)
+            val seededTask = task.copy(
                 mainObjective = plan.mainObjective,
                 styleNotes = plan.styleNotes,
                 paletteHexes = plan.paletteHexes,
                 completionCriteria = plan.completionCriteria,
                 stages = stages,
                 activeStageIndex = 0,
+                animationTasks = initialAnimTasks,
+                activeFrameIndex = frameIdx,
+                projectRevision = stateNow.revision.toLong(),
                 lastOperation = stages.firstOrNull()?.title ?: "Beginning artwork",
                 decisions = listOf(plan.summary),
             )
+            val (reconciledSeed, _) = AnimationTaskManager.reconcile(seededTask, projNow, stateNow.revision.toLong())
+            task = reconciledSeed
             persistArtistTask(task)
             _uiState.update {
                 it.copy(
@@ -1024,33 +1032,28 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
 
             val stBefore = _uiState.value
             val projBefore = stBefore.project ?: break
+            val revisionBeforeCall = stBefore.revision.toLong()
             val frameIdx = stBefore.currentFrameIndex.coerceIn(0, (projBefore.frameCount - 1).coerceAtLeast(0))
-            val stage = task.currentStage ?: break
-
-            val inspLabel = when (nextInspect.mode) {
-                ArtistViewportMode.ZOOM_REGION -> "Zoom"
-                ArtistViewportMode.SINGLE_LAYER -> nextInspect.layerName.take(8).ifBlank { "Layer" }
-                ArtistViewportMode.FULL_CANVAS -> "Full"
-                ArtistViewportMode.SILHOUETTE -> "Silhouette"
-                ArtistViewportMode.LINE_ART -> "LineArt"
-                ArtistViewportMode.COLOR_PASS -> "Color"
-                ArtistViewportMode.CHARACTER_ONLY -> "Char"
-                ArtistViewportMode.MOTION_PATH -> "Motion"
-                ArtistViewportMode.CONTACT_SHEET -> "Sheet"
-                ArtistViewportMode.LOOP_SEAM -> "Seam"
-            }
+            val prepared = prepareArtistStepContext(
+                task = task,
+                project = projBefore,
+                state = stBefore,
+                frameIdx = frameIdx,
+                requestedInspect = nextInspect,
+                extraObservation = listOf(pendingReviewObservation, pendingFallbackObservation).filter { it.isNotBlank() }.joinToString("\n"),
+            ) ?: break
+            task = prepared.task
+            val stage = prepared.stage
+            val effectiveInspect = prepared.effectiveInspect
+            val inspLabel = prepared.inspLabel
+            if (prepared.shouldPersistTask) persistArtistTask(task)
 
             val beforeBmp = withContext(Dispatchers.Default) {
-                AiStudioInspector.renderInspectionBitmap(projBefore, frameIdx, nextInspect)
+                AiStudioInspector.renderInspectionBitmap(projBefore, frameIdx, effectiveInspect)
             }
             val visionPath = withContext(Dispatchers.IO) {
                 AiStudioInspector.saveVisionPreview(beforeBmp, memDir)
             }
-            task = task.copy(
-                lastOperation = "Inspecting $inspLabel & executing \"${stage.title}\"…",
-                lastInspectionMode = nextInspect.mode,
-                lastInspectionLabel = inspLabel,
-            )
             _uiState.update {
                 it.copy(
                     aiThinkingLabel = task.lastOperation,
@@ -1061,24 +1064,9 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                 )
             }
 
-            val studioSnap = AiStudioInspector.buildStudioSnapshot(
-                project = projBefore,
-                currentFrameIndex = frameIdx,
-                activeLayerIndex = stBefore.activeLayerIndex,
-                activeTool = stBefore.activeTool,
-                brushColorArgb = stBefore.brushColorArgb,
-                brushSizeNorm = stBefore.brushSizeNorm,
-                selectedElementCount = currentSelectionIds(stBefore).size,
-                symbols = stBefore.symbols,
-            )
-            val memorySummary = AiArtistWorkingMemory.buildCompactSummary(task)
-            val extraObs = listOf(pendingReviewObservation, pendingFallbackObservation).filter { it.isNotBlank() }.joinToString("\n")
-            val stageGoal = buildString {
-                append("Stage ${task.activeStageIndex + 1}/${task.stages.size}: ${stage.title} (layer=\"${stage.targetLayerName}\", role=${stage.layerRole.name}). Goal: ${stage.goal}")
-                if (extraObs.isNotBlank()) {
-                    append("\nRecent feedback: $extraObs")
-                }
-            }
+            val studioSnap = prepared.studioSnap
+            val memorySummary = prepared.memorySummary
+            val stageGoal = prepared.stageGoal
             val visionBmpToSend = pendingReviewContactBmp ?: beforeBmp
             pendingReviewObservation = ""
             pendingFallbackObservation = ""
@@ -1128,7 +1116,11 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                     consecutiveFailures = 0
                     continue
                 }
-                task = task.copy(
+                // Reconcile against live project state before retrying after error/timeout so
+                // already-created layers or user edits are preserved and never duplicated.
+                val liveProjOnErr = _uiState.value.project ?: projBefore
+                val (reconciledErrTask, _) = AnimationTaskManager.reconcile(task, liveProjOnErr, _uiState.value.revision.toLong())
+                task = reconciledErrTask.copy(
                     lastError = "Recovering: $errMsg",
                     recoveryAttempts = task.recoveryAttempts + 1,
                 )
@@ -1177,8 +1169,14 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                 break
             }
 
-            // Checkpoint before mutating the real editable document.
-            val latestProj = _uiState.value.project ?: projBefore
+            // Checkpoint before mutating the real editable document & reconcile against any newer revision.
+            val stLatest = _uiState.value
+            val latestProj = stLatest.project ?: projBefore
+            if (stLatest.revision.toLong() > revisionBeforeCall) {
+                val (reconciledAfterFlight, flightReport) = AnimationTaskManager.reconcile(task, latestProj, stLatest.revision.toLong())
+                task = reconciledAfterFlight
+                Log.i(ARTIST_TAG, "Reconciled mid-flight project change: ${flightReport.toSummaryLine()}")
+            }
             if (AiArtistRuntime.checkpoints.size >= 16) AiArtistRuntime.checkpoints.removeFirst()
             AiArtistRuntime.checkpoints.addLast(latestProj)
 
@@ -1195,7 +1193,7 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             val execCtx = buildAiToolEditorContext(latestProj, frameIdx, liveSamplerBmp = beforeBmp)
             var workingProj = latestProj
             var workingTask = task
-            var workingActiveLayer = _uiState.value.activeLayerIndex
+            var workingActiveLayer = stLatest.activeLayerIndex
             var totalElementsAdded = 0
             var totalSkipped = 0
             val aggApplied = mutableListOf<String>()
@@ -1543,27 +1541,36 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                 else -> stepResp.observation.take(80).ifBlank { "Evaluating canvas…" }
             }
 
-            nextTask = nextTask.copy(
-                stages = updatedStages,
-                activeStageIndex = nextStageIdx,
-                iterationCount = nextTask.iterationCount + 1,
-                activeModelLabel = stepResp.modelLabel.ifBlank { nextTask.activeModelLabel },
-                lastOperation = opSummary,
-                lastCritique = stepResp.critique,
-                lastError = if (pauseForManualReview) gate.reason else exec.errors.firstOrNull(),
-                pendingUserNotes = emptyList(),
-                decisions = (nextTask.decisions + listOfNotNull(stepResp.decisionNote.takeIf { it.isNotBlank() })).takeLast(12),
-                identifiedIssues = (if (stepResp.detectedIssues.isNotEmpty()) stepResp.detectedIssues else nextTask.identifiedIssues)
-                    .plus(qcMessages)
-                    .plus(sparseWarnings)
-                    .distinct()
-                    .takeLast(8),
-                correctionsApplied = (nextTask.correctionsApplied + listOfNotNull(stepResp.correctionsNote.takeIf { it.isNotBlank() })).takeLast(12),
-                lastQcDocumentRevision = currentDocRevision,
-                awaitingConfirmation = pendingConfirm,
-                isPaused = pauseForManualReview || nextTask.isPaused,
-                isCompleted = finished,
+            val (reconciledAfterStep, _) = AnimationTaskManager.reconcile(
+                task = nextTask.copy(
+                    stages = updatedStages,
+                    activeStageIndex = nextStageIdx,
+                    iterationCount = nextTask.iterationCount + 1,
+                    activeModelLabel = stepResp.modelLabel.ifBlank { nextTask.activeModelLabel },
+                    lastOperation = opSummary,
+                    lastCritique = stepResp.critique,
+                    lastError = if (pauseForManualReview) gate.reason else exec.errors.firstOrNull(),
+                    pendingUserNotes = emptyList(),
+                    decisions = (nextTask.decisions + listOfNotNull(stepResp.decisionNote.takeIf { it.isNotBlank() })).takeLast(12),
+                    identifiedIssues = (if (stepResp.detectedIssues.isNotEmpty()) stepResp.detectedIssues else nextTask.identifiedIssues)
+                        .plus(qcMessages)
+                        .plus(sparseWarnings)
+                        .distinct()
+                        .takeLast(8),
+                    correctionsApplied = (nextTask.correctionsApplied + listOfNotNull(stepResp.correctionsNote.takeIf { it.isNotBlank() })).takeLast(12),
+                    lastQcDocumentRevision = currentDocRevision,
+                    awaitingConfirmation = pendingConfirm,
+                    isPaused = pauseForManualReview || nextTask.isPaused,
+                    isCompleted = finished,
+                ),
+                project = projectForInspect,
+                currentRevision = currentDocRevision,
             )
+            nextTask = if (canAdvanceStage) {
+                AnimationTaskManager.updateTaskStatus(reconciledAfterStep, curStage.id, AnimationTaskStatus.COMPLETED)
+            } else {
+                reconciledAfterStep
+            }
 
             persistArtistTask(nextTask)
 
@@ -1871,6 +1878,98 @@ internal fun EditorViewModel.generateUnifiedAiAnimatic(
             }
         }
     }
+}
+
+private data class PreparedArtistStepContext(
+    val task: ArtistTaskState,
+    val stage: com.example.ai.artist.ArtistStage,
+    val effectiveInspect: ArtistInspectionRequest,
+    val inspLabel: String,
+    val studioSnap: com.example.ai.artist.StudioStateSnapshot,
+    val memorySummary: String,
+    val stageGoal: String,
+    val shouldPersistTask: Boolean,
+)
+
+private fun EditorViewModel.prepareArtistStepContext(
+    task: ArtistTaskState,
+    project: ProjectData,
+    state: com.example.viewmodel.EditorUiState,
+    frameIdx: Int,
+    requestedInspect: ArtistInspectionRequest,
+    extraObservation: String,
+): PreparedArtistStepContext? {
+    val (reconciledBefore, reconReport) = AnimationTaskManager.reconcile(task, project, state.revision.toLong())
+    val updated = reconciledBefore.copy(activeFrameIndex = frameIdx)
+    val stage = updated.currentStage ?: return null
+    val nextActionTask = AnimationTaskManager.nextActionableTask(updated)
+    val effectiveInspect = if (frameIdx > 0 && requestedInspect.mode == ArtistViewportMode.FULL_CANVAS) {
+        requestedInspect.copy(
+            mode = ArtistViewportMode.ONION_SKIN,
+            layerName = nextActionTask?.layerId?.takeIf { it.isNotBlank() }
+                ?: nextActionTask?.layerName.orEmpty(),
+            reason = "Previous-frame continuity",
+        )
+    } else {
+        requestedInspect
+    }
+    val inspLabel = when (effectiveInspect.mode) {
+        ArtistViewportMode.ZOOM_REGION -> "Zoom"
+        ArtistViewportMode.SINGLE_LAYER -> effectiveInspect.layerName.take(8).ifBlank { "Layer" }
+        ArtistViewportMode.FULL_CANVAS -> "Full"
+        ArtistViewportMode.SILHOUETTE -> "Silhouette"
+        ArtistViewportMode.LINE_ART -> "LineArt"
+        ArtistViewportMode.COLOR_PASS -> "Color"
+        ArtistViewportMode.CHARACTER_ONLY -> "Char"
+        ArtistViewportMode.MOTION_PATH -> "Motion"
+        ArtistViewportMode.CONTACT_SHEET -> "Sheet"
+        ArtistViewportMode.LOOP_SEAM -> "Seam"
+        ArtistViewportMode.ONION_SKIN -> "Onion"
+    }
+    val progressText = AnimationTaskManager.formatProgressLabel(updated, project)
+    val readyTask = updated.copy(
+        lastProgressLabel = progressText,
+        lastOperation = "$progressText · Inspecting $inspLabel…",
+        lastInspectionMode = effectiveInspect.mode,
+        lastInspectionLabel = inspLabel,
+    )
+    val studioSnap = AiStudioInspector.buildStudioSnapshot(
+        project = project,
+        currentFrameIndex = frameIdx,
+        activeLayerIndex = state.activeLayerIndex,
+        activeTool = state.activeTool,
+        brushColorArgb = state.brushColorArgb,
+        brushSizeNorm = state.brushSizeNorm,
+        selectedElementCount = currentSelectionIds(state).size,
+        symbols = state.symbols,
+        activeLayerId = nextActionTask?.layerId?.takeIf { it.isNotBlank() } ?: readyTask.activeLayerId,
+        layerEntries = readyTask.layerEntries,
+    )
+    val memorySummary = AiArtistWorkingMemory.buildCompactSummary(readyTask)
+    val stageGoal = buildString {
+        append("Stage ${readyTask.activeStageIndex + 1}/${readyTask.stages.size}: ${stage.title} (layer=\"${stage.targetLayerName}\", role=${stage.layerRole.name}). Goal: ${stage.goal}")
+        if (nextActionTask != null) {
+            val reqId = if (nextActionTask.layerId.isNotBlank()) "layerId=\"${nextActionTask.layerId}\"" else "create once then reuse returned layerId"
+            val nextF = nextActionTask.nextIncompleteFrame?.let { "F${it + 1}" } ?: "review"
+            append("\nACTIVE_TASK: \"${nextActionTask.title}\" ($reqId, status=${nextActionTask.status.name}, nextFrame=$nextF/${nextActionTask.totalPlannedFrames}). Stay on this task & layer until finished.")
+        }
+        if (studioSnap.previousFrameSummary.isNotBlank()) {
+            append("\nCONTINUITY_REF: ${studioSnap.previousFrameSummary}")
+        }
+        if (extraObservation.isNotBlank()) {
+            append("\nRecent feedback: $extraObservation")
+        }
+    }
+    return PreparedArtistStepContext(
+        task = readyTask,
+        stage = stage,
+        effectiveInspect = effectiveInspect,
+        inspLabel = inspLabel,
+        studioSnap = studioSnap,
+        memorySummary = memorySummary,
+        stageGoal = stageGoal,
+        shouldPersistTask = reconReport.hasIssues || reconReport.discoveredProjectLayers.isNotEmpty(),
+    )
 }
 
 private fun EditorViewModel.persistArtistTask(task: ArtistTaskState) {

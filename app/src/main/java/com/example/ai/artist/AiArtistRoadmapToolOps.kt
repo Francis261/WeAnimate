@@ -124,7 +124,7 @@ internal object AiArtistRoadmapToolOps {
             }
 
             ArtistNativeToolKind.CREATE_ANIMATION_CLIP -> {
-                val action = runCatching { ClipActionType.valueOf(call.clipActionType.uppercase()) }
+                val action = runCatching { ClipActionType.valueOf(call.clipActionType.uppercase(java.util.Locale.ROOT)) }
                     .getOrDefault(ClipActionType.CUSTOM)
                 val sk = ctx.project.skeletons.firstOrNull()
                 val defaultDur = when (action) {
@@ -161,11 +161,13 @@ internal object AiArtistRoadmapToolOps {
                 }
                 var poseCount = 0
                 val updatedSkeletons = if (sk != null) {
+                    val choreographyText = listOf(call.clipName, call.reason).filter { it.isNotBlank() }.joinToString(" ")
                     val actionKeys = MotionAnalysisEngine.generateActionPoseKeyframes(
                         actionType = action,
                         skeleton = sk,
                         startFrame = clip.startFrame,
                         frameCount = (clip.endFrame - clip.startFrame + 1).coerceAtLeast(4),
+                        choreography = choreographyText,
                     )
                     poseCount = actionKeys.size
                     if (actionKeys.isNotEmpty()) {

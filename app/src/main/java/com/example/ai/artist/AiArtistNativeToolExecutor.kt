@@ -138,29 +138,44 @@ object AiArtistNativeToolExecutor {
                 )
                 continue
             }
-            if (call.tool == ArtistNativeToolKind.DRAW_ELEMENTS ||
-                call.tool == ArtistNativeToolKind.ADD_PARTICLES ||
-                call.tool == ArtistNativeToolKind.ADD_ACTION_BURST
-            ) {
-                val sig = if (call.operationId.isNotBlank()) {
-                    "op:${call.operationId}"
-                } else {
-                    AiArtistWorkingMemory.computeOpSignature("$activeStageId:F$fi", call)
-                }
-                if (sig in ctx.task.executedOpSignatures) {
+            val isIdempotentTool = call.tool in setOf(
+                ArtistNativeToolKind.CREATE_LAYER,
+                ArtistNativeToolKind.DRAW_ELEMENTS,
+                ArtistNativeToolKind.ADD_PARTICLES,
+                ArtistNativeToolKind.ADD_ACTION_BURST,
+                ArtistNativeToolKind.CREATE_PRODUCTION,
+            )
+            val opSig = if (call.operationId.isNotBlank()) {
+                "op:${call.operationId}"
+            } else {
+                AiArtistWorkingMemory.computeOpSignature("$activeStageId:F$fi", call)
+            }
+            if (isIdempotentTool) {
+                val priorOp = AnimationTaskManager.findCompletedOperation(ctx.task, call.operationId, if (call.tool == ArtistNativeToolKind.CREATE_LAYER && call.operationId.isBlank()) "" else opSig)
+                val alreadyExecutedSig = call.tool != ArtistNativeToolKind.CREATE_LAYER && opSig in ctx.task.executedOpSignatures
+                if (priorOp != null || alreadyExecutedSig) {
+                    val existingReturnedId = priorOp?.returnedLayerId.orEmpty()
+                    if (existingReturnedId.isNotBlank()) {
+                        val existingIdx = ctx.project.layers.indexOfFirst { it.id == existingReturnedId }
+                        if (existingIdx >= 0) {
+                            ctx.activeLayerIdx = existingIdx
+                            ctx.task = ctx.task.copy(activeLayerId = existingReturnedId)
+                        }
+                    }
                     skippedDuplicates++
                     ctx.opResults.add(
                         DrawingOpResult(
                             operationId = opId,
                             tool = call.tool,
                             status = DrawingOpStatus.SKIPPED_DUPLICATE,
-                            summary = "Skipped duplicate operation",
+                            affectedLayerIds = listOfNotNull(existingReturnedId.takeIf { it.isNotBlank() }),
+                            affectedFrameIndices = listOf(fi),
+                            summary = "Skipped duplicate operation (idempotent)",
                             warnings = validation.warnings,
                         )
                     )
                     continue
                 }
-                ctx.task = ctx.task.copy(executedOpSignatures = ctx.task.executedOpSignatures + sig)
             }
             val appliedBefore = ctx.applied.size
             val errorsBefore = ctx.errors.size
@@ -171,25 +186,55 @@ object AiArtistNativeToolExecutor {
             when (call.tool) {
                 ArtistNativeToolKind.CREATE_LAYER -> {
                     val name = call.layerName.ifBlank { ctx.task.currentStage?.targetLayerName ?: "AI Layer" }
-                    val idx = ctx.findOrCreateLayer(name, call.layerRole)
+                    val beforeCount = ctx.project.layers.size
+                    val idx = ctx.findOrCreateLayer(
+                        name = name,
+                        role = call.layerRole,
+                        layerId = call.layerId,
+                        purpose = call.layerPurpose,
+                        characterOrObject = call.characterId,
+                        taskId = call.taskId,
+                    )
                     val layer = applyLayerFlags(ctx.project.layers[idx], call)
                     ctx.replaceLayer(idx, layer)
                     ctx.activeLayerIdx = idx
-                    ctx.applied.add("Created/selected layer \"${layer.name}\"")
+                    ctx.task = AnimationTaskManager.registerLayer(
+                        task = ctx.task,
+                        layer = layer,
+                        orderIndex = idx,
+                        frameCount = ctx.project.frameCount,
+                        purpose = call.layerPurpose,
+                        role = call.layerRole,
+                        characterOrObject = call.characterId,
+                        taskId = call.taskId,
+                        isNewlyCreated = ctx.project.layers.size > beforeCount,
+                    )
+                    val verb = if (ctx.project.layers.size > beforeCount) "Created" else "Reused"
+                    ctx.applied.add("$verb layer \"${layer.name}\" (id=${layer.id})")
                 }
 
                 ArtistNativeToolKind.SELECT_LAYER -> {
-                    val idx = ctx.project.layers.indexOfFirst { it.name.equals(call.layerName.trim(), ignoreCase = true) }
-                    if (idx >= 0) {
+                    val target = AnimationTaskManager.findReusableLayer(
+                        project = ctx.project,
+                        task = ctx.task,
+                        requestedLayerId = call.layerId,
+                        requestedName = call.layerName,
+                        purpose = call.layerPurpose,
+                        role = call.layerRole,
+                        characterOrObject = call.characterId,
+                    )
+                    val idx = target?.let { t -> ctx.project.layers.indexOfFirst { it.id == t.id } } ?: -1
+                    if (idx >= 0 && target != null) {
                         ctx.activeLayerIdx = idx
-                        ctx.applied.add("Selected layer \"${ctx.project.layers[idx].name}\"")
+                        ctx.task = ctx.task.copy(activeLayerId = target.id)
+                        ctx.applied.add("Selected layer \"${target.name}\" (id=${target.id})")
                     } else {
-                        ctx.errors.add("Layer \"${call.layerName}\" not found")
+                        ctx.errors.add("Layer \"${call.layerId.ifBlank { call.layerName }}\" not found")
                     }
                 }
 
                 ArtistNativeToolKind.SET_LAYER_PROPS -> {
-                    val idx = ctx.resolveLayerIndex(call.layerName)
+                    val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                     val target = ctx.project.layers.getOrNull(idx)
                     if (target != null) {
                         val next = applyLayerFlags(target, call)
@@ -206,7 +251,7 @@ object AiArtistNativeToolExecutor {
                 }
 
                 ArtistNativeToolKind.CLEAR_LAYER -> {
-                    val idx = ctx.resolveLayerIndex(call.layerName)
+                    val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                     val target = ctx.project.layers.getOrNull(idx) ?: continue
                     val hasContent = target.frames.getOrNull(fi)?.elements?.isNotEmpty() == true
                     val isUserLayer = target.id !in ctx.task.aiAuthoredLayerIds
@@ -269,10 +314,22 @@ object AiArtistNativeToolExecutor {
                 ArtistNativeToolKind.DRAW_ELEMENTS -> {
                     if (call.elements.isEmpty()) continue
                     val targetName = call.layerName.ifBlank { ctx.project.layers.getOrNull(ctx.activeLayerIdx)?.name ?: "AI Layer" }
-                    val isNewStaticProp = call.layerName.isNotBlank() &&
-                        ctx.project.layers.none { it.name.equals(targetName.trim(), ignoreCase = true) } &&
+                    val existingMatch = AnimationTaskManager.findReusableLayer(
+                        project = ctx.project,
+                        task = ctx.task,
+                        requestedLayerId = call.layerId,
+                        requestedName = call.layerName,
+                        purpose = call.layerPurpose,
+                        role = call.layerRole,
+                        characterOrObject = call.characterId,
+                    )
+                    val isNewStaticProp = existingMatch == null &&
+                        call.layerId.isBlank() &&
+                        call.layerName.isNotBlank() &&
                         AiArtistQualityPolicy.isStaticPropOrBackdropLayer(targetName)
-                    val targetIdx = if (isNewStaticProp) {
+                    val targetIdx = if (existingMatch != null) {
+                        ctx.project.layers.indexOfFirst { it.id == existingMatch.id }
+                    } else if (isNewStaticProp) {
                         val created = LayerData(
                             name = targetName.trim().take(28),
                             frames = List(ctx.project.frameCount.coerceAtLeast(1)) { FrameData() },
@@ -284,15 +341,36 @@ object AiArtistNativeToolExecutor {
                         ctx.project = ctx.project.copy(layers = nextLayers)
                         ctx.createdLayerIds.add(created.id)
                         ctx.affectedLayerIds.add(created.id)
-                        ctx.task = ctx.task.copy(aiAuthoredLayerIds = ctx.task.aiAuthoredLayerIds + created.id)
+                        ctx.task = AnimationTaskManager.registerLayer(
+                            task = ctx.task,
+                            layer = created,
+                            orderIndex = insertIdx,
+                            frameCount = ctx.project.frameCount,
+                            purpose = call.layerPurpose,
+                            role = call.layerRole,
+                            characterOrObject = call.characterId,
+                            taskId = call.taskId,
+                            isNewlyCreated = true,
+                        )
                         insertIdx
-                    } else if (call.layerName.isNotBlank()) {
-                        ctx.findOrCreateLayer(call.layerName, call.layerRole)
+                    } else if (call.layerName.isNotBlank() || call.layerId.isNotBlank()) {
+                        ctx.findOrCreateLayer(
+                            name = targetName,
+                            role = call.layerRole,
+                            layerId = call.layerId,
+                            purpose = call.layerPurpose,
+                            characterOrObject = call.characterId,
+                            taskId = call.taskId,
+                        )
                     } else {
                         ctx.activeLayerIdx
                     }
-                    ctx.activeLayerIdx = targetIdx
-                    val targetLayer = ctx.project.layers[targetIdx]
+                    ctx.activeLayerIdx = targetIdx.coerceIn(0, (ctx.project.layers.size - 1).coerceAtLeast(0))
+                    val targetLayer = ctx.project.layers[ctx.activeLayerIdx]
+                    if (targetLayer.isLocked) {
+                        ctx.errors.add("Cannot draw on locked layer \"${targetLayer.name}\" (id=${targetLayer.id})")
+                        continue
+                    }
                     val converted = call.elements.mapNotNull { spec ->
                         val base = toNativeStrokeElement(spec) ?: return@mapNotNull null
                         val tagId = ctx.ensureTrackerTag(spec.trackerTagName)
@@ -311,20 +389,29 @@ object AiArtistNativeToolExecutor {
                             addedIds.addAll(els.map { it.id })
                             frames[tIdx] = cur.copy(elements = cur.elements + els)
                         }
-                        ctx.replaceLayer(targetIdx, targetLayer.copy(frames = frames))
+                        val updatedLayer = targetLayer.copy(frames = frames)
+                        ctx.replaceLayer(ctx.activeLayerIdx, updatedLayer)
                         ctx.elementsAdded += converted.size
                         ctx.createdElementIds.addAll(addedIds)
                         ctx.affectedLayerIds.add(targetLayer.id)
+                        ctx.affectedFrameIndices.addAll(targetFrames)
                         ctx.task = ctx.task.copy(
                             aiAuthoredElementIds = ctx.task.aiAuthoredElementIds + addedIds,
                         )
+                        ctx.task = AnimationTaskManager.recordFrameWork(
+                            task = ctx.task,
+                            layer = updatedLayer,
+                            frameIndices = targetFrames,
+                            frameCount = ctx.project.frameCount,
+                            taskId = call.taskId,
+                        )
                         val spanNote = if (spanAll) "all ${frames.size}F" else "F${fi + 1}"
-                        ctx.applied.add("Drew ${converted.size} element(s) on \"${targetLayer.name}\" ($spanNote)")
+                        ctx.applied.add("Drew ${converted.size} element(s) on \"${targetLayer.name}\" (id=${targetLayer.id}, $spanNote)")
                     }
                 }
 
                 ArtistNativeToolKind.ERASE_REGION -> {
-                    val idx = ctx.resolveLayerIndex(call.layerName)
+                    val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                     val target = ctx.project.layers.getOrNull(idx) ?: continue
                     val f = target.frames.getOrNull(fi) ?: continue
                     val hasUserEls = f.elements.any { it.id !in ctx.task.aiAuthoredElementIds && elementInRegion(it, call) }
@@ -348,7 +435,7 @@ object AiArtistNativeToolExecutor {
                 }
 
                 ArtistNativeToolKind.RECOLOR_ELEMENTS -> {
-                    val idx = ctx.resolveLayerIndex(call.layerName)
+                    val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                     val target = ctx.project.layers.getOrNull(idx) ?: continue
                     val f = target.frames.getOrNull(fi) ?: continue
                     val newColor = parseHexColor(call.colorHex) ?: continue
@@ -375,7 +462,7 @@ object AiArtistNativeToolExecutor {
                 }
 
                 ArtistNativeToolKind.TRANSFORM_ELEMENTS -> {
-                    val idx = ctx.resolveLayerIndex(call.layerName)
+                    val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                     val target = ctx.project.layers.getOrNull(idx) ?: continue
                     val f = target.frames.getOrNull(fi) ?: continue
                     val matching = f.elements.filter { matchesTarget(it, call) }
@@ -410,7 +497,7 @@ object AiArtistNativeToolExecutor {
                 }
 
                 ArtistNativeToolKind.DELETE_ELEMENTS -> {
-                    val idx = ctx.resolveLayerIndex(call.layerName)
+                    val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                     val target = ctx.project.layers.getOrNull(idx) ?: continue
                     val f = target.frames.getOrNull(fi) ?: continue
                     val targets = f.elements.filter { matchesTarget(it, call) }
@@ -433,7 +520,7 @@ object AiArtistNativeToolExecutor {
                 }
 
                 ArtistNativeToolKind.GROUP_ELEMENTS -> {
-                    val idx = ctx.resolveLayerIndex(call.layerName)
+                    val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                     val target = ctx.project.layers.getOrNull(idx) ?: continue
                     val f = target.frames.getOrNull(fi) ?: continue
                     val gid = "grp_${(call.groupTag.ifBlank { UUID.randomUUID().toString().take(8) }).replace(" ", "_")}"
@@ -458,7 +545,7 @@ object AiArtistNativeToolExecutor {
                         ctx.project = next
                         ctx.applied.add("Trimmed $removed empty tail frame(s)")
                     } else {
-                        val idx = ctx.resolveLayerIndex(call.layerName)
+                        val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                         val target = ctx.project.layers.getOrNull(idx) ?: continue
                         val (cleaned, removed) = StrokeCleanupEngine.cleanupLayer(target, fi, smoothPasses = 2, simplifyTolerance = 0.005f)
                         ctx.replaceLayer(idx, cleaned)
@@ -467,7 +554,7 @@ object AiArtistNativeToolExecutor {
                 }
 
                 ArtistNativeToolKind.ADD_CEL_SHADE -> {
-                    val srcIdx = ctx.resolveLayerIndex(call.layerName)
+                    val srcIdx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
                     val src = ctx.project.layers.getOrNull(srcIdx) ?: continue
                     val hasStrokes = src.frames.any { f -> f.elements.any { !it.isHidden && !it.isEraser && it.points.isNotEmpty() } }
                     if (!hasStrokes || src.isBackgroundFill || AiArtistQualityPolicy.isBackdropLayerName(src.name)) {
@@ -514,19 +601,19 @@ object AiArtistNativeToolExecutor {
                         ctx.applied.add("${call.fps} FPS")
                     }
                     if (call.overlayMode.isNotBlank()) {
-                        runCatching { ScreenOverlayMode.valueOf(call.overlayMode.uppercase()) }.getOrNull()?.let {
+                        runCatching { ScreenOverlayMode.valueOf(call.overlayMode.uppercase(java.util.Locale.ROOT)) }.getOrNull()?.let {
                             ctx.project = ctx.project.copy(screenOverlay = ScreenOverlayConfig(mode = it, intensity = call.intensity.coerceIn(0.12f, 0.8f)))
                             ctx.applied.add("Overlay: ${it.label}")
                         }
                     }
                     if (call.letterbox.isNotBlank()) {
-                        runCatching { LetterboxPreset.valueOf(call.letterbox.uppercase()) }.getOrNull()?.let {
+                        runCatching { LetterboxPreset.valueOf(call.letterbox.uppercase(java.util.Locale.ROOT)) }.getOrNull()?.let {
                             ctx.project = ctx.project.copy(letterboxPreset = it)
                             ctx.applied.add("Letterbox: ${it.label}")
                         }
                     }
                     if (call.safeZone.isNotBlank()) {
-                        runCatching { SafeZoneMode.valueOf(call.safeZone.uppercase()) }.getOrNull()?.let {
+                        runCatching { SafeZoneMode.valueOf(call.safeZone.uppercase(java.util.Locale.ROOT)) }.getOrNull()?.let {
                             ctx.project = ctx.project.copy(safeZoneMode = it)
                             ctx.applied.add("SafeZone: ${it.label}")
                         }
@@ -589,10 +676,34 @@ object AiArtistNativeToolExecutor {
             }
             val newErrors = ctx.errors.drop(errorsBefore)
             val newApplied = ctx.applied.drop(appliedBefore)
+            val returnedLayerId = ctx.project.layers.getOrNull(ctx.activeLayerIdx)?.id.orEmpty()
             val opStatus = when {
                 ctx.pendingConfirm != null -> DrawingOpStatus.NEEDS_CONFIRMATION
                 newErrors.isNotEmpty() && newApplied.isEmpty() -> DrawingOpStatus.FAILED
                 else -> DrawingOpStatus.SUCCEEDED
+            }
+            if (isIdempotentTool && opStatus == DrawingOpStatus.SUCCEEDED) {
+                ctx.task = AnimationTaskManager.recordOperation(
+                    task = ctx.task,
+                    operationId = opId,
+                    signature = opSig,
+                    toolName = call.tool.name,
+                    returnedLayerId = returnedLayerId,
+                    frameIndex = fi,
+                    succeeded = true,
+                    summary = newApplied.joinToString(" · "),
+                )
+            } else if (isIdempotentTool && opStatus == DrawingOpStatus.FAILED) {
+                ctx.task = AnimationTaskManager.recordOperation(
+                    task = ctx.task,
+                    operationId = opId,
+                    signature = "",
+                    toolName = call.tool.name,
+                    returnedLayerId = returnedLayerId,
+                    frameIndex = fi,
+                    succeeded = false,
+                    summary = newErrors.joinToString("; "),
+                )
             }
             ctx.opResults.add(
                 DrawingOpResult(
@@ -602,7 +713,7 @@ object AiArtistNativeToolExecutor {
                     affectedLayerIds = if (ctx.createdLayerIds.size > createdLayersBefore) {
                         ctx.createdLayerIds.toList()
                     } else {
-                        listOfNotNull(ctx.project.layers.getOrNull(ctx.activeLayerIdx)?.id)
+                        listOfNotNull(returnedLayerId.takeIf { it.isNotBlank() })
                     },
                     affectedElementIds = if (ctx.createdElementIds.size > createdElsBefore) {
                         ctx.createdElementIds.toList().takeLast(ctx.createdElementIds.size - createdElsBefore)
@@ -611,11 +722,18 @@ object AiArtistNativeToolExecutor {
                     summary = newApplied.joinToString(" · "),
                     warnings = validation.warnings,
                     errors = newErrors,
-                    recommendedNextInspection = if (call.tool == ArtistNativeToolKind.DRAW_ELEMENTS) ArtistViewportMode.FULL_CANVAS else null,
+                    recommendedNextInspection = if (call.tool == ArtistNativeToolKind.DRAW_ELEMENTS && fi > 0) {
+                        ArtistViewportMode.ONION_SKIN
+                    } else if (call.tool == ArtistNativeToolKind.DRAW_ELEMENTS) {
+                        ArtistViewportMode.FULL_CANVAS
+                    } else null,
                 )
             )
             if (ctx.pendingConfirm != null) break
         }
+
+        val (reconciledTask, _) = AnimationTaskManager.reconcile(ctx.task, ctx.project)
+        ctx.task = reconciledTask
 
         return NativeArtistExecOutcome(
             updatedProject = ctx.project,

@@ -199,19 +199,47 @@ internal object AiArtistSceneAndPropOps {
                 }
             }
             val layerName = call.layerName.ifBlank { "AI Production" }.take(28)
-            val prodLayer = LayerData(name = layerName, frames = prodFrames)
-            ctx.project = ctx.project.copy(
-                frameCount = targetCount,
-                fps = targetFps,
-                backgroundColorArgb = bgArgb,
-                layers = resizedExisting + prodLayer,
+            val existingLayer = AnimationTaskManager.findReusableLayer(
+                project = ctx.project.copy(frameCount = targetCount, layers = resizedExisting),
+                task = ctx.task,
+                requestedLayerId = call.layerId,
+                requestedName = layerName,
+                purpose = call.layerPurpose,
+                role = call.layerRole,
+                characterOrObject = call.characterId,
             )
-            ctx.activeLayerIdx = ctx.project.layers.lastIndex
-            ctx.createdLayerIds.add(prodLayer.id)
-            ctx.affectedLayerIds.add(prodLayer.id)
-            ctx.elementsAdded += totalEls
-            ctx.task = ctx.task.copy(aiAuthoredLayerIds = ctx.task.aiAuthoredLayerIds + prodLayer.id)
-            ctx.applied.add("Built production \"$layerName\" ($targetCount F @ ${targetFps}fps, $totalEls keyed shapes)")
+            if (existingLayer != null && !existingLayer.isLocked) {
+                val exIdx = resizedExisting.indexOfFirst { it.id == existingLayer.id }
+                val updatedLayer = existingLayer.copy(frames = prodFrames)
+                val nextLayers = resizedExisting.toMutableList().apply { set(exIdx, updatedLayer) }
+                ctx.project = ctx.project.copy(
+                    frameCount = targetCount,
+                    fps = targetFps,
+                    backgroundColorArgb = bgArgb,
+                    layers = nextLayers,
+                )
+                ctx.activeLayerIdx = exIdx
+                ctx.affectedLayerIds.add(updatedLayer.id)
+                ctx.elementsAdded += totalEls
+                ctx.task = AnimationTaskManager.registerLayer(ctx.task, updatedLayer, exIdx, targetCount, call.layerPurpose, call.layerRole, call.characterId, call.taskId, isNewlyCreated = false)
+                ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, updatedLayer, prodFrames.indices, targetCount, call.taskId)
+                ctx.applied.add("Updated production \"${updatedLayer.name}\" (id=${updatedLayer.id}, $targetCount F @ ${targetFps}fps, $totalEls keyed shapes)")
+            } else {
+                val prodLayer = LayerData(name = layerName, frames = prodFrames)
+                ctx.project = ctx.project.copy(
+                    frameCount = targetCount,
+                    fps = targetFps,
+                    backgroundColorArgb = bgArgb,
+                    layers = resizedExisting + prodLayer,
+                )
+                ctx.activeLayerIdx = ctx.project.layers.lastIndex
+                ctx.createdLayerIds.add(prodLayer.id)
+                ctx.affectedLayerIds.add(prodLayer.id)
+                ctx.elementsAdded += totalEls
+                ctx.task = AnimationTaskManager.registerLayer(ctx.task, prodLayer, ctx.activeLayerIdx, targetCount, call.layerPurpose, call.layerRole, call.characterId, call.taskId, isNewlyCreated = true)
+                ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, prodLayer, prodFrames.indices, targetCount, call.taskId)
+                ctx.applied.add("Built production \"$layerName\" (id=${prodLayer.id}, $targetCount F @ ${targetFps}fps, $totalEls keyed shapes)")
+            }
             true
         }
 
@@ -291,11 +319,11 @@ internal object AiArtistSceneAndPropOps {
         ArtistNativeToolKind.GENERATE_IMAGE_ASSET -> {
             val imgPrompt = call.prompt.ifBlank { call.layerName }
             if (imgPrompt.isNotBlank()) {
-                val mode = runCatching { AiMediaMode.valueOf(call.mediaMode.uppercase()) }.getOrDefault(AiMediaMode.BACKGROUND)
-                val quality = runCatching { AiImageQuality.valueOf(call.quality.uppercase()) }
+                val mode = runCatching { AiMediaMode.valueOf(call.mediaMode.uppercase(java.util.Locale.ROOT)) }.getOrDefault(AiMediaMode.BACKGROUND)
+                val quality = runCatching { AiImageQuality.valueOf(call.quality.uppercase(java.util.Locale.ROOT)) }
                     .getOrDefault(if (mode == AiMediaMode.SPRITE_CLIP) AiImageQuality.STUDIO_PRO else AiImageQuality.FAST)
-                val style = runCatching { AiArtStylePreset.valueOf(call.artStyle.uppercase()) }.getOrDefault(AiArtStylePreset.ANIME_CEL)
-                val motion = runCatching { AiMotionPreset.valueOf(call.motion.uppercase()) }.getOrDefault(AiMotionPreset.CUSTOM)
+                val style = runCatching { AiArtStylePreset.valueOf(call.artStyle.uppercase(java.util.Locale.ROOT)) }.getOrDefault(AiArtStylePreset.ANIME_CEL)
+                val motion = runCatching { AiMotionPreset.valueOf(call.motion.uppercase(java.util.Locale.ROOT)) }.getOrDefault(AiMotionPreset.CUSTOM)
                 ctx.mediaRequests.add(
                     AiMediaRequest(
                         prompt = imgPrompt,

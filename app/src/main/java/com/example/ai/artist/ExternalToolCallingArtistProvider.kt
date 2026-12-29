@@ -32,11 +32,14 @@ class ExternalToolCallingArtistProvider(
     },
 ) : AiArtistProvider {
 
+    private val effectiveSupportsVision: Boolean =
+        config.supportsVision && (config.models.firstOrNull { it.id == modelId }?.supportsVision ?: config.supportsVision)
+
     override val capabilities: AiModelCapabilities = AiModelCapabilities(
         providerName = config.name,
         modelLabel = modelId.ifBlank { config.protocol.label },
         supportsReasoning = true,
-        supportsVision = config.supportsVision,
+        supportsVision = effectiveSupportsVision,
         supportsToolCalling = true,
         supportsDirectImageGen = false,
     )
@@ -55,7 +58,7 @@ class ExternalToolCallingArtistProvider(
             appendLine("Return ONLY a valid JSON object matching this exact schema (no markdown fences):")
             appendLine("""{"mainObjective":"...","styleNotes":"...","paletteHexes":["#16161D"],"completionCriteria":["..."],"summary":"...","stages":[{"title":"...","layerRole":"BACKGROUND|SKETCH|LINE_ART|BASE_COLOR|SHADING|HIGHLIGHTS|DETAILS|FX|POLISH","targetLayerName":"...","goal":"..."}]}""")
         }
-        val vision = if (config.supportsVision) canvasBitmap else null
+        val vision = if (effectiveSupportsVision) canvasBitmap else null
         val raw = try {
             transport(config, modelId, apiKey, sys, userPrompt, vision)
         } catch (e: CancellationException) {
@@ -77,13 +80,13 @@ class ExternalToolCallingArtistProvider(
             appendLine(studioSnapshot.take(2400))
             appendLine()
             appendLine("CURRENT_STEP_GOAL: $stageInstruction")
-            if (!config.supportsVision) {
+            if (!effectiveSupportsVision) {
                 appendLine("NOTE: Vision is disabled for this model; rely strictly on STUDIO_STATE coordinates and structured feedback.")
             }
             appendLine("Return ONLY a valid JSON object matching this exact schema (no markdown fences). Put ALL tool invocations in the \"tools\" array:")
             appendLine("""{"observation":"...","critique":"...","detectedIssues":[],"correctionsNote":"","decisionNote":"","stageComplete":false,"taskFinished":false,"tools":[{"tool":"DRAW_ELEMENTS","layerName":"Hero","elements":[{"shape":"PATH","colorHex":"#16161D","brushStyle":"G_PEN","filled":false,"strokeWidth":0.012,"points":[{"x":0.3,"y":0.4},{"x":0.5,"y":0.6}]}]}]}""")
         }
-        val vision = if (config.supportsVision) canvasBitmap else null
+        val vision = if (effectiveSupportsVision) canvasBitmap else null
         val raw = try {
             transport(config, modelId, apiKey, sys, userPrompt, vision)
         } catch (e: CancellationException) {

@@ -2305,15 +2305,15 @@ object CanvasRenderer {
         }
 
         if (el.fillColorArgb != null) {
-            if (!isOnionTint) {
-                val isVectorPolygon = el.points.size >= 3 && (el.isClosedPath || el.shapeFilled)
+            val isVectorPolygon = el.points.size >= 3 && (el.isClosedPath || el.shapeFilled)
+            if (!isOnionTint || isVectorPolygon) {
                 val targetPath = if (isVectorPolygon) {
                     getCachedPath(el, width, height, closed = true, filled = true)
                 } else null
                 val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     style = Paint.Style.FILL
                     val endCol = el.gradientEndColorArgb
-                    if (endCol != null && el.gradientStyle != GradientStyle.NONE) {
+                    if (!isOnionTint && endCol != null && el.gradientStyle != GradientStyle.NONE) {
                         if (targetPath != null) {
                             val b = RectF()
                             targetPath.computeBounds(b, true)

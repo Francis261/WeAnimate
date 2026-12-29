@@ -654,3 +654,50 @@ Upgraded WeAnimate's single unified **Native AI Artist** pipeline (`com.example.
 - `./gradlew :app:testDebugUnitTest --console=plain` → `BUILD SUCCESSFUL in 41s`
 - XML totals: `suites=47 tests=323 failures=0 errors=0 skipped=2` (the 2 skipped tests are the env-gated `LiveNvidiaParityTest` and `LiveOpenRouterParityTest`).
 - `compile_applet` → `Build succeeded - the applet is compiled`
+
+---
+
+## Complete Engineering Audit, Bug Fixes & Verification Report — 2026-12-29
+
+### Audit Summary & Status Matrix
+- **Two previously reported test failures (`ExampleUnitTest.aiAgent_convertsVectorSpecsAndExecutesToolBatch`, `ExampleUnitTest.wave10_easingInterpolationHierarchyRigAndAiMultiSceneTools`):** `DONE` — Both passed individually and during full clean recompilation (`--rerun-tasks` + full `testDebugUnitTest`). No duplicate `ScreenOverlayMode` or `SceneTransition` classes exist in `app/src/` or `app/build/`. The `expected == actual` symptom matches a stale incremental class/classloader mismatch in a prior run. In addition, the audit uncovered and fixed a real locale-sensitivity defect (`.uppercase()` without `Locale.ROOT` across enum parsers in `AiArtistNativeToolExecutor`, `AiArtistExtendedToolOps`, `AiArtistRoadmapToolOps`, and `AiArtistSceneAndPropOps`), now guarded by a `tr-TR` regression test.
+- **Single unified AI Animator architecture:** `DONE` — Verified zero references to retired `AiAnimationAgent`, `AiToolExecutor`, `AiAgentQualityPolicy`, or `AiInteractiveToolOps` across `app/src/`. Deleted stray 0-byte `app/src/test/java/com/example/AiStudioUpgradeVerificationTest.kt`.
+- **Per-model vision capability gating (`ExternalToolCallingArtistProvider.kt`):** `DONE` — Fixed bug where `ExternalToolCallingArtistProvider` checked only provider-level `config.supportsVision` instead of combining it with the selected model's `AiProviderModelEntry.supportsVision`. Added regression test asserting text-only models under multi-model providers never receive vision bitmaps.
+- **All 12 `ClipActionType` actions & Animation Lab UI parity:** `DONE` —
+  - `EditorViewModelRoadmapOps.kt`: Wired `createClipPreset(actionType)` to `MotionAnalysisEngine.createActionClip` and `generateActionPoseKeyframes` for **all 12** action types (previously only `WALK` generated events and pose keyframes!).
+  - `StudioRoadmapSheets.kt`: Exposed all `ClipActionType.entries` buttons in the horizontal scrollable Animation Lab clip row (previously only 5 of 12 were visible).
+  - `RigWeightBrushEngine.kt`: Fixed real rigging bug where `root_hips` was clamped to `[-135°, -45°]` (±45° from upright), physically preventing characters from falling flat onto the ground; widened to `[-195°, 15°]`.
+  - `MotionAnalysisEngine.kt`: Upgraded `TURN` (anticipation dip → tight profile `scaleX = 0.42f` pivot → mirrored opposite facing settle), `FALL` (whole-body `root_hips` rotation to horizontal ground impact `-84°` + slight recoil bounce + settle), and `CUSTOM` (optional backward-compatible `choreography` parameter supporting `dodge`/`evade`, `wave`/`greet`, `bow`/`salute`, `kick`, `emote`/`cheer`/`victory`, `crouch`/`duck`, and `slash`/`swing`).
+  - `AiArtistRoadmapToolOps.kt` & `AiArtistSystemPrompts.kt`: Passed `clipName`/`reason` as `choreography` and documented supported `CUSTOM` choreography keywords.
+- **FX Studio, Canvas, Export & Backup audit:** `PARTIAL` — Confirmed `CanvasRenderer` applies `screenOverlay`, `letterboxPreset`, `LayerEffectConfig`, and `activeTagFxMap` consistently for preview & exports; `EditorViewModelExportOps` recycles transition bitmaps and cleans up temp mixed audio in `finally {}`; `ProjectBackupManager` enforces zip-slip protection (`isSafeZipEntryName`), size caps, and portable relative asset rewriting. Full device-side MP4 playback/audio-mux and UI touch verification remain unverified without hardware.
+- **Live AI artwork generation & live vision inspection:** `BLOCKED` — Zero AI provider API keys, no Android emulator/ADB, and no `FIREBASE_APPCHECK_DEBUG_TOKEN` exist in this container. Status manifest maintained at `app/build/reports/benchmarks/real_ai_artist/` (`BLOCKED_NO_LIVE_MODEL_ACCESS_IN_CONTAINER`, 0 live requests).
+- **Physical Android device E2E, profiling, and force-stop recovery (`P2.2`–`P2.4`):** `BLOCKED` — No physical device or emulator available in this environment.
+- **Visual artistic quality of procedural benchmark scenes:** `PARTIAL` — Procedural Skia PNGs (`benchmark_a`–`benchmark_i`) accurately validate drawing primitives, alignment, turnarounds, fall impact, and corrections, but remain clean geometric/silhouette test fixtures rather than studio-grade finished anime illustrations.
+
+### Files changed
+- `app/src/main/java/com/example/ai/artist/ExternalToolCallingArtistProvider.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistNativeToolExecutor.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistExtendedToolOps.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistRoadmapToolOps.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistSceneAndPropOps.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistSystemPrompts.kt`
+- `app/src/main/java/com/example/engine/RigWeightBrushEngine.kt`
+- `app/src/main/java/com/example/engine/MotionAnalysisEngine.kt`
+- `app/src/main/java/com/example/viewmodel/EditorViewModelRoadmapOps.kt`
+- `app/src/main/java/com/example/ui/components/StudioRoadmapSheets.kt`
+- `app/src/test/java/com/example/AiMasterBenchmarkSuiteTest.kt`
+- Deleted stray 0-byte `app/src/test/java/com/example/AiStudioUpgradeVerificationTest.kt`
+- Recreated honest status files `app/build/reports/benchmarks/real_ai_artist/README_STATUS.md` and `benchmark_manifest.json`
+
+### Tests, Build & Visual Evidence
+- Targeted test run: `./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest.aiAgent_convertsVectorSpecsAndExecutesToolBatch" --tests "com.example.ExampleUnitTest.wave10_easingInterpolationHierarchyRigAndAiMultiSceneTools" --console=plain` → `BUILD SUCCESSFUL in 6s` (2/2 passed)
+- Class test run: `./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --console=plain` → `BUILD SUCCESSFUL in 4s`
+- Full clean-recompile unit test run: `./gradlew :app:testDebugUnitTest --rerun-tasks --console=plain` initially failed compiling 2 missing test qualifiers in the new regression test, which was caught and fixed immediately; then caught the real `root_hips` / `spine` 40° constraint blocking `FALL` from going horizontal. After fixing `RigWeightBrushEngine.kt` and `MotionAnalysisEngine.kt`:
+- Final full unit test suite: `./gradlew :app:testDebugUnitTest --console=plain` → `BUILD SUCCESSFUL in 47s`
+- XML totals: `suites=47 tests=324 failures=0 errors=0 skipped=2` (skipped are env-gated `LiveNvidiaParityTest` and `LiveOpenRouterParityTest`).
+- Android build: `compile_applet` → `Build succeeded - the applet is compiled`.
+- Regenerated Skia procedural benchmarks visually inspected (`app/build/reports/benchmarks/`):
+  - `benchmark_h_turn_sheet.png` (29K): Shows clear anticipation dip, profile narrowing, and reversed exit stance across `F1`/`F4`/`F7`/`F10`.
+  - `benchmark_i_fall_sheet.png` (29K): Shows loss of balance (`F1`), steep drop (`F4`), flat horizontal ground collapse (`F7`), and settled rest (`F10`).
+  - `procedural_metrics.json` (host JVM/Robolectric Skia only, NOT device/GPU): `512x512`, `1048576` bytes, `render_ms: 19.21`, `png_encode_ms: 18.83`, `png_size_bytes: 46383`.
+- **Git status:** Workspace is not a `.git` repository (`fatal: not a git repository`). No commits were created.

@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ai.artist.AiArtistRunMode
 import com.example.ai.artist.AiArtistUiState
+import com.example.ai.artist.AnimationTaskStatus
 import com.example.ai.artist.ArtistStageStatus
 import com.example.ui.theme.BrandPink
 import com.example.ui.theme.MonoFontFamily
@@ -139,7 +140,7 @@ fun AiArtistFloatingHud(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "${task.progressPercent}% · ${task.lastOperation}",
+                            text = "${task.progressPercent}% · ${task.lastProgressLabel.ifBlank { task.lastOperation }}",
                             color = TextSecondary,
                             fontSize = 10.5.sp,
                             maxLines = 1,
@@ -364,6 +365,52 @@ fun AiArtistActivityPanel(
                     Text(task.lastOperation, color = OnionPrevBlue, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (task.lastCritique.isNotBlank()) {
                         Text(task.lastCritique, color = TextSecondary, fontSize = 11.sp, lineHeight = 14.5.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+
+            // Real-state progress readout for multi-frame animation tasks
+            if (task.lastProgressLabel.isNotBlank() || task.animationTasks.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (task.lastProgressLabel.isNotBlank()) {
+                        Text(
+                            text = task.lastProgressLabel,
+                            color = OnionPrevBlue,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    task.animationTasks.take(5).forEach { comp ->
+                        val cTint = when (comp.status) {
+                            AnimationTaskStatus.COMPLETED -> StudioSuccess
+                            AnimationTaskStatus.IN_PROGRESS -> BrandPink
+                            AnimationTaskStatus.NEEDS_REVIEW -> Color(0xFFFFD166)
+                            AnimationTaskStatus.BLOCKED -> StudioError
+                            AnimationTaskStatus.NOT_STARTED -> TextSecondary
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = comp.layerName.ifBlank { comp.title },
+                                color = TextPrimary,
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "${comp.completedFrameCount}/${comp.totalPlannedFrames}F · ${comp.status.label}",
+                                color = cTint,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }

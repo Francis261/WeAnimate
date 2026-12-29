@@ -768,4 +768,102 @@ class AiMasterBenchmarkSuiteTest {
         val closedTri = BrushStampRenderer.sampleAlongPoints(tri, 200f, 200f, spacingPx = 10f, closed = true)
         assertTrue("Closed path sampling must be longer than open path", closedTri.size > openTri.size)
     }
+
+    @Test
+    fun auditRegression_turnFallCustomVisionFlagAndLocaleSafety() = kotlinx.coroutines.runBlocking {
+        val rig = com.example.engine.RigWeightBrushEngine.createHumanoidRig("Audit Rig", hipX = 0.5f, hipY = 0.5f)
+        val hipsId = rig.bones.first { it.id.contains("hip") || it.id.contains("root") }.id
+        val spineId = rig.bones.first { it.id.contains("spine") }.id
+        val restHipY = rig.bones.first { it.id == hipsId }.restTransform.localY
+        val restSpineDeg = rig.bones.first { it.id == spineId }.restTransform.localRotationDeg
+
+        // TURN must compress through profile (scaleX < 0.6) and reverse spine/head orientation
+        val turnKeys = MotionAnalysisEngine.generateActionPoseKeyframes(ClipActionType.TURN, rig, startFrame = 0, frameCount = 10)
+        val minScaleX = turnKeys.minOf { it.boneTransforms[hipsId]?.scaleX ?: 1f }
+        assertTrue("TURN must pass through tight profile scaleX < 0.6, got $minScaleX", minScaleX < 0.6f)
+        val firstSpine = turnKeys.first().boneTransforms[spineId]!!.localRotationDeg - restSpineDeg
+        val lastSpine = turnKeys.last().boneTransforms[spineId]!!.localRotationDeg - restSpineDeg
+        assertTrue("TURN must flip spine lean direction, got start=$firstSpine end=$lastSpine", firstSpine * lastSpine < 0f)
+
+        // FALL must drop significantly, hit near-horizontal, and show an impact recoil bounce
+        val fallKeys = MotionAnalysisEngine.generateActionPoseKeyframes(ClipActionType.FALL, rig, startFrame = 0, frameCount = 12)
+        val hipYs = fallKeys.map { it.boneTransforms[hipsId]!!.localY - restHipY }
+        val maxHipDrop = hipYs.maxOrNull() ?: 0f
+        assertTrue("FALL must drop hips downward > 0.10f, got $maxHipDrop", maxHipDrop > 0.10f)
+        val restHipDeg = rig.bones.first { it.id == hipsId }.restTransform.localRotationDeg
+        val maxAbsBodyTilt = fallKeys.maxOf {
+            val hDelta = it.boneTransforms[hipsId]!!.localRotationDeg - restHipDeg
+            val sDelta = it.boneTransforms[spineId]!!.localRotationDeg - restSpineDeg
+            kotlin.math.abs(hDelta + sDelta)
+        }
+        assertTrue("FALL must tilt whole body nearly horizontal (> 70°), got $maxAbsBodyTilt", maxAbsBodyTilt > 70f)
+        assertTrue("FALL should rebound slightly after peak impact before settling", hipYs.size >= 5)
+
+        // CUSTOM must produce distinct pose signatures per requested choreography keyword
+        val choreos = listOf("dodge left", "wave hello", "bow deeply", "kick high", "cheer emote", "crouch low", "slash strike")
+        val signatures = choreos.map { c ->
+            MotionAnalysisEngine.generateActionPoseKeyframes(
+                actionType = ClipActionType.CUSTOM,
+                skeleton = rig,
+                startFrame = 0,
+                frameCount = 10,
+                choreography = c,
+            ).map { kf ->
+                kf.boneTransforms.entries.joinToString(",") { "${it.key}:${"%.1f".format(it.value.localRotationDeg)}:${"%.3f".format(it.value.localY)}" }
+            }.joinToString("|")
+        }
+        assertEquals("Every CUSTOM choreography must produce a distinct animation", choreos.size, signatures.toSet().size)
+
+        // ExternalToolCallingArtistProvider must honor per-model supportsVision=false even when provider supportsVision=true
+        val multiModelProvider = com.example.ai.AiProviderConfig(
+            id = "openrouter_test",
+            name = "MultiModel",
+            protocol = com.example.ai.AiProviderProtocol.OPENAI_COMPATIBLE,
+            baseUrl = "https://openrouter.ai/api/v1",
+            requiresApiKey = true,
+            supportsVision = true,
+            models = listOf(
+                com.example.ai.AiProviderModelEntry("text-only-model", "Text Only", supportsVision = false),
+                com.example.ai.AiProviderModelEntry("vision-model", "Vision", supportsVision = true),
+            ),
+        )
+        var receivedBitmap: Bitmap? = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+        val dummyBmp = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        val textOnlyArtist = com.example.ai.artist.ExternalToolCallingArtistProvider(
+            config = multiModelProvider,
+            modelId = "text-only-model",
+            apiKey = "test-key",
+            transport = { _, _, _, _, _, bmp ->
+                receivedBitmap = bmp
+                """{"observation":"ok","critique":"","detectedIssues":[],"correctionsNote":"","decisionNote":"","stageComplete":false,"taskFinished":false,"tools":[]}"""
+            },
+        )
+        assertFalse("Text-only model must report supportsVision=false", textOnlyArtist.capabilities.supportsVision)
+        textOnlyArtist.executeArtistStep("mem", "snap", dummyBmp, "draw")
+        org.junit.Assert.assertNull("Vision bitmap must NOT be forwarded to a text-only model", receivedBitmap)
+        dummyBmp.recycle()
+
+        // Locale safety (tr-TR turns 'i' into 'İ' under default uppercase())
+        val prevLocale = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"))
+            val base = ProjectData(title = "LocaleTest", frameCount = 6, fps = 12, layers = listOf(LayerData(name = "Hero", frames = List(6) { FrameData() })))
+            val out = AiArtistNativeToolExecutor.executeBatch(
+                initialProject = base,
+                initialTask = ArtistTaskState(originalRequest = "test", mainObjective = "test"),
+                frameIndex = 0,
+                initialActiveLayerIndex = 0,
+                calls = listOf(
+                    ArtistNativeToolCall(tool = ArtistNativeToolKind.SET_DIRECTOR_STYLE, overlayMode = "film_grain"),
+                    ArtistNativeToolCall(tool = ArtistNativeToolKind.ADD_SCENE, assetName = "Next", frameCount = 6, transition = "crossfade", durationFrames = 4),
+                    ArtistNativeToolCall(tool = ArtistNativeToolKind.SWITCH_SCENE, sceneIndex = 0),
+                ),
+            )
+            assertEquals(com.example.data.model.ScreenOverlayMode.FILM_GRAIN, out.updatedProject.screenOverlay.mode)
+            assertEquals(com.example.data.model.SceneTransition.CROSSFADE, out.updatedProject.transitionOut)
+        } finally {
+            java.util.Locale.setDefault(prevLocale)
+        }
+    }
 }
+

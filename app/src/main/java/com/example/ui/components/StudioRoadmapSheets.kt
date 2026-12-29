@@ -962,7 +962,7 @@ private fun ClipsAndQcSection(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            listOf(ClipActionType.WALK, ClipActionType.IDLE, ClipActionType.RUN, ClipActionType.JUMP, ClipActionType.ATTACK).forEach { act ->
+            ClipActionType.entries.forEach { act ->
                 OutlinedButton(
                     onClick = { onCreateClipPreset(act) },
                     modifier = Modifier.minimumInteractiveComponentSize().testTag("clip_add_${act.name.lowercase()}"),

@@ -42,6 +42,7 @@ data class StudioStateSnapshot(
     val skeletonSummary: String = "",
     val clipSummary: String = "",
     val charactersSummary: String = "",
+    val previousFrameSummary: String = "",
 ) {
     fun toPromptText(): String = buildString {
         appendLine("STUDIO_STATE:")
@@ -49,6 +50,9 @@ data class StudioStateSnapshot(
         appendLine("  viewport=zoom:${"%.2f".format(zoom)}x pan:(${"%.2f".format(panX)},${"%.2f".format(panY)})")
         appendLine("  tool=$activeTool color=$brushColorHex brushSize=${"%.3f".format(brushSizeNorm)} selected=$selectedElementCount")
         appendLine("  frame=F${currentFrameIndex + 1}/$frameCount fps=$fps activeLayer=#$activeLayerIndex(\"$activeLayerName\")")
+        if (previousFrameSummary.isNotBlank()) {
+            appendLine("  PREVIOUS_FRAME_REFERENCE: $previousFrameSummary")
+        }
         if (sceneSummary.isNotBlank()) appendLine("  scenes: $sceneSummary")
         if (guidesSummary.isNotBlank()) appendLine("  guides: $guidesSummary")
         if (cameraSummary.isNotBlank()) appendLine("  camera: $cameraSummary")
@@ -93,6 +97,8 @@ object AiStudioInspector {
         zoom: Float = 1f,
         panX: Float = 0f,
         panY: Float = 0f,
+        activeLayerId: String? = null,
+        layerEntries: Map<String, LayerRegistryEntry> = emptyMap(),
     ): StudioStateSnapshot {
         val ratio = project.aspectRatio.coerceIn(0.45f, 2.25f)
         val w = if (ratio >= 1f) 1280 else (1280 * ratio).roundToInt().coerceAtLeast(540)
@@ -104,6 +110,9 @@ object AiStudioInspector {
         val layerSummaries = project.layers.mapIndexed { idx, l ->
             val f = l.frames.getOrNull(fi)
             val strokeCount = f?.elements?.size ?: 0
+            val populated = AnimationTaskManager.populatedFrameIndices(l)
+            val populatedStr = if (populated.isEmpty()) "empty" else populated.sorted().joinToString(",") { "F${it + 1}" }
+            val purpose = layerEntries[l.id]?.purpose?.takeIf { it.isNotBlank() } ?: AnimationTaskManager.inferPurpose(l.name)
             val flags = buildList {
                 if (!l.staticImagePath.isNullOrBlank() || !f?.backgroundImagePath.isNullOrBlank()) add("img")
                 if (l.clipToLayerBelow) add("clip")
@@ -116,8 +125,13 @@ object AiStudioInspector {
                 if (l.hasTrimRange) add("trim=${l.effectiveTrimStart(project.frameCount) + 1}-${l.effectiveTrimEnd(project.frameCount) + 1}")
                 if (l.parentLayerId != null) add("child")
             }.joinToString(",")
-            "[$idx] \"${l.name}\" (strokes=$strokeCount,op=${"%.2f".format(l.opacity)},${l.blendMode.name}${if (flags.isNotEmpty()) ",$flags" else ""})"
+            "[$idx] \"${l.name}\" id=${l.id} role=$purpose (strokes=$strokeCount,frames=[$populatedStr/${project.frameCount}],op=${"%.2f".format(l.opacity)},${l.blendMode.name}${if (flags.isNotEmpty()) ",$flags" else ""})"
         }
+        val prevSummary = AnimationTaskManager.computePreviousFrameSummary(
+            project = project,
+            layerId = activeLayerId ?: project.layers.getOrNull(li)?.id,
+            currentFrameIndex = fi,
+        )
         val activeLabels = project.layers.flatMap { l ->
             l.frames.getOrNull(fi)?.elements.orEmpty().mapNotNull { it.label?.takeIf(String::isNotBlank) }
         }.distinct().take(24)
@@ -173,6 +187,7 @@ object AiStudioInspector {
             skeletonSummary = skeletonSummary,
             clipSummary = clipSummary,
             charactersSummary = charactersSummary,
+            previousFrameSummary = prevSummary,
         )
     }
 
@@ -436,6 +451,40 @@ object AiStudioInspector {
                 } finally {
                     full.recycle()
                 }
+            }
+            ArtistViewportMode.ONION_SKIN -> {
+                val (w, h) = computeDims(ratio, FULL_MAX_DIM)
+                val targetName = request.layerName.trim()
+                val prevIdx = (fi - 1).coerceAtLeast(0)
+                val targetOnionIdx = when {
+                    targetName.isNotEmpty() -> project.layers.indexOfFirst {
+                        it.id == targetName || it.name.equals(targetName, ignoreCase = true)
+                    }.takeIf { it >= 0 }
+                    else -> null
+                } ?: project.layers.indexOfLast { l ->
+                    !l.isBackgroundFill && l.isVisible &&
+                        l.frames.getOrNull(prevIdx)?.let(AnimationTaskManager::frameHasVisibleArtwork) == true
+                }.takeIf { it >= 0 }
+                    ?: (project.layers.lastIndex).coerceAtLeast(0)
+                val onionProject = project.copy(
+                    onionSkin = project.onionSkin.copy(
+                        enabled = true,
+                        prevFrames = project.onionSkin.prevFrames.coerceAtLeast(2),
+                        nextFrames = project.onionSkin.nextFrames.coerceAtLeast(1),
+                        opacity = project.onionSkin.opacity.coerceAtLeast(0.45f),
+                        drawOnTop = false,
+                    )
+                )
+                CanvasRenderer.renderProjectFrameToBitmap(
+                    project = onionProject,
+                    frameIndex = fi,
+                    width = w,
+                    height = h,
+                    includeOnionSkin = true,
+                    includeGrid = false,
+                    activeLayerIndex = targetOnionIdx,
+                    applyCamera = false,
+                )
             }
             ArtistViewportMode.FULL_CANVAS -> {
                 val (w, h) = computeDims(ratio, FULL_MAX_DIM)
