@@ -461,7 +461,7 @@ fun AiArtistActivityPanel(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(task.lastOperation, color = OnionPrevBlue, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (task.lastCritique.isNotBlank()) {
-                        Text(task.lastCritique, color = TextSecondary, fontSize = 11.sp, lineHeight = 14.5.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(task.lastCritique, color = TextSecondary, fontSize = 11.sp, lineHeight = 14.5.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -484,7 +484,7 @@ fun AiArtistActivityPanel(
                             text = task.lastReconciliationSummary,
                             color = Color(0xFFFFD166),
                             fontSize = 10.sp,
-                            maxLines = 2,
+                            maxLines = 4,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }

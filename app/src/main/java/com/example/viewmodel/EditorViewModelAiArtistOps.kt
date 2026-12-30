@@ -105,7 +105,7 @@ internal object AiArtistRuntime {
     var activeJob: Job? = null
     val checkpoints = ArrayDeque<ProjectData>()
     val transactions = ArrayDeque<DrawingTransaction>()
-    var progressiveConfig = ProgressiveExecutionConfig(enabled = true, pacingDelayMs = 45L, maxElementsPerBatch = 1)
+    var progressiveConfig = ProgressiveExecutionConfig(enabled = true, pacingDelayMs = 0L, maxElementsPerBatch = 8)
     var pendingConfirmedOnce: Boolean = false
     var provider: AiArtistProvider = FirebaseAiArtistProvider()
     var activeDirectorSession: AiAnimationDirector.DirectorSession? = null
@@ -2188,12 +2188,21 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                     tokenTarget = AiArtistContextManager.TIGHT_PROMPT_TOKEN_TARGET,
                 )
                 task = task.copy(contextCompactionCount = task.contextCompactionCount + 1)
-                provider.executeArtistStep(
-                    compactedMemory,
-                    prepared.studioSnap.toPromptText(),
-                    visionBmpToSend,
-                    enrichedStageGoal,
-                )
+                AiRetryPolicy.executeWithPacingAndRetry(
+                    pacer = aiRequestPacer,
+                    maxRetries = 0,
+                    onPacing = { waitMs ->
+                        val sec = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
+                        _uiState.update { it.copy(aiThinkingLabel = "Spacing compact retry (${sec}s)…") }
+                    },
+                ) {
+                    provider.executeArtistStep(
+                        compactedMemory,
+                        prepared.studioSnap.toPromptText(),
+                        visionBmpToSend,
+                        enrichedStageGoal,
+                    )
+                }
             } catch (e: Exception) {
                 if (visualCtx.bitmap == null) beforeBmp.recycle()
                 pendingReviewContactBmp?.recycle()

@@ -55,8 +55,10 @@ data class DrawingTransaction(
 
 data class ProgressiveExecutionConfig(
     val enabled: Boolean = true,
-    val pacingDelayMs: Long = 60L,
-    val maxElementsPerBatch: Int = 1,
+    /** Small UI-friendly yield between grouped drawing commits; not an API request delay. */
+    val pacingDelayMs: Long = 0L,
+    /** Group related elements to avoid a project commit for every individual stroke. */
+    val maxElementsPerBatch: Int = 8,
 )
 
 data class ValidationOutcome(

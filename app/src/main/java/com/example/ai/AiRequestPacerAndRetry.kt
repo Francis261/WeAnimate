@@ -2,6 +2,8 @@ package com.example.ai
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Coordinates request spacing and automatic retry backoff for agentic AI turns so the app
@@ -32,6 +34,10 @@ class AiRequestPacer(
 ) {
     @Volatile
     private var lastFinishedAtMs: Long = 0L
+    private val turnMutex = Mutex()
+
+    /** Serializes requests sharing this pacer so concurrent callers cannot bypass spacing. */
+    suspend fun <T> withExclusiveTurn(block: suspend () -> T): T = turnMutex.withLock { block() }
 
     suspend fun awaitTurnGap(onWaiting: suspend (Long) -> Unit = {}) {
         val last = lastFinishedAtMs
@@ -51,22 +57,20 @@ class AiRequestPacer(
 
 object AiRetryPolicy {
     const val MAX_TRANSIENT_RETRIES = 10
+    /** Fixed local retry wait. It never grows with the retry number. */
+    const val DEFAULT_RETRY_DELAY_MS = 5_000L
     const val DEFAULT_MIN_REQUEST_GAP_MS = 1_600L
 
-    private val NORMAL_BACKOFF_MS = longArrayOf(
-        2_000L, 3_000L, 5_000L, 7_000L, 9_000L,
-        11_000L, 12_000L, 14_000L, 15_000L, 15_000L,
-    )
+    @Suppress("UNUSED_PARAMETER")
+    fun computeRetryDelayMs(retryNumber: Int, isRateLimit: Boolean): Long = DEFAULT_RETRY_DELAY_MS
 
-    private val RATE_LIMIT_BACKOFF_MS = longArrayOf(
-        3_000L, 5_000L, 8_000L, 11_000L, 14_000L,
-        16_000L, 18_000L, 20_000L, 22_000L, 25_000L,
-    )
-
-    fun computeRetryDelayMs(retryNumber: Int, isRateLimit: Boolean): Long {
-        val table = if (isRateLimit) RATE_LIMIT_BACKOFF_MS else NORMAL_BACKOFF_MS
-        val idx = (retryNumber - 1).coerceIn(0, table.lastIndex)
-        return table[idx]
+    /** Honors an explicit provider Retry-After hint; otherwise uses the fixed local delay. */
+    fun retryAfterMs(error: Throwable): Long? {
+        val text = generateSequence(error) { it.cause }.take(5)
+            .joinToString(" ") { it.message.orEmpty() }
+        val seconds = Regex("(?i)retry[-_ ]after\\s*[:=]?\\s*(\\d+(?:\\.\\d+)?)\\s*s?")
+            .find(text)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        return seconds?.takeIf { it >= 0.0 }?.let { (it * 1_000.0).toLong() }
     }
 
     fun isRateLimitError(error: Throwable): Boolean {
@@ -163,6 +167,7 @@ object AiRetryPolicy {
         onRetry: suspend (AiRetryEvent) -> Unit = {},
         block: suspend (attemptIndex: Int) -> T,
     ): T {
+        return pacer.withExclusiveTurn {
         val safeMaxRetries = maxRetries.coerceIn(0, MAX_TRANSIENT_RETRIES)
         var lastError: Throwable? = null
         for (attempt in 0..safeMaxRetries) {
@@ -170,7 +175,7 @@ object AiRetryPolicy {
             try {
                 val result = block(attempt)
                 pacer.markRequestFinished()
-                return result
+                return@withExclusiveTurn result
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -190,7 +195,9 @@ object AiRetryPolicy {
                 }
                 val retryNum = attempt + 1
                 val rateLimited = isRateLimitError(e)
-                val waitMs = computeRetryDelayMs(retryNum, isRateLimit = rateLimited)
+                val fixedWaitMs = computeRetryDelayMs(retryNum, isRateLimit = rateLimited)
+                val providerWaitMs = if (rateLimited) retryAfterMs(e) else null
+                val waitMs = maxOf(fixedWaitMs, providerWaitMs ?: 0L)
                 onRetry(
                     AiRetryEvent(
                         attempt = retryNum,
@@ -210,5 +217,6 @@ object AiRetryPolicy {
             lastReason = shortFailureReason(finalErr),
             cause = finalErr,
         )
+        }
     }
 }

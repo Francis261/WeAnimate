@@ -20,6 +20,9 @@ import com.example.data.model.LayerData
 import com.example.data.model.NormalizedPoint
 import com.example.data.model.StrokeElement
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -125,16 +128,20 @@ class AiRequestPacerAndRetryTest {
     }
 
     @Test
-    fun retryPolicy_computesProgressiveBackoffAcrossTenAttempts() {
-        val normal1 = AiRetryPolicy.computeRetryDelayMs(1, isRateLimit = false)
-        val normal10 = AiRetryPolicy.computeRetryDelayMs(10, isRateLimit = false)
-        val rate1 = AiRetryPolicy.computeRetryDelayMs(1, isRateLimit = true)
-        val rate10 = AiRetryPolicy.computeRetryDelayMs(10, isRateLimit = true)
+    fun retryPolicy_usesFixedFiveSecondDelayWithoutIncrementalBackoff() {
+        val delays = (1..10).map { AiRetryPolicy.computeRetryDelayMs(it, isRateLimit = false) }
+        val rateDelays = (1..10).map { AiRetryPolicy.computeRetryDelayMs(it, isRateLimit = true) }
 
-        assertTrue(normal1 in 2_000L..4_000L)
-        assertTrue(normal10 >= normal1)
-        assertTrue(rate1 > normal1)
-        assertTrue(rate10 > normal10)
+        assertTrue(delays.all { it == 5_000L })
+        assertTrue(rateDelays.all { it == 5_000L })
+        assertTrue(delays.all { it <= 5_000L })
+    }
+
+    @Test
+    fun retryPolicy_honorsExplicitProviderRetryAfter() {
+        assertEquals(12_000L, AiRetryPolicy.retryAfterMs(IllegalStateException("HTTP 429 Retry-After: 12")))
+        assertEquals(5_000L, AiRetryPolicy.computeRetryDelayMs(9, isRateLimit = true))
+        assertEquals(null, AiRetryPolicy.retryAfterMs(IllegalStateException("HTTP 503 unavailable")))
     }
 
     @Test
@@ -178,6 +185,36 @@ class AiRequestPacerAndRetryTest {
             sleeper = { ms -> fakeNow += ms },
         ) { "OK2" }
         assertTrue(pacedWaits.any { it == 1_600L })
+    }
+
+    @Test
+    fun executeWithPacingAndRetry_serializesConcurrentTurnsSharingPacer() = runBlocking {
+        val pacer = AiRequestPacer(minGapMs = 0L, sleeper = {})
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        var secondEntered = false
+
+        val first = launch {
+            AiRetryPolicy.executeWithPacingAndRetry(pacer = pacer, maxRetries = 0, sleeper = {}) {
+                firstEntered.complete(Unit)
+                releaseFirst.await()
+                "first"
+            }
+        }
+        firstEntered.await()
+        val second = launch {
+            AiRetryPolicy.executeWithPacingAndRetry(pacer = pacer, maxRetries = 0, sleeper = {}) {
+                secondEntered = true
+                "second"
+            }
+        }
+
+        delay(25)
+        assertFalse("Second request must wait while the first turn owns the pacer", secondEntered)
+        releaseFirst.complete(Unit)
+        first.join()
+        second.join()
+        assertTrue(secondEntered)
     }
 
     @Test

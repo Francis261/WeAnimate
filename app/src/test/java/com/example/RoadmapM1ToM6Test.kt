@@ -119,6 +119,14 @@ class RoadmapM1ToM6Test {
         assertEquals("op_abc_0", expanded[0].operationId)
         assertEquals("op_abc_1", expanded[1].operationId)
 
+        val tenElements = call.copy(elements = List(10) { call.elements.first() })
+        val grouped = AiArtistNativeToolExecutor.expandProgressiveCalls(listOf(tenElements), maxElementsPerBatch = 8)
+        assertEquals("Eight elements should stay together, with only one remainder batch", 2, grouped.size)
+        assertEquals(8, grouped[0].elements.size)
+        assertEquals(2, grouped[1].elements.size)
+        assertEquals("op_abc_0", grouped[0].operationId)
+        assertEquals("op_abc_1", grouped[1].operationId)
+
         val proj = baseProject()
         val first = AiArtistNativeToolExecutor.executeBatch(
             proj, ArtistTaskState(originalRequest = "t", mainObjective = "t"), 0, 0, listOf(call),
