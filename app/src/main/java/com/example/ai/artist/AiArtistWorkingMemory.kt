@@ -65,6 +65,11 @@ object AiArtistWorkingMemory {
             append(call.applyToAllFrames).append('|')
             append(call.insertAtBottom).append('|')
             append("%.4f,%.4f,%.4f,%.4f,%.3f".format(locale, call.offsetX, call.offsetY, call.scaleX, call.scaleY, call.rotationDeg)).append('|')
+            append(call.gridResolution).append('|')
+            append(call.regionCells.joinToString(",")).append('|')
+            append(call.centerX?.let { "%.4f".format(locale, it) } ?: "").append(',')
+            append(call.centerY?.let { "%.4f".format(locale, it) } ?: "").append(',')
+            append(call.radius?.let { "%.4f".format(locale, it) } ?: "").append('|')
             append(call.points.size).append('[')
             call.points.forEach { p ->
                 append("%.4f,%.4f,%.3f;".format(locale, p.x, p.y, p.pressure))
@@ -86,6 +91,11 @@ object AiArtistWorkingMemory {
                 append(el.text).append(':')
                 append(el.partId).append(':')
                 append(el.characterId).append(':')
+                append(el.gridResolution).append(':')
+                append(el.regionCells.joinToString(",")).append(':')
+                append(el.centerX?.let { "%.4f".format(locale, it) } ?: "").append(':')
+                append(el.centerY?.let { "%.4f".format(locale, it) } ?: "").append(':')
+                append(el.radius?.let { "%.4f".format(locale, it) } ?: "").append(':')
                 append(el.points.size).append('(')
                 el.points.forEach { p ->
                     append("%.4f,%.4f,%.3f;".format(locale, p.x, p.y, p.pressure))

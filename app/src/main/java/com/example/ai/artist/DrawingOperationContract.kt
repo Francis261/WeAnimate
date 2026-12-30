@@ -139,6 +139,9 @@ object DrawingOpValidator {
                     fallbackResolution = callResolution,
                     canvasWidth = (project.aspectRatio * 1000f).toInt().coerceAtLeast(100),
                     canvasHeight = 1000,
+                    fallbackRegionCells = call.regionCells,
+                    fallbackCenterX = call.centerX,
+                    fallbackCenterY = call.centerY,
                 )
                 errors.addAll(elCheck.errors)
                 warnings.addAll(elCheck.warnings)
@@ -160,6 +163,9 @@ object DrawingOpValidator {
         fallbackResolution: com.example.ai.artist.spatial.SpatialGridResolution = com.example.ai.artist.spatial.SpatialGridResolution.MEDIUM,
         canvasWidth: Int = 1000,
         canvasHeight: Int = 1000,
+        fallbackRegionCells: List<Int> = emptyList(),
+        fallbackCenterX: Float? = null,
+        fallbackCenterY: Float? = null,
     ): ValidationOutcome {
         val errors = mutableListOf<String>()
         val warnings = mutableListOf<String>()
@@ -172,13 +178,21 @@ object DrawingOpValidator {
         val res = com.example.ai.artist.spatial.SpatialGridResolution.fromToken(spec.gridResolution) ?: fallbackResolution
         val gridSpec = com.example.ai.artist.spatial.SpatialGridEngine.specFor(res, canvasWidth, canvasHeight)
 
-        val hasSpatialAnchor = spec.regionCells.isNotEmpty() || (spec.centerX != null && spec.centerY != null)
-        if (spec.regionCells.isNotEmpty() || spec.centerX != null || spec.centerY != null) {
+        // Only inherit tool-level center when the element provides neither center axis,
+        // so partial malformed coordinates (e.g. centerX without centerY) are rejected.
+        val hasElPartialCenter = (spec.centerX != null) != (spec.centerY != null)
+        val effCells = spec.regionCells.ifEmpty { fallbackRegionCells }
+        val effCenterX = if (spec.centerX == null && spec.centerY == null) fallbackCenterX else spec.centerX
+        val effCenterY = if (spec.centerX == null && spec.centerY == null) fallbackCenterY else spec.centerY
+        val hasSpatialAnchor = effCells.isNotEmpty() || (effCenterX != null && effCenterY != null)
+        if (hasElPartialCenter) {
+            errors.add("Element[$index] must provide both centerX and centerY together.")
+        } else if (spec.regionCells.isNotEmpty() || spec.centerX != null || spec.centerY != null) {
             val (_, hybridCheck) = com.example.ai.artist.spatial.SpatialGridEngine.resolveHybridPoint(
                 spec = gridSpec,
-                regionCells = spec.regionCells,
-                explicitX = spec.centerX,
-                explicitY = spec.centerY,
+                regionCells = effCells,
+                explicitX = effCenterX,
+                explicitY = effCenterY,
             )
             errors.addAll(hybridCheck.errors.map { "Element[$index] $it" })
             warnings.addAll(hybridCheck.warnings.map { "Element[$index] $it" })

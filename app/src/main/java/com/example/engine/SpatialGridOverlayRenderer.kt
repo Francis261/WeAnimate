@@ -62,6 +62,61 @@ object SpatialGridOverlayRenderer {
         textSize = 20f
     }
 
+    private data class OccupancyCacheKey(
+        val projectId: String,
+        val frameIndex: Int,
+        val cols: Int,
+        val rows: Int,
+        val aspectBucket: Int,
+        val layerSignature: Int,
+    )
+
+    @Volatile
+    private var lastCacheKey: OccupancyCacheKey? = null
+
+    @Volatile
+    private var lastOccupancyIndex: SpatialOccupancyIndex? = null
+
+    private fun computeLayerSignature(project: ProjectData, frameIndex: Int): Int {
+        var h = 17
+        for (layer in project.layers) {
+            h = 31 * h + layer.id.hashCode()
+            h = 31 * h + (if (layer.isVisible) 1 else 0)
+            h = 31 * h + (if (layer.isBackgroundFill) 1 else 0)
+            h = 31 * h + layer.opacity.toBits()
+            val els = layer.frames.getOrNull(frameIndex)?.elements
+            h = 31 * h + (els?.size ?: 0)
+            if (els != null && els.isNotEmpty()) {
+                for (el in els) {
+                    h = 31 * h + el.id.hashCode()
+                    h = 31 * h + el.points.size
+                    h = 31 * h + el.opacity.toBits()
+                    h = 31 * h + el.strokeWidthNorm.toBits()
+                    h = 31 * h + (el.label?.hashCode() ?: 0)
+                    h = 31 * h + (el.characterId?.hashCode() ?: 0)
+                    h = 31 * h + (el.partId?.hashCode() ?: 0)
+                    h = 31 * h + (el.groupId?.hashCode() ?: 0)
+                    val first = el.points.firstOrNull()
+                    val last = el.points.lastOrNull()
+                    if (first != null) {
+                        h = 31 * h + first.x.toBits()
+                        h = 31 * h + first.y.toBits()
+                    }
+                    if (last != null) {
+                        h = 31 * h + last.x.toBits()
+                        h = 31 * h + last.y.toBits()
+                    }
+                }
+            }
+        }
+        return h
+    }
+
+    internal fun clearCache() {
+        lastCacheKey = null
+        lastOccupancyIndex = null
+    }
+
     fun drawOverlay(
         canvas: Canvas,
         project: ProjectData,
@@ -82,7 +137,23 @@ object SpatialGridOverlayRenderer {
 
         val needsOccupancy = config.showOccupiedCells || config.showObjectBounds
         val occupancyIndex = if (needsOccupancy) {
-            SpatialOccupancyIndex(spec).apply { rebuildFromProject(project, frameIndex) }
+            val key = OccupancyCacheKey(
+                projectId = project.id,
+                frameIndex = frameIndex,
+                cols = spec.cols,
+                rows = spec.rows,
+                aspectBucket = (spec.aspectRatio * 100f).toInt(),
+                layerSignature = computeLayerSignature(project, frameIndex),
+            )
+            val cached = lastOccupancyIndex
+            if (cached != null && lastCacheKey == key) {
+                cached
+            } else {
+                val rebuilt = SpatialOccupancyIndex(spec).apply { rebuildFromProject(project, frameIndex) }
+                lastCacheKey = key
+                lastOccupancyIndex = rebuilt
+                rebuilt
+            }
         } else null
 
         // 1. Occupied cells translucent coverage heatmap

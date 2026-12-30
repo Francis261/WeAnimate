@@ -434,11 +434,12 @@ object AiArtistNativeToolExecutor {
                         continue
                     }
                     val converted = call.elements.mapNotNull { spec ->
+                        val inheritToolCenter = spec.centerX == null && spec.centerY == null
                         val merged = spec.copy(
                             regionCells = spec.regionCells.ifEmpty { call.regionCells },
                             gridResolution = spec.gridResolution.ifBlank { call.gridResolution },
-                            centerX = spec.centerX ?: call.centerX,
-                            centerY = spec.centerY ?: call.centerY,
+                            centerX = if (inheritToolCenter) call.centerX else spec.centerX,
+                            centerY = if (inheritToolCenter) call.centerY else spec.centerY,
                             radius = spec.radius ?: call.radius,
                         )
                         val base = toNativeStrokeElement(

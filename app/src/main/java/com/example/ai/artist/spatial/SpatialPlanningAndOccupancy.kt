@@ -418,17 +418,19 @@ object SpatialContextFormatter {
         focusCells: Collection<Int> = emptyList(),
         maxChars: Int = 520,
     ): String {
+        val canvasW = (project.aspectRatio * 1000f).toInt().coerceAtLeast(100)
+        val canvasH = 1000
         val spec = SpatialGridEngine.specFor(
             resolution,
-            (project.aspectRatio * 1000f).toInt().coerceAtLeast(100),
-            1000,
+            canvasW,
+            canvasH,
         )
         val index = SpatialOccupancyIndex(spec).apply { rebuildFromProject(project, frameIndex) }
         val occupied = index.allOccupiedCells()
         val objBounds = index.objectBounds()
 
         val sb = StringBuilder()
-        sb.append("SPATIAL_GRID(${spec.cols}x${spec.rows}, id=1..${spec.cellCount}, norm=[0..1], F${frameIndex + 1}/${project.frameCount}): ")
+        sb.append("SPATIAL_GRID(${spec.cols}x${spec.rows}, ${canvasW}x${canvasH}, id=1..${spec.cellCount}, norm=[0..1], F${frameIndex + 1}/${project.frameCount}): ")
         if (occupied.isEmpty()) {
             sb.append("canvas_empty")
         } else {

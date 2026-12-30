@@ -35,6 +35,7 @@ import com.example.engine.CanvasRenderer
 import com.example.engine.SpatialGridOverlayRenderer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -583,6 +584,77 @@ class SpatialGridSystemTest {
         val invisReport = SpatialVerifier.verifyFrameWithBitmap(invisibleProj, 0, plan, invisBmp)
         assertFalse("Invisible same-color disc must fail bitmap verification", invisReport.passed)
         assertTrue(invisReport.issues.any { it.kind == "INVISIBLE_OR_UNRENDERED" })
+    }
+
+    @Test
+    fun contracts_toolLevelFallbackPartialCenterRejectionAndOpSignature() {
+        val proj = baseProject()
+
+        // Tool-level regionCells with element omitting points must pass BOTH validator and executor
+        val toolLevelCall = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
+            layerName = "Ball",
+            gridResolution = "MEDIUM",
+            regionCells = listOf(45, 46, 55, 56),
+            elements = listOf(
+                ArtistElementSpec(shape = "OVAL", radius = 0.14f, filled = true, fillHex = "#F97316", label = "ball"),
+            ),
+        )
+        val toolVal = DrawingOpValidator.validateCall(toolLevelCall, proj)
+        assertTrue("Expected tool-level spatial call to validate cleanly, errors=${toolVal.errors}", toolVal.isValid)
+        val afterTool = runExec(proj, toolLevelCall)
+        val drawn = afterTool.layers.first { it.name == "Ball" }.frames.first().elements.single()
+        val drawnBounds = SpatialGridEngine.computeElementBounds(drawn)!!
+        assertEquals(0.5f, drawnBounds.centerX, 0.01f)
+        assertEquals(0.5f, drawnBounds.centerY, 0.01f)
+
+        // Element specifying ONLY centerX must be rejected rather than silently stitched with tool-level centerY
+        val partialCall = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
+            layerName = "Ball",
+            centerX = 0.5f,
+            centerY = 0.5f,
+            elements = listOf(
+                ArtistElementSpec(shape = "OVAL", centerX = 0.2f, radius = 0.08f, filled = true),
+            ),
+        )
+        val partialVal = DrawingOpValidator.validateCall(partialCall, proj)
+        assertFalse("Partial element centerX without centerY must fail validation", partialVal.isValid)
+        assertTrue(partialVal.errors.any { it.contains("centerX and centerY") })
+
+        // Distinct spatial regions with empty points must produce distinct SHA-256 op signatures
+        val callA = ArtistNativeToolCall(
+            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
+            layerName = "Ball",
+            gridResolution = "MEDIUM",
+            regionCells = listOf(12, 13),
+            elements = listOf(ArtistElementSpec(shape = "OVAL", radius = 0.06f, filled = true)),
+        )
+        val callB = callA.copy(regionCells = listOf(77, 78))
+        val sigA = com.example.ai.artist.AiArtistWorkingMemory.computeOpSignature("stage1", callA)
+        val sigB = com.example.ai.artist.AiArtistWorkingMemory.computeOpSignature("stage1", callB)
+        assertNotEquals("Different tool-level regionCells must not collide in op signature", sigA, sigB)
+
+        val elA = callA.copy(regionCells = emptyList(), elements = listOf(ArtistElementSpec(shape = "OVAL", centerX = 0.2f, centerY = 0.2f, radius = 0.05f)))
+        val elB = callA.copy(regionCells = emptyList(), elements = listOf(ArtistElementSpec(shape = "OVAL", centerX = 0.8f, centerY = 0.8f, radius = 0.05f)))
+        assertNotEquals(
+            "Different element-level spatial centers must not collide in op signature",
+            com.example.ai.artist.AiArtistWorkingMemory.computeOpSignature("stage1", elA),
+            com.example.ai.artist.AiArtistWorkingMemory.computeOpSignature("stage1", elB),
+        )
+
+        // Spatial context summary must include explicit logical canvas dimensions
+        val wideProj = proj.copy(aspectRatio = 1.6f)
+        val wideSummary = SpatialContextFormatter.buildSpatialContextSummary(wideProj, 0, maxChars = 400)
+        assertTrue("Expected canvas dimensions in spatial summary: $wideSummary", wideSummary.contains("1600x1000"))
+
+        // WorkingMemory default overload forwards spatialContextSummary end-to-end
+        val task = ArtistTaskState(originalRequest = "Draw ball", mainObjective = "Center ball")
+        val promptWithSpatial = com.example.ai.artist.AiArtistWorkingMemory.buildCompactSummary(
+            state = task,
+            spatialContextSummary = wideSummary,
+        )
+        assertTrue(promptWithSpatial.contains("1600x1000"))
     }
 
     @Test
