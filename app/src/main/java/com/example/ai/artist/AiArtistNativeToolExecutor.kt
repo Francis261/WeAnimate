@@ -68,6 +68,12 @@ data class NativeArtistExecOutcome(
  */
 object AiArtistNativeToolExecutor {
 
+    /**
+     * Canvas size assumed when the model answers in pixel coordinates instead of the
+     * documented normalized [0..1] space.
+     */
+    const val ASSUMED_PIXEL_CANVAS_SIZE = 1024f
+
     fun executeBatch(
         initialProject: ProjectData,
         initialTask: ArtistTaskState,
@@ -370,6 +376,19 @@ object AiArtistNativeToolExecutor {
                         call.layerId.isBlank() &&
                         call.layerName.isNotBlank() &&
                         AiArtistQualityPolicy.isStaticPropOrBackdropLayer(targetName)
+                    // A static environment layer (backdrop / ground / table / room) must hold
+                    // the SAME artwork on every frame of the shot. Previously this was only
+                    // true for freshly auto-created layers, so a background that the AI
+                    // created explicitly and then drew into was painted on the current frame
+                    // only - every other frame fell back to the flat project background.
+                    // The decision now depends on what the target layer IS, not on whether
+                    // the executor happened to create it in this call.
+                    val targetIsStaticLayer = AiArtistQualityPolicy.isStaticPropOrBackdropLayer(targetName) ||
+                        call.layerPurpose.equals("BACKGROUND", ignoreCase = true) ||
+                        call.layerRole.equals("BACKGROUND", ignoreCase = true) ||
+                        call.layerPurpose.equals("ENVIRONMENT", ignoreCase = true) ||
+                        call.layerPurpose.equals("PROP", ignoreCase = true) &&
+                        AiArtistQualityPolicy.isStaticPropOrBackdropLayer(targetName)
                     val targetIdx = if (existingMatch != null) {
                         ctx.project.layers.indexOfFirst { it.id == existingMatch.id }
                     } else if (isNewStaticProp) {
@@ -422,7 +441,7 @@ object AiArtistNativeToolExecutor {
                     if (converted.isNotEmpty()) {
                         val frames = targetLayer.frames.toMutableList()
                         while (frames.size < ctx.project.frameCount) frames.add(FrameData())
-                        val spanAll = call.applyToAllFrames || isNewStaticProp
+                        val spanAll = call.applyToAllFrames || targetIsStaticLayer
                         val targetFrames = if (spanAll) frames.indices.toList() else listOf(fi)
                         val addedIds = mutableListOf<String>()
                         targetFrames.forEach { tIdx ->
@@ -916,15 +935,21 @@ object AiArtistNativeToolExecutor {
         val colorArgb = parseHexColor(spec.colorHex) ?: 0xFF16161DL
         val fillArgb = parseHexColor(spec.fillHex)
         val gradEnd = parseHexColor(spec.gradientEndHex)
+        // Normalize the coordinate space. The model is told to use [0..1], but it
+        // sometimes answers in percentages (0..100) or in pixels. Previously every such
+        // answer was clamped into [0..1], which collapsed the whole drawing into a dot
+        // in the bottom-right corner with no feedback. We now detect the space and
+        // rescale so the artwork actually lands on the canvas.
+        val coordScale = detectCoordinateScale(spec.points)
         val rawPts = spec.points.map { p ->
             NormalizedPoint(
-                x = p.x.coerceIn(0.01f, 0.99f),
-                y = p.y.coerceIn(0.01f, 0.99f),
+                x = (p.x * coordScale.first).coerceIn(0.01f, 0.99f),
+                y = (p.y * coordScale.second).coerceIn(0.01f, 0.99f),
                 pressure = p.pressure.takeIf { it.isFinite() }?.coerceIn(0.05f, 1.5f) ?: 1f,
-                inHandleX = p.inHandleX?.takeIf { it.isFinite() }?.coerceIn(-0.5f, 1.5f),
-                inHandleY = p.inHandleY?.takeIf { it.isFinite() }?.coerceIn(-0.5f, 1.5f),
-                outHandleX = p.outHandleX?.takeIf { it.isFinite() }?.coerceIn(-0.5f, 1.5f),
-                outHandleY = p.outHandleY?.takeIf { it.isFinite() }?.coerceIn(-0.5f, 1.5f),
+                inHandleX = p.inHandleX?.takeIf { it.isFinite() }?.let { (it * coordScale.first).coerceIn(-0.5f, 1.5f) },
+                inHandleY = p.inHandleY?.takeIf { it.isFinite() }?.let { (it * coordScale.second).coerceIn(-0.5f, 1.5f) },
+                outHandleX = p.outHandleX?.takeIf { it.isFinite() }?.let { (it * coordScale.first).coerceIn(-0.5f, 1.5f) },
+                outHandleY = p.outHandleY?.takeIf { it.isFinite() }?.let { (it * coordScale.second).coerceIn(-0.5f, 1.5f) },
             )
         }
         val nowMs = System.currentTimeMillis()
@@ -1020,7 +1045,12 @@ object AiArtistNativeToolExecutor {
             fillColorArgb = if (shapeKind == null && spec.filled) (fillArgb ?: colorArgb) else fillArgb,
             gradientStyle = gradStyle,
             gradientEndColorArgb = if (gradStyle != GradientStyle.NONE) gradEnd else null,
-            tapered = spec.tapered || hasVariablePressure || isInkBrush,
+            // Only an explicit request or an ink brush uses the tapered ribbon renderer.
+            // Variable pressure ALONE used to force every AI stroke into the ribbon path,
+            // which approximates the Catmull-Rom curve with straight chords and produced
+            // the faceted "rough sketch" look. Smooth contours now use the smooth-path
+            // renderer, and the model can still ask for taper when it wants line weight.
+            tapered = spec.tapered || isInkBrush,
             alphaClipped = spec.alphaClipped,
             brushTuning = tuning,
             blurStrength = spec.blurStrength.coerceIn(0f, 1f),
@@ -1034,6 +1064,25 @@ object AiArtistNativeToolExecutor {
             creationSource = creationSource,
             createdAtMs = nowMs,
         )
+    }
+
+    /**
+     * Detects the coordinate space the model used and returns the scale that maps it onto
+     * the normalized [0..1] canvas space.
+     *
+     * - [0..1]   -> identity (the documented format)
+     * - [0..100] -> percentage space, divided by 100
+     * - larger   -> pixel space, divided by the assumed pixel canvas size
+     */
+    internal fun detectCoordinateScale(points: List<ArtistPoint>): Pair<Float, Float> {
+        if (points.isEmpty()) return 1f to 1f
+        val maxAbsX = points.maxOf { kotlin.math.abs(it.x) }
+        val maxAbsY = points.maxOf { kotlin.math.abs(it.y) }
+        val maxAbs = maxOf(maxAbsX, maxAbsY)
+        if (!maxAbs.isFinite() || maxAbs <= 1.02f) return 1f to 1f
+        if (maxAbs <= 100.5f) return 0.01f to 0.01f
+        val inv = 1f / ASSUMED_PIXEL_CANVAS_SIZE
+        return inv to inv
     }
 
     /**

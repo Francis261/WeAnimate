@@ -14,6 +14,14 @@ data class AiModelCapabilities(
     val supportsVision: Boolean = true,
     val supportsToolCalling: Boolean = true,
     val supportsDirectImageGen: Boolean = false,
+    /**
+     * Provider-reported model context window in tokens, or 0 when the provider does not
+     * expose it. The orchestrator falls back to a configurable default in that case and
+     * never assumes every provider supports the maximum allowed window.
+     */
+    val contextWindowTokens: Int = 0,
+    /** Maximum tokens the provider allows the model to emit for one response. */
+    val maxOutputTokens: Int = 8_192,
 )
 
 /**
@@ -139,6 +147,34 @@ data class ArtistTaskState(
     val projectRevision: Long = 0L,
     val lastReconciliationSummary: String = "",
     val lastProgressLabel: String = "",
+    // ------------------------------------------------------------------
+    // Scene representation (Part 2) — the authoritative description of what
+    // the shot contains, which objects are allowed to move, and which
+    // background artwork has been accepted as the reference.
+    // ------------------------------------------------------------------
+    val sceneModel: AiArtistSceneModel = AiArtistSceneModel(),
+    // ------------------------------------------------------------------
+    // Renewable execution (Part 9) — a task runs in renewable batches. A batch
+    // ending is NOT task completion; the loop automatically starts the next
+    // batch while work remains.
+    // ------------------------------------------------------------------
+    val executionBatch: Int = 0,
+    /** Model calls consumed inside the current batch. */
+    val batchCallCount: Int = 0,
+    /** Model calls consumed across the whole task. */
+    val totalModelCalls: Int = 0,
+    /** Hard safety ceiling on total model calls for one task. */
+    val maxTotalModelCalls: Int = 240,
+    /** Consecutive batches that produced no new artwork. */
+    val noProgressBatches: Int = 0,
+    /** Model calls consumed by the most recent batch. */
+    val lastBatchCallCount: Int = 0,
+    // ------------------------------------------------------------------
+    // Context management (Part 10)
+    // ------------------------------------------------------------------
+    val contextCompactionCount: Int = 0,
+    val contextEstimateTokens: Int = 0,
+    val lastContextBudgetSource: String = "",
 ) {
     val progressPercent: Int
         get() {

@@ -81,8 +81,10 @@ object AiAnimationPlanner {
                     purpose = "BACKGROUND",
                     layerSpecId = bgId,
                     targetLayerName = "Background",
+                    // The background is static environment artwork: it is authored once and
+                    // reused on every frame, so it is planned as a single reference frame.
                     frameStart = 0,
-                    frameEnd = requestedFrames - 1,
+                    frameEnd = 0,
                     keyframeIndices = listOf(0),
                     dependencies = emptyList(),
                     parallelSafeGroup = "setup_independent",

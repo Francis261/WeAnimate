@@ -944,3 +944,101 @@ Transformed the existing **Native AI Artist** (`com.example.ai.artist.*`) into a
 - Focused Robolectric suite (`./gradlew :app:testDebugUnitTest --tests "com.example.StudioEntryPerformanceTest" --tests "com.example.FullFiveUpgradesTest" --tests "com.example.ProductionDirectorWorkflowTest" --console=plain`): **16/16 passed** (`StudioEntryPerformanceTest`: 3/3, `FullFiveUpgradesTest`: 6/6, `ProductionDirectorWorkflowTest`: 7/7; 0 failed, 0 skipped).
 - `compile_applet` → `Build succeeded - the applet is compiled`.
 - Remaining limitations: no physical Poco C64 device or Android emulator is available in this container; reinstall and retest studio creation/opening directly on the device.
+
+
+## Native AI Artist Production Upgrade — 2026-12-30
+
+Full audit: [`docs/NATIVE-AI-ARTIST-AUDIT.md`](docs/NATIVE-AI-ARTIST-AUDIT.md). The audit was
+performed on the working tree before any change and identified the real causes behind the
+reported "unrelated rough drawings" output.
+
+### Root Causes Fixed
+1. **Filled elements lost their outline and non-polygon fills flooded the whole canvas**
+   (`CanvasRenderer.drawElement`). The fill branch returned early (no outline) and fell back to
+   `canvas.drawRect(0,0,width,height)`. Because the executor reduces shape-kind elements to two
+   points, every `OVAL`/`RECT` with a `fillHex` painted an opaque full-canvas rectangle that hid
+   every layer beneath it — the "flat colour field with stray doodles" symptom. Fill is now
+   bounded by the element's own geometry and the contour is always drawn.
+2. **The 18-call limit was a hard, unresettable wall** (`ArtistTaskState.maxIterations`). The
+   counter was persisted, so the budget was cumulative across pauses and restarts, and Resume
+   re-entered the same check and halted again. Replaced by renewable execution batches
+   (`AiArtistExecutionPolicy`): batches of 12 calls auto-continue, and the task only stops when
+   it finishes or hits a real blocking condition (240-call safety ceiling, or 3 consecutive
+   no-progress batches).
+3. **The prompt was cut at a blind character offset and deleted the user's own request**
+   (`workingMemorySummary.take(4000)` with `ORIGINAL_REQUEST` emitted last). Replaced by
+   `AiArtistContextManager`: priority-ordered sections assembled against a provider-aware
+   token budget, with the original request always first. Provider-reported context metadata is
+   used when available, a configurable 230 000-token fallback otherwise (clamped at 250 000), and
+   a real context-limit error triggers immediate compaction + retry while ordinary HTTP 400
+   failures do not.
+4. **Backgrounds were written to the current frame only** (span decision depended on whether the
+   executor had just auto-created the layer). The span decision now depends on what the layer
+   *is*; static environment tasks are planned and reviewed as a single reference frame.
+5. **The AI never saw the result of its own work** — the post-draw render was never sent, and
+   every frame > 0 silently swapped the full canvas for an onion skin (of an unrelated layer
+   when the target did not match). The real composition is now delivered; onion skin is
+   available on explicit request and can ghost every visible layer.
+6. **The post-drawing review image usually did not contain the drawn frame** (the contact sheet
+   sampled the whole timeline and ignored the requested frames/layer), and the component lookup
+   compared ids from two different id spaces so the review collapsed to one frame. Scope is now
+   resolved by layer binding or name across both graphs.
+7. **A deterministic artwork gate now exists** (`AiArtistDefectDetector`): background drift,
+   missing character parts, floating limbs, unfilled regions, leftover construction guides,
+   duplicate parts and empty frames block stage acceptance and are reported back to the model
+   as targeted corrections.
+8. **Pixel/percentage-space coordinates collapsed drawings into a corner** (parse-time clamp to
+   `[0..1]`). The executor now detects the coordinate space and rescales; the previously dead
+   out-of-bounds validator warning can fire.
+9. **Stale path cache** after in-place point edits (cache key covered only id/count/endpoints) and
+   **every AI stroke being forced into the faceted ribbon renderer** are fixed.
+
+### New Files
+- `app/src/main/java/com/example/ai/artist/AiArtistSceneModel.kt` — scene representation with
+  deterministic object identity, per-frame presence signatures, accepted-background anchor,
+  drift detection and drift restoration.
+- `app/src/main/java/com/example/ai/artist/AiArtistContextManager.kt` — provider-aware context
+  budget, section-aware compaction, context-limit error detection.
+- `app/src/main/java/com/example/ai/artist/AiArtistExecutionPolicy.kt` — renewable batch policy.
+- `app/src/main/java/com/example/ai/artist/AiArtistDefectDetector.kt` — deterministic defect
+  detection and structured critique.
+- `app/src/test/java/com/example/AiArtistProductionPipelineTest.kt` — 22 regression tests.
+- `app/src/test/java/com/example/AiArtistBenchmarkSuiteTest.kt` — end-to-end benchmark suite.
+- `docs/NATIVE-AI-ARTIST-AUDIT.md` — the root-cause audit.
+
+### Files Modified
+- `app/src/main/java/com/example/engine/CanvasRenderer.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistNativeToolExecutor.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistQualityPolicy.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistModels.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistWorkingMemory.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistProviders.kt`
+- `app/src/main/java/com/example/ai/artist/AiArtistSystemPrompts.kt`
+- `app/src/main/java/com/example/ai/artist/AiStudioInspector.kt`
+- `app/src/main/java/com/example/ai/artist/AnimationTaskManager.kt`
+- `app/src/main/java/com/example/ai/artist/director/AiAnimationDirector.kt`
+- `app/src/main/java/com/example/ai/artist/director/AiAnimationPlanner.kt`
+- `app/src/main/java/com/example/ai/artist/director/AiVisualContextEngine.kt`
+- `app/src/main/java/com/example/ai/AiStudioMemory.kt`
+- `app/src/main/java/com/example/viewmodel/EditorViewModelAiArtistOps.kt`
+- `app/src/main/java/com/example/ui/components/AiArtistPanel.kt`
+- `app/src/test/java/com/example/ProductionDirectorWorkflowTest.kt` (robust reflection lookup;
+  corrected onion-skin expectation)
+- `app/src/test/java/com/example/AiArtistContextAndLayerPersistenceTest.kt` (assert against the
+  real budgeted summary path instead of a blind character cut)
+
+### Verification Results & Remaining Limitations
+- New suites (`./gradlew :app:testDebugUnitTest --tests "com.example.AiArtistProductionPipelineTest" --tests "com.example.AiArtistBenchmarkSuiteTest" --console=plain`): **30/30 passed** (22 regression + 8 benchmark).
+- Full unit test run (`./gradlew :app:testDebugUnitTest --console=plain`): **TOTAL=395 PASSED=393 FAILED=0 ERRORS=0 SKIPPED=2** (the 2 skips are the env-gated live-provider parity tests `LiveNvidiaParityTest` and `LiveOpenRouterParityTest`).
+- Android build (`./gradlew :app:assembleDebug --console=plain`): **BUILD SUCCESSFUL** -> `app/build/outputs/apk/debug/app-debug.apk` (37.1 MB). The first attempt failed only in `:app:validateSigningDebug` because `debug.keystore` was absent from this container; a standard Android debug keystore was generated locally (it is git-ignored).
+- Benchmark renders written to `app/build/benchmark-output/` (62 PNGs): `benchmarkA_*` (bouncing ball, background + ball), `benchmarkB_*` (anime character), `benchmarkC_*` (walk cycle), `benchmarkD_*` (fight sequence), `benchmarkE_*` (multi-plane environment), `benchmarkF_*` (self-correction).
+- The long-run workflow simulation executes **45 model calls across 4 batches and includes
+  context-compaction events**, and asserts the task is never blocked by the old 18-call wall.
+- Remaining limitations (also listed in the audit): the AI's `FLOOD_FILL` still does not use
+  `engine/FloodFillEngine`; AI inspection renders do not apply the camera; character identity
+  is project-scoped rather than per-scene and `partRegistry` is still a flat name list;
+  `DirectorPoseSpec`'s numeric channels are still not consumed to drive bone transforms;
+  gradients remain 2-stop; the GIF palette is still built from 4 sampled frames; the op-signature
+  hash is still lossy; and **no live-model benchmark was executed** — the benchmarks use a
+  scripted provider and verify the deterministic half of the acceptance criteria only, so the
+  rendered PNGs still need a human artistic review.

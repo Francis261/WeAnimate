@@ -72,75 +72,32 @@ object AiArtistWorkingMemory {
     /**
      * Compact, context-budget-friendly working memory summary fed into each autonomous step
      * so the model never forgets its objective, decisions, layers, or past corrections.
-     * Critical identity fields (ACTIVE_LAYER_ID, LAYER_REGISTRY, ANIMATION_TASKS) are emitted
-     * first so truncation under tight context limits never drops them.
+     *
+     * The summary is assembled from priority-ordered sections by [AiArtistContextManager]
+     * instead of being cut at an arbitrary character offset. The original user request is
+     * emitted FIRST, so a long task can never lose the user's own instructions.
      */
-    fun buildCompactSummary(state: ArtistTaskState): String = buildString {
-        appendLine("OBJECTIVE: ${state.mainObjective}")
-        appendLine("ACTIVE_FRAME: F${state.activeFrameIndex + 1} | ACTIVE_LAYER_ID: ${state.activeLayerId ?: "none"} | PROJECT_REVISION: ${state.projectRevision}")
-        if (state.lastProgressLabel.isNotBlank()) {
-            appendLine("PROGRESS: ${state.lastProgressLabel}")
-        }
-        if (state.layerEntries.isNotEmpty()) {
-            appendLine("LAYER_REGISTRY (reuse exact layerId — NEVER create duplicate layers for the same purpose or across frames):")
-            state.layerEntries.values.sortedBy { it.orderIndex }.forEach { e ->
-                val doneStr = if (e.completedFrames.isEmpty()) "empty" else e.completedFrames.sorted().joinToString(",") { "F${it + 1}" }
-                val flags = buildList {
-                    if (e.isLocked) add("locked")
-                    if (!e.isVisible) add("hidden")
-                    if (e.characterOrObject.isNotBlank()) add("char=${e.characterOrObject}")
-                }.joinToString(",")
-                appendLine("  - #${e.orderIndex} \"${e.name}\" id=${e.layerId} purpose=${e.purpose} frames=[$doneStr] status=${e.status.name}${if (flags.isNotEmpty()) " ($flags)" else ""}")
-            }
-        } else if (state.layerRegistry.isNotEmpty()) {
-            appendLine("LAYER_REGISTRY: ${state.layerRegistry.entries.joinToString { "${it.key}=${it.value}" }}")
-        }
-        if (state.animationTasks.isNotEmpty()) {
-            val nextTask = AnimationTaskManager.nextActionableTask(state)
-            appendLine("ANIMATION_TASKS (finish active IN_PROGRESS task before switching; ALWAYS pass exact layerId):")
-            state.animationTasks.forEach { t ->
-                val mark = if (nextTask?.id == t.id) "-> " else "   "
-                val doneStr = if (t.completedFrames.isEmpty()) "none" else t.completedFrames.sorted().joinToString(",") { "F${it + 1}" }
-                val popStr = if (t.populatedFrames.isEmpty()) "none" else t.populatedFrames.sorted().joinToString(",") { "F${it + 1}" }
-                val idStr = when {
-                    t.layerId.isNotBlank() -> "id=${t.layerId}"
-                    t.expectedLayerId.isNotBlank() -> "MISSING_LAYER_ID=${t.expectedLayerId}"
-                    else -> "id=UNBOUND"
-                }
-                val depStr = if (t.dependencies.isNotEmpty()) " deps=${t.dependencies.size}" else ""
-                val indepStr = if (t.requiresIndependentLayer) " [independent]" else " [shared]"
-                val corrStr = if (t.outstandingCorrections.isNotEmpty()) " fixes=[${t.outstandingCorrections.joinToString("; ")}]" else ""
-                appendLine("$mark\"${t.title}\" layer=\"${t.layerName}\" ($idStr, role=${t.purpose}$indepStr) F${t.frameStart + 1}-F${t.frameEnd + 1} populated=[$popStr] done=[$doneStr] : ${t.status.name}$depStr$corrStr")
-            }
-        }
-        if (state.pendingUserNotes.isNotEmpty()) {
-            appendLine("NEW_USER_STEERING_INSTRUCTIONS (HIGH PRIORITY — preserve completed work): ${state.pendingUserNotes.joinToString(" | ")}")
-        }
-        appendLine("STAGES:")
-        state.stages.forEachIndexed { idx, s ->
-            val mark = if (idx == state.activeStageIndex) "-> " else "   "
-            appendLine("$mark[${idx + 1}] ${s.title} (${s.layerRole.name} -> \"${s.targetLayerName}\") : ${s.status.name} (attempts ${s.attempts}/${s.maxAttempts})${if (s.notes.isNotBlank()) " — ${s.notes}" else ""}")
-        }
-        if (state.lastReconciliationSummary.isNotBlank()) {
-            appendLine("RECONCILIATION: ${state.lastReconciliationSummary}")
-        }
-        appendLine("ITERATION: ${state.iterationCount + 1}/${state.maxIterations} (${state.progressPercent}% done)")
-        if (state.styleNotes.isNotBlank()) appendLine("STYLE: ${state.styleNotes}")
-        if (state.paletteHexes.isNotEmpty()) appendLine("PALETTE: ${state.paletteHexes.joinToString(", ")}")
-        if (state.completionCriteria.isNotEmpty()) {
-            appendLine("COMPLETION_CRITERIA: ${state.completionCriteria.joinToString(" | ")}")
-        }
-        if (state.decisions.isNotEmpty()) {
-            appendLine("RECENT_DECISIONS: ${state.decisions.takeLast(5).joinToString(" | ")}")
-        }
-        if (state.identifiedIssues.isNotEmpty()) {
-            appendLine("OPEN_ISSUES: ${state.identifiedIssues.takeLast(5).joinToString(" | ")}")
-        }
-        if (state.correctionsApplied.isNotEmpty()) {
-            appendLine("CORRECTIONS_DONE: ${state.correctionsApplied.takeLast(5).joinToString(" | ")}")
-        }
-        appendLine("ORIGINAL_REQUEST: ${state.originalRequest}")
-    }.trim()
+    fun buildCompactSummary(state: ArtistTaskState): String =
+        AiArtistContextManager.buildWorkingMemory(state, defaultBudget()).first
+
+    /**
+     * Budget-aware variant used by the production loop. Returns the assembled prompt body
+     * together with the compaction report so the caller can surface the compaction count.
+     */
+    fun buildCompactSummary(
+        state: ArtistTaskState,
+        budget: AiContextBudget,
+        tokenTarget: Int = budget.softTargetTokens,
+    ): Pair<String, AiContextAssembly> =
+        AiArtistContextManager.buildWorkingMemory(state, budget, tokenTarget)
+
+    /** Default budget used when a caller does not know the provider's context window. */
+    fun defaultBudget(): AiContextBudget = AiContextBudget(
+        contextWindowTokens = AiArtistContextManager.DEFAULT_FALLBACK_CONTEXT_TOKENS,
+        maxOutputTokens = 8_192,
+        reserveTokens = AiArtistContextManager.DEFAULT_RESERVE_TOKENS,
+        source = "fallback",
+    )
 
     fun toJson(state: ArtistTaskState): String {
         val o = JSONObject()
@@ -167,6 +124,18 @@ object AiArtistWorkingMemory {
         o.put("isStopped", state.isStopped)
         o.put("isCompleted", state.isCompleted)
         o.put("updatedAtMs", state.updatedAtMs)
+        // Scene representation (Part 2)
+        o.put("sceneModel", state.sceneModel.toJson())
+        // Renewable execution (Part 9) + context management (Part 10)
+        o.put("executionBatch", state.executionBatch)
+        o.put("batchCallCount", state.batchCallCount)
+        o.put("totalModelCalls", state.totalModelCalls)
+        o.put("maxTotalModelCalls", state.maxTotalModelCalls)
+        o.put("noProgressBatches", state.noProgressBatches)
+        o.put("lastBatchCallCount", state.lastBatchCallCount)
+        o.put("contextCompactionCount", state.contextCompactionCount)
+        o.put("contextEstimateTokens", state.contextEstimateTokens)
+        o.put("lastContextBudgetSource", state.lastContextBudgetSource)
 
         val stagesArr = JSONArray()
         state.stages.forEach { s ->
@@ -414,6 +383,16 @@ object AiArtistWorkingMemory {
             projectRevision = o.optLong("projectRevision", 0L),
             lastReconciliationSummary = o.optString("lastReconciliationSummary", ""),
             lastProgressLabel = o.optString("lastProgressLabel", ""),
+            sceneModel = AiArtistSceneModel.fromJson(o.optJSONObject("sceneModel")),
+            executionBatch = o.optInt("executionBatch", 0),
+            batchCallCount = o.optInt("batchCallCount", 0),
+            totalModelCalls = o.optInt("totalModelCalls", 0),
+            maxTotalModelCalls = o.optInt("maxTotalModelCalls", 240),
+            noProgressBatches = o.optInt("noProgressBatches", 0),
+            lastBatchCallCount = o.optInt("lastBatchCallCount", 0),
+            contextCompactionCount = o.optInt("contextCompactionCount", 0),
+            contextEstimateTokens = o.optInt("contextEstimateTokens", 0),
+            lastContextBudgetSource = o.optString("lastContextBudgetSource", ""),
         )
     }
 }

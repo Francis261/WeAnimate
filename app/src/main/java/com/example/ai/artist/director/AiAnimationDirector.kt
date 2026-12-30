@@ -1068,6 +1068,38 @@ object AiAnimationDirector {
         return session.copy(plan = synced, task = nextTask)
     }
 
+    /**
+     * Resolves the plan component that a stage belongs to.
+     *
+     * The director plan and the model's stage list live in different id spaces, so an
+     * exact id match often fails and downstream review silently falls back to a single
+     * frame. Layer binding and layer name are used as equivalent fallbacks so that
+     * frame-range-scoped work (review, in-between planning, continuity checks) always
+     * addresses the component the stage is really working on.
+     */
+    fun resolveComponentForStage(
+        session: DirectorSession?,
+        stageId: String,
+        layerId: String = "",
+        layerName: String = "",
+    ): DirectorComponentSpec? {
+        val components = session?.plan?.components ?: return null
+        components.firstOrNull { it.id == stageId }?.let { return it }
+        if (layerId.isNotBlank()) {
+            val boundLayerIds = session.plan.layerSpecs.mapNotNull { it.boundLayerId }.toSet()
+            if (layerId in boundLayerIds) {
+                components.firstOrNull { comp ->
+                    session.plan.layerSpecs.firstOrNull { it.specId == comp.layerSpecId }?.boundLayerId == layerId
+                }?.let { return it }
+            }
+        }
+        if (layerName.isNotBlank()) {
+            components.firstOrNull { it.targetLayerName.equals(layerName.trim(), ignoreCase = true) }
+                ?.let { return it }
+        }
+        return null
+    }
+
     private fun syncPlanFromLiveState(
         plan: AnimationPlan,
         task: ArtistTaskState,

@@ -163,6 +163,16 @@ object AnimationTaskManager {
         }
     }
 
+    /**
+     * True when a task describes static environment artwork that must stay identical on
+     * every frame of the shot (backgrounds, skies, ground planes, tables, rooms).
+     */
+    fun isStaticEnvironmentTask(purpose: String = "", layerName: String = ""): Boolean {
+        if (purpose.equals("BACKGROUND", ignoreCase = true)) return true
+        if (purpose.equals("ENVIRONMENT", ignoreCase = true)) return true
+        return AiArtistQualityPolicy.isStaticEnvironmentLayer(layerName, purpose)
+    }
+
     fun populatedFrameIndices(layer: LayerData): Set<Int> {
         val out = linkedSetOf<Int>()
         layer.frames.forEachIndexed { idx, frame ->
@@ -194,6 +204,11 @@ object AnimationTaskManager {
         val out = mutableListOf<AnimationTaskComponent>()
         stages.forEachIndexed { idx, st ->
             val purpose = inferPurpose(st.targetLayerName, st.layerRole.name)
+            // A static environment layer (backdrop / ground / table / room / sky) holds the
+            // SAME artwork on every frame. It must therefore be planned and reviewed as a
+            // single reference frame instead of being walked frame-by-frame, which is what
+            // used to make the AI redraw the background on every frame of the shot.
+            val isStaticEnv = isStaticEnvironmentTask(purpose, st.targetLayerName)
             val isStaticBg = purpose == "BACKGROUND"
             val reqIndependent = purpose in setOf("BACKGROUND", "FX", "SECONDARY_MOTION", "PROP", "SHADING", "HIGHLIGHT", "LINE_ART")
             val match = existingEntries.values.firstOrNull {
@@ -229,11 +244,15 @@ object AnimationTaskManager {
                 else -> AnimationTaskStatus.NOT_STARTED
             }
             val deps = if (idx > 0 && !isStaticBg) listOf(stages[idx - 1].id) else emptyList()
-            val keyFrames = if (maxFrame >= 3) {
+            val keyFrames = if (isStaticEnv) {
+                listOf(0)
+            } else if (maxFrame >= 3) {
                 listOf(0, maxFrame / 4, maxFrame / 2, (maxFrame * 3) / 4, maxFrame).distinct()
             } else {
                 (0..maxFrame).toList()
             }
+            val taskFrameStart = 0
+            val taskFrameEnd = if (isStaticEnv) 0 else maxFrame
             out.add(
                 AnimationTaskComponent(
                     id = st.id,
@@ -241,8 +260,8 @@ object AnimationTaskManager {
                     layerId = match?.layerId.orEmpty(),
                     layerName = match?.name ?: st.targetLayerName,
                     purpose = purpose,
-                    frameStart = 0,
-                    frameEnd = maxFrame,
+                    frameStart = taskFrameStart,
+                    frameEnd = taskFrameEnd,
                     keyFrames = keyFrames,
                     completedFrames = completed,
                     populatedFrames = popFrames,
@@ -567,7 +586,9 @@ object AnimationTaskManager {
             project.layers.firstOrNull { it.name.equals(comp.layerName.trim(), ignoreCase = true) } ?: return false
         }
         if (boundLayer.isLocked) return false
-        if (boundLayer.isBackgroundFill) {
+        if (boundLayer.isBackgroundFill || isStaticEnvironmentTask(comp.purpose, comp.layerName)) {
+            // Static environment artwork is identical on every frame, so a single
+            // populated reference frame proves the environment exists.
             val livePop = populatedFrameIndices(boundLayer)
             return livePop.isNotEmpty() || comp.completedFrames.isNotEmpty()
         }

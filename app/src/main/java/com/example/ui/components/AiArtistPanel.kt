@@ -332,7 +332,23 @@ fun AiArtistActivityPanel(
                     trackColor = StudioSurfaceHighest,
                 )
                 Text(
-                    text = "Step ${task.iterationCount}/${task.maxIterations} · ${task.activeModelLabel.ifBlank { "Native Studio Engine" }}${if (task.recoveryAttempts > 0) " · ${task.recoveryAttempts} recoveries" else ""}",
+                    text = "Batch ${task.executionBatch + 1} · Calls ${task.totalModelCalls}/${task.maxTotalModelCalls} · " +
+                        "${task.activeModelLabel.ifBlank { "Native Studio Engine" }}" +
+                        "${if (task.recoveryAttempts > 0) " · ${task.recoveryAttempts} recoveries" else ""}",
+                    color = TextSecondary,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 10.sp,
+                )
+                // Context, compaction and review status (Part 16)
+                val contextLine = buildString {
+                    append("Ctx ~${task.contextEstimateTokens} tok")
+                    if (task.contextCompactionCount > 0) append(" · ${task.contextCompactionCount} compaction")
+                    if (task.lastContextBudgetSource.isNotBlank()) append(" · ${task.lastContextBudgetSource}")
+                    append(" · ${if (task.sceneModel.hasAcceptedBackground) "bg locked" else "bg open"}")
+                    append(" · ${task.sceneModel.objects.size} objects")
+                }
+                Text(
+                    text = contextLine,
                     color = TextSecondary,
                     fontFamily = MonoFontFamily,
                     fontSize = 10.sp,

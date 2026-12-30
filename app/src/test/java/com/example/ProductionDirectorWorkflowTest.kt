@@ -188,8 +188,24 @@ class ProductionDirectorWorkflowTest {
         )
         assertTrue("Expected real bitmap attached for vision model on F2", f2Vision.wasImageAttached)
         assertNotNull(f2Vision.bitmap)
-        assertEquals(com.example.ai.artist.ArtistViewportMode.ONION_SKIN, f2Vision.mode)
+        // The attached image must be the REAL composition the model produced. It used to be
+        // swapped for an onion-skin render on every frame > 0, which meant the model never
+        // saw its own output and could not judge it.
+        assertEquals(com.example.ai.artist.ArtistViewportMode.FULL_CANVAS, f2Vision.mode)
         assertTrue(f2Vision.structuredGeometrySummary.contains("prevF=1"))
+
+        // Onion skin is still delivered when it is explicitly requested.
+        val f2Onion = AiVisualContextEngine.buildProviderVisualContext(
+            project = project,
+            frameIndex = 1,
+            projectRevision = 1L,
+            targetLayerId = "hero_layer",
+            requestedMode = com.example.ai.artist.ArtistViewportMode.ONION_SKIN,
+            supportsVision = true,
+            lastSentSignature = null,
+        )
+        assertEquals(com.example.ai.artist.ArtistViewportMode.ONION_SKIN, f2Onion.mode)
+        assertTrue("Expected an onion-skin bitmap when explicitly requested", f2Onion.wasImageAttached)
 
         // 2. Same unchanged frame & revision skips redundant upload
         val f2Dup = AiVisualContextEngine.buildProviderVisualContext(
@@ -434,7 +450,11 @@ class ProductionDirectorWorkflowTest {
 
         // Drive the REAL production entry point (using our injected provider directly)
         val opsKtClass = Class.forName("com.example.viewmodel.EditorViewModelAiArtistOpsKt")
-        val execMethod = opsKtClass.declaredMethods.firstOrNull { it.name.contains("runArtistExecutionLoop") }
+        // Match by exact name AND parameter count: the Kotlin compiler also emits synthetic
+        // "runArtistExecutionLoop$lambda$N" helpers whose names contain the same substring.
+        val execMethod = opsKtClass.declaredMethods.firstOrNull {
+            it.name == "runArtistExecutionLoop" && it.parameterCount == 5
+        }
         assertNotNull("Expected production runArtistExecutionLoop to exist", execMethod)
 
         // Initialize production Director session exactly as startAutonomousAiArtist does
@@ -525,7 +545,9 @@ class ProductionDirectorWorkflowTest {
 
     private fun invokeProductionLoop(provider: AiArtistProvider, memDir: File) {
         val opsKtClass = Class.forName("com.example.viewmodel.EditorViewModelAiArtistOpsKt")
-        val execMethod = opsKtClass.declaredMethods.firstOrNull { it.name.contains("runArtistExecutionLoop") }
+        val execMethod = opsKtClass.declaredMethods.firstOrNull {
+            it.name == "runArtistExecutionLoop" && it.parameterCount == 5
+        }
         assertNotNull("Expected production runArtistExecutionLoop to exist", execMethod)
         execMethod!!.isAccessible = true
         val prevProvider = AiArtistRuntime.provider

@@ -56,6 +56,8 @@ class FirebaseAiArtistProvider(
         supportsVision = selectedModelOption.supportsVision,
         supportsToolCalling = true,
         supportsDirectImageGen = true,
+        contextWindowTokens = selectedModelOption.contextWindowTokens,
+        maxOutputTokens = selectedModelOption.maxOutputTokens,
     ),
 ) : AiArtistProvider {
 
@@ -171,19 +173,36 @@ class FirebaseAiArtistProvider(
         canvasBitmap: Bitmap?,
         stageInstruction: String,
     ): ArtistStepResponse {
+        // The prompt is budgeted against the provider's real context window instead of
+        // being cut at a fixed character offset. A blind cut used to delete the user's
+        // own ORIGINAL_REQUEST from long tasks.
+        val budget = AiArtistContextManager.budgetFor(capabilities)
+        val memoryCap = budget.softTargetChars
+        val snapshotCap = (budget.softTargetChars / 4).coerceAtLeast(4_000)
+
         fun buildStepPrompt(compact: Boolean) = content("user") {
             if (canvasBitmap != null) image(canvasBitmap)
             text(
                 buildString {
-                    appendLine(workingMemorySummary.take(if (compact) 1600 else 4000))
+                    appendLine(
+                        AiArtistContextManager.trimPreservingHead(
+                            workingMemorySummary,
+                            if (compact) (budget.softTargetChars / 8).coerceAtLeast(2_000) else memoryCap,
+                        ),
+                    )
                     appendLine()
-                    appendLine(studioSnapshot.take(if (compact) 1600 else 3600))
+                    appendLine(
+                        AiArtistContextManager.trimPreservingHead(
+                            studioSnapshot,
+                            if (compact) (snapshotCap / 3).coerceAtLeast(1_200) else snapshotCap,
+                        ),
+                    )
                     appendLine()
                     appendLine("CURRENT_STEP_GOAL: $stageInstruction")
                     if (compact) {
-                        appendLine("COMPACT_MODE: Previous response hit max tokens. Emit 1-2 concise tool calls, max 8 elements, max 6 points per path, brief observation/critique.")
+                        appendLine("COMPACT_MODE: Previous response hit max tokens. Emit 1-2 concise tool calls, max 8 elements, max 6 points per path, brief observation/critique. The task, layer ids and active frame above are still authoritative - never restart the task.")
                     } else {
-                        appendLine("Inspect the attached live canvas image carefully, execute high-craft native drawing/refinement tools (max 14 elements this turn for crisp pacing), and verify progress honestly.")
+                        appendLine("The attached image is the CURRENT rendered canvas state. Execute high-craft native drawing/refinement tools (max 14 elements this turn for crisp pacing). Only claim what you can actually see in the image.")
                     }
                 }
             )
@@ -197,6 +216,12 @@ class FirebaseAiArtistProvider(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // An actual context-window overflow is not a generic failure: report it so the
+            // orchestrator can compact the working memory and retry immediately.
+            if (AiArtistContextManager.isContextLimitError(e)) {
+                Log.w(TAG, "Artist step exceeded the model context window", e)
+                throw AiContextLimitException(e.message ?: "context limit exceeded", e)
+            }
             if (!e.isMaxTokenStop()) throw e
             Log.w(TAG, "Artist step hit max tokens; retrying compactly", e)
             withTimeout(STEP_TIMEOUT_MS + 10_000L) {
@@ -723,8 +748,12 @@ class FirebaseAiArtistProvider(
                 if (!rawX.isFinite() || !rawY.isFinite()) continue
                 out.add(
                     ArtistPoint(
-                        x = rawX.coerceIn(0f, 1f),
-                        y = rawY.coerceIn(0f, 1f),
+                        // NOT clamped to [0..1] here. Clamping at parse time silently turned a
+                        // pixel-space or percentage-space answer into a dot in the bottom-right
+                        // corner and made the out-of-bounds validator warning unreachable.
+                        // The executor normalizes the coordinate space using project context.
+                        x = rawX.coerceIn(-4096f, 4096f),
+                        y = rawY.coerceIn(-4096f, 4096f),
                         pressure = p.optDouble("pressure", 1.0).toFloat().coerceIn(0.05f, 1.5f),
                         inHandleX = if (p.has("inHandleX") && !p.isNull("inHandleX")) p.optDouble("inHandleX").toFloat().takeIf { it.isFinite() } else null,
                         inHandleY = if (p.has("inHandleY") && !p.isNull("inHandleY")) p.optDouble("inHandleY").toFloat().takeIf { it.isFinite() } else null,
@@ -821,8 +850,12 @@ class FirebaseAiArtistProvider(
                     if (!rawX.isFinite() || !rawY.isFinite()) continue
                     pts.add(
                         ArtistPoint(
-                            x = rawX.coerceIn(0f, 1f),
-                            y = rawY.coerceIn(0f, 1f),
+                            // NOT clamped to [0..1] here. Clamping at parse time silently turned a
+                            // pixel-space or percentage-space answer into a dot in the bottom-right
+                            // corner and made the out-of-bounds validator warning unreachable.
+                            // The executor normalizes the coordinate space using project context.
+                            x = rawX.coerceIn(-4096f, 4096f),
+                            y = rawY.coerceIn(-4096f, 4096f),
                             pressure = p.optDouble("pressure", 1.0).toFloat().coerceIn(0.05f, 1.5f),
                             inHandleX = if (p.has("inHandleX") && !p.isNull("inHandleX")) p.optDouble("inHandleX").toFloat().takeIf { it.isFinite() } else null,
                             inHandleY = if (p.has("inHandleY") && !p.isNull("inHandleY")) p.optDouble("inHandleY").toFloat().takeIf { it.isFinite() } else null,

@@ -132,9 +132,12 @@ object AiVisualContextEngine {
         lastSentSignature: String?,
         forceUpload: Boolean = false,
     ): ProviderVisualContext {
-        val effectiveMode = if (frameIndex > 0 && requestedMode == ArtistViewportMode.FULL_CANVAS) {
-            ArtistViewportMode.ONION_SKIN
-        } else requestedMode
+        // The attached image must be the REAL composition the model just produced.
+        // Previously every frame > 0 silently swapped the full canvas for an onion-skin
+        // render, so the model never saw its own output and could not judge it.
+        // Onion skin remains available whenever the model explicitly asks for it via
+        // INSPECT_CANVAS(mode="ONION_SKIN").
+        val effectiveMode = requestedMode
 
         val sig = "${project.id}|rev=$projectRevision|layer=$targetLayerId|f=$frameIndex|mode=${effectiveMode.name}"
         val shouldRenderAdjacentOnion = supportsVision &&

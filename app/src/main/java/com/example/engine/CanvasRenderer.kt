@@ -156,7 +156,18 @@ object CanvasRenderer {
         val pts = el.points
         val f = pts.firstOrNull()
         val l = pts.lastOrNull()
-        val key = "${el.id}|${pts.size}|${closed}|${filled}|${width.toInt()}x${height.toInt()}|${((f?.x ?: 0f) * 1000).toInt()},${((f?.y ?: 0f) * 1000).toInt()}|${((l?.x ?: 0f) * 1000).toInt()},${((l?.y ?: 0f) * 1000).toInt()}"
+        // The cache key MUST cover the whole geometry: keying on the id, the point count
+        // and the first/last point only meant that an in-place edit of an interior point
+        // (EDIT_PATH_POINTS) kept serving the stale Path for the rest of the session.
+        val geometryDigest = pts.fold(1469598103934665603L) { acc, p ->
+            var h = acc
+            h = (h xor (p.x.toRawBits().toLong() * 31L)) * 1099511628211L
+            h = (h xor (p.y.toRawBits().toLong() * 17L)) * 1099511628211L
+            h = (h xor (p.outHandleX?.toRawBits()?.toLong() ?: 0L) * 13L) * 1099511628211L
+            h = (h xor (p.outHandleY?.toRawBits()?.toLong() ?: 0L) * 11L) * 1099511628211L
+            h
+        }
+        val key = "${el.id}|$geometryDigest|${pts.size}|${closed}|${filled}|${width.toInt()}x${height.toInt()}|${((f?.x ?: 0f) * 1000).toInt()},${((f?.y ?: 0f) * 1000).toInt()}|${((l?.x ?: 0f) * 1000).toInt()},${((l?.y ?: 0f) * 1000).toInt()}"
         synchronized(smoothPathCache) {
             smoothPathCache[key]?.let { return it }
         }
@@ -590,7 +601,13 @@ object CanvasRenderer {
                 applyParallaxCameraTransform(canvas, cam, layer.parallaxDepth, width, height)
             }
 
-            val isOnionTarget = if (validSoloIdx != null) idx == validSoloIdx else idx == safeActiveIdx
+            // A negative activeLayerIndex means "onion skin every visible layer", which is
+            // what the AI continuity reference needs: it must see how the background AND
+            // the character moved between frames, not one layer in isolation.
+            val onionAllLayers = activeLayerIndex < 0
+            val isOnionTarget = if (validSoloIdx != null) idx == validSoloIdx
+            else if (onionAllLayers) true
+            else idx == safeActiveIdx
             if (drawOnionBehind && isOnionTarget) {
                 drawOnionSkinsForLayer(canvas, layer, frameIndex, project.frameCount, width, height, project.onionSkin)
             }
@@ -2344,10 +2361,24 @@ object CanvasRenderer {
             return
         }
 
+        // ------------------------------------------------------------------
+        // FILL PASS
+        // A fill is only ever painted inside the element's own geometry.
+        // It NEVER falls back to a full-canvas rectangle (that flooded the
+        // whole composition with a single fill colour), and it NEVER returns
+        // early, because the contour below must still be drawn on top of it.
+        // ------------------------------------------------------------------
+        val isFillableShape = el.shapeKind != null &&
+            el.shapeKind != ShapeKind.LINE &&
+            el.shapeKind != ShapeKind.ARROW &&
+            el.points.size >= 2
+        val isFillablePath = el.shapeKind == null &&
+            el.points.size >= 3 &&
+            (el.isClosedPath || el.shapeFilled)
+
         if (el.fillColorArgb != null) {
-            val isVectorPolygon = el.points.size >= 3 && (el.isClosedPath || el.shapeFilled)
-            if (!isOnionTint || isVectorPolygon) {
-                val targetPath = if (isVectorPolygon) {
+            if (!isOnionTint || isFillablePath) {
+                val targetPath = if (isFillablePath) {
                     getCachedPath(el, width, height, closed = true, filled = true)
                 } else null
                 val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -2371,14 +2402,24 @@ object CanvasRenderer {
                                 )
                             }
                         } else {
+                            // Shape fills are bounded by the shape's own rectangle,
+                            // never by the canvas.
+                            val s = el.points.firstOrNull()
+                            val e = el.points.lastOrNull()
+                            val left = (minOf(s?.x ?: 0f, e?.x ?: 0f) * width)
+                            val right = (maxOf(s?.x ?: 0f, e?.x ?: 0f) * width)
+                            val top = (minOf(s?.y ?: 0f, e?.y ?: 0f) * height)
+                            val bottom = (maxOf(s?.y ?: 0f, e?.y ?: 0f) * height)
+                            val bw = (right - left).coerceAtLeast(1f)
+                            val bh = (bottom - top).coerceAtLeast(1f)
                             shader = if (el.gradientStyle == GradientStyle.RADIAL) {
                                 RadialGradient(
-                                    width * 0.5f, height * 0.5f, maxOf(width, height) * 0.65f,
+                                    (left + right) * 0.5f, (top + bottom) * 0.5f, maxOf(bw, bh) * 0.6f,
                                     el.fillColorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP,
                                 )
                             } else {
                                 LinearGradient(
-                                    0f, 0f, 0f, height,
+                                    left, top, left, bottom,
                                     el.fillColorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP,
                                 )
                             }
@@ -2390,11 +2431,12 @@ object CanvasRenderer {
                 }
                 if (targetPath != null) {
                     canvas.drawPath(targetPath, fillPaint)
-                } else {
-                    canvas.drawRect(0f, 0f, width, height, fillPaint)
+                } else if (isFillableShape) {
+                    drawShape(canvas, el.shapeKind!!, el.points.first(), el.points.last(), width, height, fillPaint)
                 }
+                // Elements without drawable geometry (single-point dots, bare
+                // lines) are intentionally left unfilled instead of flooding.
             }
-            return
         }
 
         if (el.textContent != null && el.points.isNotEmpty()) {
@@ -2413,9 +2455,9 @@ object CanvasRenderer {
                 strokeWidth = strokePx * 1.4f
                 color = Color.TRANSPARENT
             } else {
-                style = if (el.shapeFilled && el.shapeKind != null && el.shapeKind != ShapeKind.LINE && el.shapeKind != ShapeKind.ARROW) {
-                    Paint.Style.FILL
-                } else Paint.Style.STROKE
+                // The contour pass always strokes. Filled shapes get their fill
+                // painted separately below so the outline is never lost.
+                style = Paint.Style.STROKE
                 BrushEngine.configureStrokePaint(this, el, strokePx, isOnionTint)
                 // Gradient fill shader for filled shapes
                 val endCol = el.gradientEndColorArgb
@@ -2446,7 +2488,26 @@ object CanvasRenderer {
         }
 
         if (el.shapeKind != null && el.points.size >= 2) {
-            drawShape(canvas, el.shapeKind, el.points.first(), el.points.last(), width, height, paint)
+            val shapeFillable = el.shapeKind != ShapeKind.LINE && el.shapeKind != ShapeKind.ARROW
+            if (el.shapeFilled && shapeFillable) {
+                // Base fill when the model did not supply an explicit fill colour.
+                if (el.fillColorArgb == null) {
+                    val baseFill = Paint(paint).apply {
+                        style = Paint.Style.FILL
+                        shader = null
+                        color = el.colorArgb.toInt()
+                    }
+                    drawShape(canvas, el.shapeKind, el.points.first(), el.points.last(), width, height, baseFill)
+                }
+                // Contour on top of the fill so the shape keeps a readable contour.
+                val outlinePaint = Paint(paint).apply {
+                    style = Paint.Style.STROKE
+                    shader = null
+                }
+                drawShape(canvas, el.shapeKind, el.points.first(), el.points.last(), width, height, outlinePaint)
+            } else {
+                drawShape(canvas, el.shapeKind, el.points.first(), el.points.last(), width, height, paint)
+            }
             return
         }
 
@@ -2475,22 +2536,18 @@ object CanvasRenderer {
                 }
             }
             val polyPath = getCachedPath(el, width, height, closed = true, filled = true)
-            val fillPaint = Paint(paint).apply {
-                style = Paint.Style.FILL
-                val endCol = el.gradientEndColorArgb
-                if (endCol != null && el.gradientStyle != GradientStyle.NONE && !isOnionTint) {
-                    val cx = (pMinX + pMaxX) * 0.5f
-                    val cy = (pMinY + pMaxY) * 0.5f
-                    shader = if (el.gradientStyle == GradientStyle.RADIAL) {
-                        val rad = (maxOf(pMaxX - pMinX, pMaxY - pMinY) * 0.65f).coerceAtLeast(4f)
-                        RadialGradient(cx, cy, rad, el.colorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP)
-                    } else {
-                        LinearGradient(cx, pMinY, cx, pMaxY.coerceAtLeast(pMinY + 1f), el.colorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP)
-                    }
+            // When an explicit fill colour was supplied it was already painted by the
+            // FILL PASS above; otherwise fill with the element's base colour here.
+            if (el.fillColorArgb == null) {
+                val fillPaint = Paint(paint).apply {
+                    style = Paint.Style.FILL
+                    shader = null
+                    color = el.colorArgb.toInt()
                 }
+                canvas.drawPath(polyPath, fillPaint)
             }
-            canvas.drawPath(polyPath, fillPaint)
-            return
+            // No early return: the contour is stroked by the brush pass below, so a
+            // filled silhouette keeps its outline instead of becoming a flat blob.
         }
 
         if (el.isEraser) {

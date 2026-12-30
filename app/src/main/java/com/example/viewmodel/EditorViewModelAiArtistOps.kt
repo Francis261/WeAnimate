@@ -24,7 +24,13 @@ import com.example.ai.AiToolCallStatus
 import com.example.ai.AiVideoReviewRequest
 import com.example.ai.formatFriendlyAiError
 import com.example.ai.isMaxTokenStop
+import com.example.ai.artist.AiArtistContextManager
+import com.example.ai.artist.AiArtistDefectDetector
+import com.example.ai.artist.AiArtistExecutionPolicy
 import com.example.ai.artist.AiArtistNativeToolExecutor
+import com.example.ai.artist.AiArtistSceneBuilder
+import com.example.ai.artist.SceneObjectKind
+import com.example.ai.artist.AiContextLimitException
 import com.example.ai.artist.AiArtistProvider
 import com.example.ai.artist.AiArtistQualityPolicy
 import com.example.ai.artist.AiArtistRunMode
@@ -1496,7 +1502,53 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
     val stageFramesComplete = !directorBlockedConflict &&
         AnimationTaskManager.canCompleteStage(nextTask, curStage.id, projectForInspect, requireVerified = true)
     val incompleteComp = nextTask.animationTasks.firstOrNull { it.id == curStage.id }
-    val directorComp = AiArtistRuntime.activeDirectorSession?.plan?.components?.firstOrNull { it.id == curStage.id }
+    // The director plan and the stage list use different id spaces, so an exact id match
+    // frequently fails and the review silently collapses to a single frame. Resolve the
+    // component by layer binding / layer name as well, so the review always covers the
+    // component's real frame range.
+    val activeLayerIdForReview = nextTask.activeLayerId.orEmpty()
+    val activeLayerNameForReview = projectForInspect.layers
+        .firstOrNull { it.id == activeLayerIdForReview }?.name.orEmpty()
+    val directorComp = AiAnimationDirector.resolveComponentForStage(
+        session = AiArtistRuntime.activeDirectorSession,
+        stageId = curStage.id,
+        layerId = activeLayerIdForReview,
+        layerName = activeLayerNameForReview,
+    )
+    // ------------------------------------------------------------------
+    // Deterministic artwork gate (Part 7).
+    //
+    // Every frame that is about to be accepted is checked against the real
+    // document: background drift, missing character parts, floating limbs,
+    // unfilled regions, leftover construction guides, duplicate objects and
+    // empty frames. A frame is NOT accepted just because the drawing tool ran.
+    // ------------------------------------------------------------------
+    val plannedFrames = (directorComp?.allPlannedFrames?.sorted()
+        ?: (incompleteComp?.let { (it.frameStart..it.frameEnd).toList() } ?: listOf(frameIdx)))
+    val claimedComplete = (directorComp?.drawnCompleteFrames
+        ?: incompleteComp?.completedFrames
+        ?: emptySet()).toSet()
+    // Only frames that are already drawn (or that the model claims are finished) are
+    // critiqued. A frame that has simply not been drawn yet must not block the stage.
+    val framesToCritique = plannedFrames.filter { f ->
+        f in claimedComplete || projectForInspect.layers.any { layer ->
+            layer.isVisible && layer.frames.getOrNull(f)?.elements?.any {
+                !it.isHidden && !it.isEraser && it.points.isNotEmpty()
+            } == true
+        }
+    }
+    val deterministicCritiques = framesToCritique
+        .map { f ->
+            AiArtistDefectDetector.critiqueFrame(
+                project = projectForInspect,
+                frameIndex = f,
+                scene = nextTask.sceneModel,
+                characters = projectForInspect.characters,
+            )
+        }
+    val deterministicIssues = deterministicCritiques.flatMap { it.issues }
+    val deterministicBlocking = deterministicIssues.filter { it.severity.isBlocking }
+
     val canAdvanceCandidate = gate.canAdvance && stageFramesComplete && !directorBlockedConflict
 
     var nextStageIdx = curIdx
@@ -1594,6 +1646,20 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
             AiArtistRuntime.lastVisualReviewSource = actualReviewSource
             reviewApproved = qcReport.passedGate && visionInspection.passed
         }
+    }
+
+    // The deterministic gate is a hard floor: even a passing vision review cannot
+    // accept a frame whose background drifted or whose limbs are floating.
+    if (deterministicBlocking.isNotEmpty()) {
+        reviewApproved = false
+        reviewDefectSummary = (reviewDefectSummary + deterministicBlocking.map { issue ->
+            "[${issue.severity.label}] ${issue.component}: ${issue.problem} -> ${issue.suggestedCorrection}"
+        }).distinct()
+        extraObs = "Deterministic artwork gate rejected the stage:\n" +
+            deterministicBlocking.joinToString("\n") { issue ->
+                "- ${issue.component} (F${issue.frameIndex + 1}): ${issue.problem} Fix: ${issue.suggestedCorrection}"
+            } +
+            "\nFix ONLY the affected components; do not redraw unrelated artwork."
     }
 
     val canAdvanceStage = canAdvanceCandidate && reviewApproved
@@ -1715,6 +1781,20 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
         reconciledAfterStep
     }
 
+    // The scene model is re-derived from the live document on every step so object
+    // identity, per-frame presence and the accepted background stay authoritative.
+    // It is applied HERE because the executor's task copy predates this step's drawing.
+    nextTask = nextTask.copy(
+        sceneModel = AiArtistSceneBuilder.sync(
+            existing = nextTask.sceneModel,
+            project = projectForInspect,
+            layerPurposes = nextTask.layerEntries.values.associate { it.layerId to it.purpose },
+            characterIds = nextTask.layerEntries.values
+                .filter { it.characterOrObject.isNotBlank() }
+                .associate { it.layerId to it.characterOrObject },
+        ),
+    )
+
     persistArtistTask(nextTask)
     AiArtistRuntime.activeDirectorSession = AiArtistRuntime.activeDirectorSession?.copy(
         task = nextTask,
@@ -1796,6 +1876,8 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
     var reviewCyclesDone = 0
     var forcedQualityRetries = 0
     var lastSentVisualSignature: String? = null
+    // Whether the CURRENT renewable batch produced any new artwork (no-progress guard).
+    var batchProducedArtwork = false
 
     try {
         while (true) {
@@ -1813,16 +1895,26 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                 task = task.copy(pendingUserNotes = (task.pendingUserNotes + queuedNotes).distinct())
             }
 
-            if (task.iterationCount >= task.maxIterations) {
+            // ------------------------------------------------------------------
+            // Renewable execution (Part 9).
+            //
+            // A task runs in renewable batches. Ending a batch is NOT task
+            // completion: the loop automatically starts the next batch while work
+            // remains. The policy decides whether the loop continues, starts a new
+            // batch, or hits a genuine blocking condition (safety ceiling, or
+            // repeated no-progress).
+            // ------------------------------------------------------------------
+            val executionDecision = AiArtistExecutionPolicy.evaluate(task)
+            if (executionDecision.isBlocked) {
                 val haltedTask = task.copy(
                     isCompleted = false,
                     isPaused = true,
-                    lastOperation = "Manual review required — reached iteration limit with unfinished stages.",
+                    lastOperation = executionDecision.blockedReason,
                     stages = task.stages.map {
                         if (it.status == ArtistStageStatus.IN_PROGRESS || it.status == ArtistStageStatus.PENDING || it.status == ArtistStageStatus.NEEDS_REVISION) {
                             it.copy(
                                 status = ArtistStageStatus.NEEDS_MANUAL_REVIEW,
-                                notes = it.notes.ifBlank { "Stopped at iteration limit (${task.maxIterations}) — review required." },
+                                notes = it.notes.ifBlank { executionDecision.blockedReason.take(96) },
                             )
                         } else it
                     },
@@ -1842,8 +1934,28 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                         ),
                     )
                 }
-                showStatus("AI Artist paused for manual review (iteration limit reached before all stages passed QC).")
+                showStatus("AI Artist paused for manual review (${executionDecision.blockedReason.take(70)})")
                 break
+            }
+
+            // Batch boundary: persist the checkpoint, record the batch, and continue.
+            // A batch ending is NOT task completion - the next batch starts immediately.
+            if (executionDecision.shouldStartNewBatch) {
+                val recorded = AiArtistExecutionPolicy.recordBatchOutcome(task, batchProducedArtwork)
+                val nextBatch = AiArtistExecutionPolicy.startNextBatch(recorded)
+                    .copy(lastOperation = "Batch ${task.executionBatch + 1} complete - continuing automatically.")
+                persistArtistTask(nextBatch)
+                task = nextBatch
+                batchProducedArtwork = false
+                _uiState.update {
+                    it.copy(
+                        aiArtistState = it.aiArtistState.copy(
+                            task = nextBatch,
+                            logFeed = (it.aiArtistState.logFeed + "Batch ${nextBatch.executionBatch} complete - continuing.").takeLast(20),
+                            directorSummary = AiAnimationDirector.buildUiSummary(AiArtistRuntime.activeDirectorSession, it.project),
+                        ),
+                    )
+                }
             }
 
             val stBefore = _uiState.value
@@ -1953,6 +2065,18 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             pendingReviewObservation = ""
             pendingFallbackObservation = ""
 
+            // Provider-aware context budgeting (Part 10). The prompt is assembled from
+            // priority-ordered sections against the provider's real context window, so
+            // the user's original request can never be cut away by a blind character trim.
+            val contextBudget = AiArtistContextManager.budgetFor(provider.capabilities)
+            val (budgetedMemory, memoryAssembly) = AiArtistWorkingMemory.buildCompactSummary(task, contextBudget)
+            task = task.copy(
+                contextEstimateTokens = memoryAssembly.estimatedTokens,
+                lastContextBudgetSource = contextBudget.source,
+                contextCompactionCount = task.contextCompactionCount +
+                    (if (memoryAssembly.wasCompacted) 1 else 0),
+            )
+
             val stepResp = try {
                 AiRetryPolicy.executeWithPacingAndRetry(
                     pacer = aiRequestPacer,
@@ -1966,13 +2090,29 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                         _uiState.update { it.copy(aiThinkingLabel = "Retrying ${ev.attempt}/${ev.maxRetries} in ${sec}s…") }
                     },
                 ) {
-                    provider.executeArtistStep(prepared.memorySummary, prepared.studioSnap.toPromptText(), visionBmpToSend, enrichedStageGoal)
+                    provider.executeArtistStep(budgetedMemory, prepared.studioSnap.toPromptText(), visionBmpToSend, enrichedStageGoal)
                 }
             } catch (e: CancellationException) {
                 if (visualCtx.bitmap == null) beforeBmp.recycle()
                 pendingReviewContactBmp?.recycle()
                 pendingReviewContactBmp = null
                 throw e
+            } catch (e: AiContextLimitException) {
+                // The provider reported a real context-window overflow: compact the working
+                // memory immediately and retry once with a tighter budget.
+                Log.w(ARTIST_TAG, "Context limit hit - compacting working memory and retrying", e)
+                val (compactedMemory, _) = AiArtistWorkingMemory.buildCompactSummary(
+                    state = task,
+                    budget = contextBudget,
+                    tokenTarget = AiArtistContextManager.TIGHT_PROMPT_TOKEN_TARGET,
+                )
+                task = task.copy(contextCompactionCount = task.contextCompactionCount + 1)
+                provider.executeArtistStep(
+                    compactedMemory,
+                    prepared.studioSnap.toPromptText(),
+                    visionBmpToSend,
+                    enrichedStageGoal,
+                )
             } catch (e: Exception) {
                 if (visualCtx.bitmap == null) beforeBmp.recycle()
                 pendingReviewContactBmp?.recycle()
@@ -2192,6 +2332,65 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             }
             if (visualCtx.bitmap == null) beforeBmp.recycle()
             afterBmp.recycle()
+
+            // ------------------------------------------------------------------
+            // Scene representation maintenance (Parts 2 & 6).
+            //
+            // The scene model is re-derived from the live document after every
+            // drawing step, so object identity, per-frame presence and the
+            // accepted background stay authoritative. A background that drifted
+            // away from the accepted reference is restored from that reference
+            // instead of being left to flicker between frames.
+            // ------------------------------------------------------------------
+            var scene = task.sceneModel
+            val layerPurposes = task.layerEntries.values.associate { it.layerId to it.purpose }
+            val characterIds = task.layerEntries.values
+                .filter { it.characterOrObject.isNotBlank() }
+                .associate { it.layerId to it.characterOrObject }
+            scene = AiArtistSceneBuilder.sync(
+                existing = scene,
+                project = projectForInspect,
+                layerPurposes = layerPurposes,
+                characterIds = characterIds,
+            )
+            val driftedFrames = AiArtistSceneBuilder.detectBackgroundDrift(scene, projectForInspect)
+            if (driftedFrames.isNotEmpty()) {
+                val (restoredProject, repaired) = AiArtistSceneBuilder.restoreAcceptedBackground(scene, projectForInspect)
+                if (repaired.isNotEmpty()) {
+                    _uiState.update { it.copy(project = restoredProject) }
+                    Log.i(
+                        ARTIST_TAG,
+                        "Restored accepted background on ${repaired.size} frame(s): ${driftedFrames.joinToString(",")}",
+                    )
+                    pendingFallbackObservation = listOf(
+                        pendingFallbackObservation,
+                        "Background drift detected on F${driftedFrames.joinToString(", F") { (it + 1).toString() }} " +
+                            "- the accepted background was restored. Keep the background layer identical on every frame.",
+                    ).filter { it.isNotBlank() }.joinToString(" ")
+                    scene = AiArtistSceneBuilder.sync(scene, _uiState.value.project ?: restoredProject, layerPurposes, characterIds)
+                }
+            }
+            // Accept the environment artwork once it exists on its reference frame.
+            if (!scene.hasAcceptedBackground) {
+                val environmentObject = scene.objects.firstOrNull { it.kind == SceneObjectKind.ENVIRONMENT }
+                if (environmentObject != null) {
+                    val envLayer = projectForInspect.layers.firstOrNull { it.id == environmentObject.layerId }
+                    val envFrameWithArt = envLayer?.frames?.indexOfFirst { fr ->
+                        fr.elements.any { !it.isHidden && !it.isEraser && it.points.isNotEmpty() }
+                    } ?: -1
+                    if (envFrameWithArt >= 0) {
+                        scene = AiArtistSceneBuilder.acceptBackground(scene, projectForInspect, envFrameWithArt)
+                    }
+                }
+            }
+            task = task.copy(sceneModel = scene)
+
+            // Renewable execution accounting (Part 9).
+            if (exec.elementsAddedCount > 0) batchProducedArtwork = true
+            task = task.copy(
+                totalModelCalls = task.totalModelCalls + 1,
+                batchCallCount = task.batchCallCount + 1,
+            )
 
             val sparseWarnings = AiArtistQualityPolicy.buildSparseDrawWarnings(
                 AiArtistQualityPolicy.detectSparseDrawCalls(stepResp.toolCalls)
@@ -2465,16 +2664,10 @@ private fun EditorViewModel.prepareArtistStepContext(
     val updated = reconciledBefore.copy(activeFrameIndex = frameIdx)
     val stage = updated.currentStage ?: return null
     val nextActionTask = AnimationTaskManager.nextActionableTask(updated)
-    val effectiveInspect = if (frameIdx > 0 && requestedInspect.mode == ArtistViewportMode.FULL_CANVAS) {
-        requestedInspect.copy(
-            mode = ArtistViewportMode.ONION_SKIN,
-            layerName = nextActionTask?.layerId?.takeIf { it.isNotBlank() }
-                ?: nextActionTask?.layerName.orEmpty(),
-            reason = "Previous-frame continuity",
-        )
-    } else {
-        requestedInspect
-    }
+    // The model must see the REAL composition it produced, not an onion-skin swap.
+    // Onion skin is still available on demand through INSPECT_CANVAS(mode="ONION_SKIN"),
+    // and the previous-frame geometry summary is always included in the step goal.
+    val effectiveInspect = requestedInspect
     val inspLabel = when (effectiveInspect.mode) {
         ArtistViewportMode.ZOOM_REGION -> "Zoom"
         ArtistViewportMode.SINGLE_LAYER -> effectiveInspect.layerName.take(8).ifBlank { "Layer" }

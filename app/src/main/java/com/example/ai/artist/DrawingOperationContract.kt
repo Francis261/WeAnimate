@@ -130,9 +130,12 @@ object DrawingOpValidator {
         if (badPt >= 0) {
             errors.add("Element[$index] point[$badPt] has non-finite coordinate (NaN/Infinity).")
         } else {
-            val outOfBounds = spec.points.any { it.x < -0.5f || it.x > 1.5f || it.y < -0.5f || it.y > 1.5f }
-            if (outOfBounds) {
-                warnings.add("Element[$index] contains points far outside [0..1]; values will be clamped.")
+            val maxAbs = spec.points.maxOf { maxOf(kotlin.math.abs(it.x), kotlin.math.abs(it.y)) }
+            if (maxAbs > 1.5f) {
+                warnings.add(
+                    "Element[$index] coordinates are outside the normalized [0..1] space (max=$maxAbs). " +
+                        "Use normalized 0..1 coordinates; the value will be rescaled.",
+                )
             }
         }
         if (!spec.strokeWidth.isFinite() || spec.strokeWidth <= 0f) {

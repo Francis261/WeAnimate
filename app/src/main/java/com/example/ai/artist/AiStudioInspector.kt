@@ -461,11 +461,11 @@ object AiStudioInspector {
                         it.id == targetName || it.name.equals(targetName, ignoreCase = true)
                     }.takeIf { it >= 0 }
                     else -> null
-                } ?: project.layers.indexOfLast { l ->
-                    !l.isBackgroundFill && l.isVisible &&
-                        l.frames.getOrNull(prevIdx)?.let(AnimationTaskManager::frameHasVisibleArtwork) == true
-                }.takeIf { it >= 0 }
-                    ?: (project.layers.lastIndex).coerceAtLeast(0)
+                    // Do NOT fall back to an unrelated layer: presenting another
+                    // layer's onion skin as "previous-frame continuity" makes the model
+                    // believe the wrong thing moved. With no explicit target we render the
+                    // whole composition with onion skin enabled instead.
+                } ?: -1
                 val onionProject = project.copy(
                     onionSkin = project.onionSkin.copy(
                         enabled = true,

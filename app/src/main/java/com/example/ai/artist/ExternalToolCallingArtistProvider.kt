@@ -74,10 +74,13 @@ class ExternalToolCallingArtistProvider(
         stageInstruction: String,
     ): ArtistStepResponse {
         val sys = AiArtistSystemPrompts.STEP_SYSTEM_PROMPT
+        // Budgeted against the provider's real context window instead of a blind character
+        // cut, which used to delete the user's original request from long tasks.
+        val budget = AiArtistContextManager.budgetFor(capabilities)
         val userPrompt = buildString {
-            appendLine(workingMemorySummary.take(4000))
+            appendLine(AiArtistContextManager.trimPreservingHead(workingMemorySummary, budget.softTargetChars))
             appendLine()
-            appendLine(studioSnapshot.take(3600))
+            appendLine(AiArtistContextManager.trimPreservingHead(studioSnapshot, (budget.softTargetChars / 4).coerceAtLeast(4_000)))
             appendLine()
             appendLine("CURRENT_STEP_GOAL: $stageInstruction")
             if (!effectiveSupportsVision) {
@@ -90,6 +93,13 @@ class ExternalToolCallingArtistProvider(
         val raw = try {
             transport(config, modelId, apiKey, sys, userPrompt, vision)
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A real context-window overflow must trigger compaction + retry, not a generic
+            // provider failure. Ordinary HTTP 400 validation errors are not context limits.
+            if (AiArtistContextManager.isContextLimitError(e)) {
+                throw AiContextLimitException(e.message ?: "context limit exceeded", e)
+            }
             throw e
         }
         return FirebaseAiArtistProvider.parseStepJson(raw, "${config.name}/$modelId")

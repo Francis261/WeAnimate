@@ -886,11 +886,23 @@ class AiArtistContextAndLayerPersistenceTest {
             styleNotes = "x".repeat(600),
             originalRequest = "y".repeat(600),
         )
-        val compact = AiArtistWorkingMemory.buildCompactSummary(task).take(1600)
+        // The production path assembles the summary from priority-ordered sections against a
+        // real token budget instead of cutting it at a blind character offset. Under a tight
+        // budget the critical identity blocks must still be present, and the original user
+        // request must never be the thing that gets dropped.
+        val budget = com.example.ai.artist.AiArtistContextManager.budgetFor(
+            com.example.ai.artist.AiModelCapabilities(providerName = "test", modelLabel = "fake"),
+        )
+        val (compact, assembly) = AiArtistWorkingMemory.buildCompactSummary(
+            state = task,
+            budget = budget,
+            tokenTarget = 1_024,
+        )
         assertTrue("ACTIVE_LAYER_ID must survive tight truncation", compact.contains("ACTIVE_LAYER_ID: lid_body_1234"))
         assertTrue("LAYER_REGISTRY must survive tight truncation", compact.contains("LAYER_REGISTRY"))
         assertTrue("ANIMATION_TASKS must survive tight truncation", compact.contains("ANIMATION_TASKS"))
         assertTrue("Exact layerId must survive tight truncation", compact.contains("id=lid_body_1234"))
+        assertTrue("The original request must survive tight truncation", compact.contains("yyyy"))
     }
 
     @Test

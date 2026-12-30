@@ -90,6 +90,36 @@ object AiArtistQualityPolicy {
         return insertAt.coerceIn(0, existingLayers.size)
     }
 
+    /**
+     * Classifies how a layer is allowed to change between frames.
+     *
+     * Static environment layers (backdrop, ground, table, room, sky) must keep identical
+     * artwork on every frame. Animated subjects move. Everything else is treated as static
+     * so that a drifting background is caught instead of silently accepted.
+     */
+    fun classifyLayerMotion(layerName: String, layerPurpose: String = "", layerRole: String = ""): SceneObjectMotion {
+        val purpose = layerPurpose.trim().uppercase()
+        val role = layerRole.trim().uppercase()
+        if (purpose == "FX" || role == "FX" || purpose == "EFFECT" || role == "EFFECT") {
+            return SceneObjectMotion.ANIMATED
+        }
+        if (purpose == "BACKGROUND" || role == "BACKGROUND" || purpose == "ENVIRONMENT" || role == "ENVIRONMENT") {
+            return SceneObjectMotion.STATIC
+        }
+        val lower = layerName.trim().lowercase()
+        if (lower.isEmpty()) return SceneObjectMotion.ANIMATED
+        if (isBackdropLayerName(lower)) return SceneObjectMotion.STATIC
+        if (ANIMATED_OR_FX_EXCLUSIONS.any { it in lower }) return SceneObjectMotion.ANIMATED
+        if (STATIC_PROP_TOKENS.any { it in lower }) return SceneObjectMotion.STATIC
+        return SceneObjectMotion.ANIMATED
+    }
+
+    /**
+     * True when a layer holds environment artwork that should stay identical across frames.
+     */
+    fun isStaticEnvironmentLayer(layerName: String, layerPurpose: String = "", layerRole: String = ""): Boolean =
+        classifyLayerMotion(layerName, layerPurpose, layerRole) == SceneObjectMotion.STATIC
+
     fun isExemptFromSparseWarning(call: ArtistNativeToolCall): Boolean {
         val lower = call.layerName.trim().lowercase()
         if (SPARSE_EXEMPT_TOKENS.any { it in lower }) return true

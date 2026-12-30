@@ -39,6 +39,12 @@ enum class AiStudioModelOption(
     val thinkingLevel: ThinkingLevel,
     val maxOutputTokens: Int,
     val supportsVision: Boolean = true,
+    /**
+     * Context window in tokens as reported by the provider for this model, or 0 when the
+     * provider does not expose it. The Native AI Artist then falls back to its configurable
+     * default instead of assuming a 250k window.
+     */
+    val contextWindowTokens: Int = 0,
 ) {
     GEMINI_4_HYDROGEN(
         modelId = "gemini-4-hydrogen",
