@@ -122,6 +122,101 @@ class LiveRedroidE2EFindingsTest {
         assertEquals(ArtistStageStatus.COMPLETED, decision.nextStatus)
     }
 
+    @Test
+    fun productiveMultiStepDrawingDoesNotExhaustRetryBudget() {
+        var attempts = 0
+        val st = stage(maxAttempts = 3)
+        repeat(6) {
+            val productive = com.example.viewmodel.isProductiveInProgressStageStep(
+                directorBlockedConflict = false,
+                stageCompleteRequested = false,
+                forceQualityUpgrade = false,
+                elementsAddedCount = 1,
+                hasGeneratedMedia = false,
+                execErrorCount = 0,
+                qcPassedGate = true,
+                deterministicBlockingCount = 0,
+            )
+            assertTrue("Productive artwork step must not be counted as a failed retry", productive)
+            val nextAttempts = if (productive) attempts else attempts + 1
+            val decision = AiQcGatePolicy.evaluateStageGate(
+                stage = st,
+                nextAttempts = nextAttempts,
+                stageCompleteRequested = false,
+                mutated = true,
+                qcReport = cleanQc,
+                qcDocumentRevision = 1L,
+                currentDocumentRevision = 1L,
+            )
+            assertFalse("Must stay IN_PROGRESS across 6 productive steps", decision.requireManualReview)
+            assertEquals(ArtistStageStatus.IN_PROGRESS, decision.nextStatus)
+            attempts = nextAttempts
+        }
+        assertEquals(0, attempts)
+
+        // Any failed, empty, blocked, or forced-upgrade step MUST consume retry budget.
+        assertFalse(
+            com.example.viewmodel.isProductiveInProgressStageStep(
+                directorBlockedConflict = false,
+                stageCompleteRequested = false,
+                forceQualityUpgrade = false,
+                elementsAddedCount = 0,
+                hasGeneratedMedia = false,
+                execErrorCount = 0,
+                qcPassedGate = true,
+                deterministicBlockingCount = 0,
+            ),
+        )
+        assertFalse(
+            com.example.viewmodel.isProductiveInProgressStageStep(
+                directorBlockedConflict = false,
+                stageCompleteRequested = false,
+                forceQualityUpgrade = false,
+                elementsAddedCount = 1,
+                hasGeneratedMedia = false,
+                execErrorCount = 1,
+                qcPassedGate = true,
+                deterministicBlockingCount = 0,
+            ),
+        )
+        assertFalse(
+            com.example.viewmodel.isProductiveInProgressStageStep(
+                directorBlockedConflict = false,
+                stageCompleteRequested = false,
+                forceQualityUpgrade = false,
+                elementsAddedCount = 1,
+                hasGeneratedMedia = false,
+                execErrorCount = 0,
+                qcPassedGate = false,
+                deterministicBlockingCount = 0,
+            ),
+        )
+        assertFalse(
+            com.example.viewmodel.isProductiveInProgressStageStep(
+                directorBlockedConflict = false,
+                stageCompleteRequested = false,
+                forceQualityUpgrade = false,
+                elementsAddedCount = 1,
+                hasGeneratedMedia = false,
+                execErrorCount = 0,
+                qcPassedGate = true,
+                deterministicBlockingCount = 1,
+            ),
+        )
+        assertFalse(
+            com.example.viewmodel.isProductiveInProgressStageStep(
+                directorBlockedConflict = false,
+                stageCompleteRequested = true,
+                forceQualityUpgrade = false,
+                elementsAddedCount = 1,
+                hasGeneratedMedia = false,
+                execErrorCount = 0,
+                qcPassedGate = true,
+                deterministicBlockingCount = 0,
+            ),
+        )
+    }
+
     // -------------------------------------------------------------------------------------
     // 2. Provider errors: a refusal that cannot succeed must not be retried 10x, and it must
     //    not be misreported as "response reached the model output limit".

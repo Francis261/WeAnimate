@@ -1523,16 +1523,6 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
         AiArtistRuntime.activeDirectorSession = syncedDs
     }
 
-    val gate = AiQcGatePolicy.evaluateStageGate(
-        stage = curStage,
-        nextAttempts = nextAttempts,
-        stageCompleteRequested = !directorBlockedConflict && stepResp.stageComplete && !forceQualityUpgrade && !hasPendingReviewBmp,
-        mutated = mutated || hasGeneratedMedia,
-        qcReport = qcReport,
-        qcDocumentRevision = currentDocRevision,
-        currentDocumentRevision = currentDocRevision,
-    )
-
     val stageFramesComplete = !directorBlockedConflict &&
         AnimationTaskManager.canCompleteStage(nextTask, curStage.id, projectForInspect, requireVerified = true)
     val incompleteComp = nextTask.animationTasks.firstOrNull { it.id == curStage.id }
@@ -1582,6 +1572,31 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
         }
     val deterministicIssues = deterministicCritiques.flatMap { it.issues }
     val deterministicBlocking = deterministicIssues.filter { it.severity.isBlocking }
+
+    // Normal multi-step authoring (adding real artwork with zero errors and passing QC
+    // before claiming stageComplete=true) is forward progress, NOT a failed retry.
+    // Counting productive steps against maxAttempts=3 caused stages to halt at step 3-5!
+    val productiveInProgress = isProductiveInProgressStageStep(
+        directorBlockedConflict = directorBlockedConflict,
+        stageCompleteRequested = stepResp.stageComplete,
+        forceQualityUpgrade = forceQualityUpgrade,
+        elementsAddedCount = exec.elementsAddedCount,
+        hasGeneratedMedia = hasGeneratedMedia,
+        execErrorCount = exec.errors.size,
+        qcPassedGate = qcReport.passedGate,
+        deterministicBlockingCount = deterministicBlocking.size,
+    )
+    val effectiveNextAttempts = if (productiveInProgress) curStage.attempts else nextAttempts
+
+    val gate = AiQcGatePolicy.evaluateStageGate(
+        stage = curStage,
+        nextAttempts = effectiveNextAttempts,
+        stageCompleteRequested = !directorBlockedConflict && stepResp.stageComplete && !forceQualityUpgrade && !hasPendingReviewBmp,
+        mutated = mutated || hasGeneratedMedia,
+        qcReport = qcReport,
+        qcDocumentRevision = currentDocRevision,
+        currentDocumentRevision = currentDocRevision,
+    )
 
     val canAdvanceCandidate = gate.canAdvance && stageFramesComplete && !directorBlockedConflict
 
@@ -1789,7 +1804,7 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
     } else {
         updatedStages[curIdx] = curStage.copy(
             status = gate.nextStatus,
-            attempts = nextAttempts,
+            attempts = effectiveNextAttempts,
             verified = false,
             notes = gate.reason.take(96),
         )
@@ -1875,7 +1890,7 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
     AiArtistRuntime.activeDirectorSession = AiArtistRuntime.activeDirectorSession?.copy(
         task = nextTask,
         overallStatus = when {
-            directorBlockedConflict -> DirectorCompletionStatus.BLOCKED
+            directorBlockedConflict || pauseForManualReview -> DirectorCompletionStatus.BLOCKED
             finished -> DirectorCompletionStatus.ACCEPTED
             else -> AiArtistRuntime.activeDirectorSession?.overallStatus ?: DirectorCompletionStatus.IN_PROGRESS
         },
@@ -1892,6 +1907,9 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
                 if (stepResp.observation.isNotBlank()) append(" — ${stepResp.observation.take(180)}")
             }
             if (stepResp.correctionsNote.isNotBlank()) append("\nFix: ${stepResp.correctionsNote.take(120)}")
+            if (pauseForManualReview) {
+                append("\nPaused: ${extraObs.ifBlank { gate.reason }.take(180)}")
+            }
         },
         mode = AiChatMode.DRAW,
         toolBlocks = stepToolBlocks,
@@ -2278,7 +2296,7 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                         )
                     }
                     consecutiveFailures = 0
-                    continue
+                    break
                 }
                 val liveProjOnErr = _uiState.value.project ?: projBefore
                 val (reconciledErrTask, _) = AnimationTaskManager.reconcile(task, liveProjOnErr, _uiState.value.revision.toLong())
@@ -2632,9 +2650,38 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
         }
     } finally {
         pendingReviewContactBmp?.recycle()
-        _uiState.update { it.copy(aiIsThinking = false, aiThinkingLabel = "") }
+        _uiState.update {
+            it.copy(
+                aiIsThinking = false,
+                aiThinkingLabel = "",
+                aiArtistState = it.aiArtistState.copy(isRunning = false),
+            )
+        }
     }
 }
+
+/**
+ * Pure classification helper: a multi-step drawing turn that adds real artwork with zero errors,
+ * passes QC, and has zero blocking defects before requesting `stageComplete` is forward progress
+ * rather than a failed retry — so it must NOT consume the stage's `maxAttempts` retry budget.
+ */
+internal fun isProductiveInProgressStageStep(
+    directorBlockedConflict: Boolean,
+    stageCompleteRequested: Boolean,
+    forceQualityUpgrade: Boolean,
+    elementsAddedCount: Int,
+    hasGeneratedMedia: Boolean,
+    execErrorCount: Int,
+    qcPassedGate: Boolean,
+    deterministicBlockingCount: Int,
+): Boolean =
+    !directorBlockedConflict &&
+        !stageCompleteRequested &&
+        !forceQualityUpgrade &&
+        (elementsAddedCount > 0 || hasGeneratedMedia) &&
+        execErrorCount == 0 &&
+        qcPassedGate &&
+        deterministicBlockingCount == 0
 
 /**
  * Unified AI Script-to-Multi-Scene Animatic builder using the active [AiArtistProvider].
