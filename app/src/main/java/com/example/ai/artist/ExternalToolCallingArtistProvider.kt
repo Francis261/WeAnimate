@@ -6,6 +6,9 @@ import com.example.ai.AiProviderProtocol
 import com.example.ai.ExternalAiChatClient
 import kotlinx.coroutines.CancellationException
 
+/** Fallback output budget when a provider model does not declare one. */
+private const val DEFAULT_ARTIST_MAX_OUTPUT_TOKENS = 16_384
+
 /**
  * Unified native AI Artist adapter for OpenAI-compatible HTTPS endpoints (OpenAI,
  * NVIDIA NIM, Grok, OpenRouter, custom OpenAI-compatible servers) and Anthropic Claude (M8 / Phase E1).
@@ -28,12 +31,24 @@ class ExternalToolCallingArtistProvider(
         userPrompt: String,
         canvasBitmap: Bitmap?,
     ) -> String = { p, m, k, sys, usr, bmp ->
-        ExternalAiChatClient.executeArtistJsonPrompt(p, m, k, sys, usr, bmp)
+        ExternalAiChatClient.executeArtistJsonPrompt(
+            provider = p,
+            modelId = m,
+            apiKey = k,
+            systemPrompt = sys,
+            userPrompt = usr,
+            canvasBitmap = bmp,
+            maxTokens = p.models.firstOrNull { it.id == m }?.maxOutputTokens ?: DEFAULT_ARTIST_MAX_OUTPUT_TOKENS,
+        )
     },
 ) : AiArtistProvider {
 
     private val effectiveSupportsVision: Boolean =
         config.supportsVision && (config.models.firstOrNull { it.id == modelId }?.supportsVision ?: config.supportsVision)
+
+    /** The model's own output budget; the request must honour it instead of a flat default. */
+    private val effectiveMaxOutputTokens: Int =
+        config.models.firstOrNull { it.id == modelId }?.maxOutputTokens ?: DEFAULT_ARTIST_MAX_OUTPUT_TOKENS
 
     override val capabilities: AiModelCapabilities = AiModelCapabilities(
         providerName = config.name,
@@ -42,6 +57,7 @@ class ExternalToolCallingArtistProvider(
         supportsVision = effectiveSupportsVision,
         supportsToolCalling = true,
         supportsDirectImageGen = false,
+        maxOutputTokens = effectiveMaxOutputTokens,
     )
 
     override suspend fun planArtwork(

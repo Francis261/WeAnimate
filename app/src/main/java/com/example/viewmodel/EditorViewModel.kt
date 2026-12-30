@@ -250,6 +250,8 @@ data class EditorUiState(
     val aiArtistState: com.example.ai.artist.AiArtistUiState = com.example.ai.artist.AiArtistUiState(),
     val showAiProviderSettings: Boolean = false,
     val aiProviderRegistry: com.example.ai.AiProviderRegistryState = com.example.ai.AiProviderRegistryState(),
+    /** User-granted AI permissions (e.g. full permission to run destructive actions). */
+    val aiPermissions: com.example.ai.AiPermissionSettings = com.example.ai.AiPermissionSettings(),
     val aiProviderTestResult: com.example.ai.AiProviderConnectionResult? = null,
     val aiProviderTesting: Boolean = false,
     val aiProviderFetchingModels: Boolean = false,
@@ -437,6 +439,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     val memDir = File(app.filesDir, "ai_chat_memory")
                     val loadedMemory = com.example.ai.AiStudioMemoryManager.load(memDir, loaded.id)
                     val loadedProviderRegistry = com.example.ai.AiProviderStore(app).loadRegistry()
+                    val loadedPermissions = com.example.ai.AiPermissionStore(app).load()
                     val effectiveGeminiModel = if (loadedProviderRegistry.activeProvider.protocol == com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
                         com.example.ai.AiStudioModelOption.fromId(loadedProviderRegistry.activeModelId)
                     } else {
@@ -454,6 +457,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         loadedProviderRegistry = loadedProviderRegistry,
                         effectiveGeminiModel = effectiveGeminiModel,
                         resumedDirector = resumedDirector,
+                        loadedPermissions = loadedPermissions,
                     )
                 }
                 if (currentProjectId != projectId) return@launch
@@ -468,6 +472,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         isActive = true,
                         isRunning = false,
                         task = dirSession.task.copy(lastOperation = note),
+                        autoApproveDestructive = bgData.loadedPermissions.autoApproveDestructiveActions,
                         logFeed = listOf("Recovered Director session (${dirSession.checkpoints.size} checkpoint(s)): $note"),
                         directorSummary = com.example.ai.artist.director.AiAnimationDirector.buildUiSummary(
                             session = dirSession,
@@ -486,6 +491,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         selectedAiModel = bgData.effectiveGeminiModel,
                         aiMemory = bgData.loadedMemory,
                         aiProviderRegistry = bgData.loadedProviderRegistry,
+                        aiPermissions = bgData.loadedPermissions,
                         aiArtistState = recoveredArtistState,
                     )
                 }
@@ -530,6 +536,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val loadedProviderRegistry: com.example.ai.AiProviderRegistryState,
         val effectiveGeminiModel: com.example.ai.AiStudioModelOption,
         val resumedDirector: com.example.ai.artist.director.AiAnimationDirector.DirectorSession?,
+        val loadedPermissions: com.example.ai.AiPermissionSettings,
     )
 
     fun closeProjectAndSave(onSaved: () -> Unit = {}) {

@@ -28,6 +28,37 @@ object ExternalAiChatClient {
     private const val ANTHROPIC_VERSION = "2023-06-01"
 
     /**
+     * Models that rejected a "reasoning disabled" request (some endpoints mandate reasoning).
+     * The flag is skipped for them afterwards so no further call wastes a failed round trip.
+     */
+    private val reasoningRejectedModels = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Per-model output ceiling learned from a provider that prices the request against the
+     * account balance (OpenRouter rejects a request whose max_tokens exceeds what the account
+     * can currently afford). The learned ceiling is reused for later calls.
+     */
+    private val affordableTokenLimits = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /** Matches "but can only afford 3114 tokens" style balance errors. */
+    private val AFFORDABLE_TOKENS_REGEX = Regex("can only afford (\\d+)", RegexOption.IGNORE_CASE)
+
+    /** Extracts the output ceiling a provider says the account can currently afford, if any. */
+    internal fun extractAffordableTokenLimit(message: String): Int? =
+        AFFORDABLE_TOKENS_REGEX.find(message)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+    /** True when the failure is a provider balance / credit problem rather than a transient one. */
+    internal fun isInsufficientCreditError(error: Throwable): Boolean {
+        val msg = generateSequence(error) { it.cause }.take(5)
+            .joinToString(" | ") { it.message.orEmpty() }.lowercase()
+        return "requires more credits" in msg ||
+            "insufficient credit" in msg ||
+            "not enough credit" in msg ||
+            "http 402" in msg ||
+            "payment required" in msg
+    }
+
+    /**
      * Executes a single structured-JSON prompt against an OpenAI-compatible or Anthropic provider
      * for the unified native AI Artist contract, reusing existing HTTPS/SSRF guards and key handling.
      */
@@ -40,6 +71,9 @@ object ExternalAiChatClient {
         canvasBitmap: Bitmap?,
         maxTokens: Int = 4096,
     ): String = withContext(Dispatchers.IO) {
+        // Honour the caller's budget; clamp so a misconfigured model cannot request an
+        // unbounded response or a value the provider rejects outright.
+        val maxOutputTokens = maxTokens.coerceIn(1024, 65_536)
         val baseUrl = validateProviderBaseUrl(provider.baseUrl).getOrThrow()
         require(baseUrl.isNotBlank()) { "${provider.name} base URL is empty." }
         if (provider.requiresApiKey && apiKey.isBlank()) {
@@ -60,7 +94,7 @@ object ExternalAiChatClient {
                 recentHistory = emptyList(),
                 userPayload = userPrompt,
                 imageBase64 = imageB64,
-                maxTokens = maxTokens,
+                maxTokens = maxOutputTokens,
                 disableThinking = isNvidia,
                 disableOpenRouterReasoning = isOpenRouter,
                 useJsonMode = true,
@@ -73,7 +107,7 @@ object ExternalAiChatClient {
                 recentHistory = emptyList(),
                 userPayload = userPrompt,
                 imageBase64 = imageB64,
-                maxTokens = maxTokens,
+                maxTokens = maxOutputTokens,
             )
             AiProviderProtocol.FIREBASE_GEMINI -> throw IllegalArgumentException(
                 "Use FirebaseAiArtistProvider for built-in Firebase Gemini."
@@ -226,6 +260,26 @@ object ExternalAiChatClient {
             )
         } catch (e: Exception) {
             val msg = e.message.orEmpty().lowercase()
+            // The provider priced the request against the account balance and told us the
+            // output ceiling it can afford. Retry once with that ceiling instead of giving up.
+            val affordable = extractAffordableTokenLimit(msg)
+            if (affordable != null && affordable in 512 until maxTokens) {
+                affordableTokenLimits[modelId] = affordable
+                return callOpenAiWithFallbacks(
+                    baseUrl = baseUrl,
+                    modelId = modelId,
+                    apiKey = apiKey,
+                    systemPrompt = systemPrompt,
+                    recentHistory = recentHistory,
+                    userPayload = userPayload,
+                    imageBase64 = imageBase64,
+                    maxTokens = affordable,
+                    disableThinking = disableThinking,
+                    disableOpenRouterReasoning = disableOpenRouterReasoning,
+                    retriedSafetyOnce = retriedSafetyOnce,
+                    useJsonMode = useJsonMode,
+                )
+            }
             // Some endpoints reject response_format json_object — retry once without it.
             if (useJsonMode && ("response_format" in msg || "json_object" in msg || "structured" in msg || "unsupported parameter" in msg)) {
                 return callOpenAiWithFallbacks(
@@ -260,8 +314,10 @@ object ExternalAiChatClient {
                     useJsonMode = useJsonMode,
                 )
             }
-            // Some OpenRouter models reject the reasoning control field — retry once without it.
+            // Some OpenRouter models reject the reasoning control field — retry once without it
+            // and remember the model so later calls skip the flag entirely.
             if (disableOpenRouterReasoning && ("reasoning" in msg || "extra_forbidden" in msg || "unknown field" in msg || "unsupported parameter" in msg)) {
+                reasoningRejectedModels.add(modelId)
                 return callOpenAiWithFallbacks(
                     baseUrl = baseUrl,
                     modelId = modelId,
@@ -430,17 +486,23 @@ object ExternalAiChatClient {
         }
         messages.put(JSONObject().put("role", "user").put("content", userContent))
 
+        // A provider that prices against the account balance rejects a request whose
+        // max_tokens exceeds what the account can afford. Honour the ceiling it reported
+        // for this model instead of failing the same request again.
+        val effectiveMaxTokens = affordableTokenLimits[modelId]
+            ?.let { minOf(maxTokens, it) }
+            ?: maxTokens
         val body = JSONObject().apply {
             put("model", modelId)
             put("messages", messages)
-            put("max_tokens", maxTokens)
+            put("max_tokens", effectiveMaxTokens)
             if (useJsonMode) {
                 put("response_format", JSONObject().put("type", "json_object"))
             }
             if (disableThinking) {
                 put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
             }
-            if (disableOpenRouterReasoning) {
+            if (disableOpenRouterReasoning && modelId !in reasoningRejectedModels) {
                 put("reasoning", JSONObject().put("enabled", false))
             }
         }

@@ -1042,3 +1042,105 @@ reported "unrelated rough drawings" output.
   hash is still lossy; and **no live-model benchmark was executed** — the benchmarks use a
   scripted provider and verify the deterministic half of the acceptance criteria only, so the
   rendered PNGs still need a human artistic review.
+
+## Live Redroid E2E Run, Execution Accounting & Approval/Permission UX — 2026-12-30
+
+### What Was Actually Run (Real Device, Real Provider)
+- Container: `redroid/redroid:15.0.0_64only-latest` (Android 15, x86_64) with
+  `androidboot.redroid_gpu_mode=guest` (bundled ANGLE/SwiftShader). Note: the commonly cited
+  `swiftshader_indirect` value makes SurfaceFlinger SIGABRT in a crash loop and the device
+  never boots.
+- Provider: OpenRouter custom provider configured **through the app UI** (base URL
+  `https://openrouter.ai/api/v1`, key entered in the provider editor, stored Android-Keystore
+  encrypted in `noBackupFilesDir/ai_providers/provider_keys.enc`). Active model for all three
+  roles: `nvidia/nemotron-3.5-super-vl:free` (free + vision), because the supplied key has a
+  **$0 balance** (`GET /api/v1/credits` -> `total_credits: 0`; paid models return HTTP 402
+  "requires more credits ... can only afford 3114"). The key itself is stored outside the repo
+  (`/root/.weanimate_openrouter_key`) and is not in this file, the repo or any log.
+- The whole session was driven through the real UI with adb + uiautomator (no test hooks were
+  added to the app): project -> editor -> Search Tools -> AI Studio -> Draw -> prompt -> Send.
+
+### Root Causes Fixed (all in the production path)
+1. **Model-call accounting was dead.** The panel read "Batch 1 · Calls 0/240" and the persisted
+   task carried `totalModelCalls=0` even after many real calls: the counter was incremented
+   *after* the tool execution and was then overwritten by the very next publish (the published
+   task is derived from `exec.updatedTask`, which predates the increment). The counters are now
+   incremented **before** the execution, so the executor task, the Director session, the UI
+   state and the persisted file all carry the same numbers; the planning request and the
+   post-drawing vision review are counted as well. The 240-call ceiling and the no-progress
+   guard are therefore real for the first time.
+2. **Stage retry ceiling** — a rejected stage now stops at `maxAttempts` and asks for a human
+   (`NEEDS_MANUAL_REVIEW` + pause) instead of retrying forever. Observed live before the fix:
+   `attempts=18/3` with the stage still `IN_PROGRESS`; after the fix the run stops at
+   `attempts=3/3` with "Manual review required: retry limit (3) reached ...".
+3. **Approval prompt is now a modal above the chat input.** The destructive-operation prompt used
+   to live inside the collapsible artist panel, so it was easy to miss (after an app restart the
+   pending approval was not visible at all). It is now an amber card anchored **directly above
+   the input area**, always visible, with Reject/Approve.
+4. **Full-permission setting.** The user can grant the AI full permission (destructive actions -
+   clear/delete existing artwork, erase regions, merge layers, flatten - run without a prompt) in
+   AI provider settings -> PERMISSIONS. It is persisted in
+   `noBackupFilesDir/ai_permissions/ai_permissions.json` and honoured by the artist loop; a
+   "Full perm" chip is shown in the chat strip while it is active.
+5. **Chat top bar redesign** — the Plan/Draw segmented control was a heavy 124 dp block; it is
+   now a compact 94 dp switch without the outer border, and the model/memory chips match its
+   height (34 dp).
+
+### Files Changed / Added
+- NEW `app/src/main/java/com/example/ai/AiPermissionSettings.kt` — permission model + store.
+- `app/src/main/java/com/example/viewmodel/EditorViewModelAiArtistOps.kt` — accounting order,
+  auto-approve branch, `setAiAutoApproveDestructiveActions`, retry labels with reasons.
+- `app/src/main/java/com/example/viewmodel/EditorViewModel.kt` — `aiPermissions` state + load.
+- `app/src/main/java/com/example/ui/components/AiStudioChatDialog.kt` — approval modal, compact
+  strip, "Full perm" chip.
+- `app/src/main/java/com/example/ui/components/AiChatComponents.kt` — compact mode tabs.
+- `app/src/main/java/com/example/ui/components/AiArtistPanel.kt` — duplicate in-panel approval
+  removed (single canonical prompt).
+- `app/src/main/java/com/example/ui/components/AiProviderSettingsDialog.kt` — PERMISSIONS card.
+- `app/src/main/java/com/example/ui/screens/EditorScreen.kt` — settings wiring.
+- `app/src/main/java/com/example/ai/artist/AiArtistModels.kt` — `autoApproveDestructive` flag.
+- `app/src/main/java/com/example/ai/AiProviderStore.kt`, `AiRequestPacerAndRetry.kt`,
+  `AiStudioMemory.kt`, `ExternalAiChatClient.kt`, `ai/artist/AiQcGatePolicy.kt`,
+  `ai/artist/ExternalToolCallingArtistProvider.kt` — provider-form identity, token budget,
+  retry classification, credit-refusal handling, active-model preservation.
+- NEW `app/src/test/java/com/example/LiveRedroidE2EFindingsTest.kt` (14 tests).
+- `app/src/test/java/com/example/ProductionDirectorWorkflowTest.kt` — 2 new orchestrator-level
+  tests (accounting reaches UI+disk; full permission auto-approves instead of pausing).
+
+### Verification
+- Full unit suite (`./gradlew :app:testDebugUnitTest --console=plain`):
+  **TOTAL=413 PASSED=411 FAILED=0 ERRORS=0 SKIPPED=2** (skips = env-gated live-provider tests).
+- Both new orchestrator tests were proven to discriminate: with the original accounting order the
+  counter reads **0** (the live symptom) and the test fails; with the auto-approve branch
+  disabled the task pauses and the test times out.
+- `./gradlew :app:assembleDebug --console=plain`: **BUILD SUCCESSFUL**; APK installed on the
+  Redroid device.
+- Device checks (screenshots + uiautomator dumps): compact Plan/Draw switch; "Batch 1 · Calls
+  4/240" (counter survives an app restart); PERMISSIONS card toggles and writes
+  `{"autoApproveDestructiveActions":true}`; "Full perm" chip appears; the approval card
+  ("Approval needed / Clear existing layer? / Reject / Approve") pops up directly above the
+  input area while the agent waits.
+
+### Video Produced and Visually Assessed
+- Real export through the app: **MP4 720x1280, 12 fps, 428 KB** (`My_Cartoon_*.mp4`) plus a
+  sprite sheet of all 8 frames (864x1536 PNG), both pulled off the device and inspected.
+- Honest quality judgement: the pipeline is real end-to-end (plan -> tool calls -> layered vector
+  artwork -> video/sprite export), but the **picture quality is poor**: flat crude vector shapes,
+  an obvious duplicate-stroke streak artifact across the sky, a jagged single mountain band, no
+  character at all (the character layers stayed empty because the run stopped at the background
+  stage), and no motion (the background is held static across all 8 frames). The ceiling is the
+  free 120B-class model on a $0-credit key, not the app architecture - the same run with a paid
+  model is what still has to be validated.
+
+### Remaining Limitations
+- No live-model benchmark with a paid/strong model; all visual quality evidence above comes from
+  the free model.
+- The artist still cannot reach the character stage on this key: the background stage exhausts
+  its retry budget and pauses for manual review.
+- Unchanged audit items: AI `FLOOD_FILL` does not use `engine/FloodFillEngine`; AI inspection
+  renders do not apply the camera; `DirectorPoseSpec` numeric channels do not drive bone
+  transforms; `CharacterIdentity.partRegistry` is a flat project-scoped name list; gradients
+  are 2-stop; the GIF palette is built from 4 sampled frames; the op-signature hash is lossy;
+  playback/export validation loop (Part 12) is still not implemented.
+- Git push is still unavailable in this container (no credentials for
+  `https://github.com/Francis261/WeAnimate.git`); commits stay local.

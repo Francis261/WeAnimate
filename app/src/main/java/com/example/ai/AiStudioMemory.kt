@@ -648,7 +648,19 @@ object AiStudioMemoryManager {
  * and produce clean, user-friendly recovery messages.
  */
 fun Throwable.isMaxTokenStop(): Boolean {
-    return generateSequence(this) { it.cause }.take(6).any { cur ->
+    val chain = generateSequence(this) { it.cause }.take(6).toList()
+    // A provider balance refusal also mentions max_tokens ("you can only afford N tokens").
+    // That is a credit problem, not a truncated response, so it must not be reported as one.
+    val creditRefusal = chain.any { cur ->
+        val msg = cur.message.orEmpty().lowercase()
+        "requires more credits" in msg ||
+            "insufficient credit" in msg ||
+            "not enough credit" in msg ||
+            "http 402" in msg ||
+            "payment required" in msg
+    }
+    if (creditRefusal) return false
+    return chain.any { cur ->
         val name = cur::class.simpleName.orEmpty().lowercase()
         val msg = cur.message.orEmpty().lowercase()
         "responsestopped" in name ||
@@ -667,6 +679,12 @@ fun formatFriendlyAiError(e: Throwable): String {
     val raw = e.localizedMessage?.trim().orEmpty()
     val lower = raw.lowercase()
     return when {
+        "requires more credits" in lower ||
+            "insufficient credit" in lower ||
+            "not enough credit" in lower ||
+            "http 402" in lower ||
+            "payment required" in lower ->
+            "The provider account has no credit left for this request. Top up the provider account, or pick a cheaper model in Settings."
         e.isMaxTokenStop() ->
             "Response reached the model output limit. Tap Compact & Retry or switch to a shorter step."
         "quota" in lower || "billing" in lower || "blaze" in lower || "429" in lower || "rate limit" in lower ->

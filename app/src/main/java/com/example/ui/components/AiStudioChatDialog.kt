@@ -58,8 +58,10 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -608,8 +610,9 @@ fun AiDirectorChatPanel(
                 AiModeSegmentedTabs(
                     activeMode = activeChatMode,
                     onSelectMode = onSelectChatMode,
-                    modifier = Modifier.width(124.dp),
+                    modifier = Modifier.width(94.dp),
                     showSubtitle = false,
+                    compact = true,
                 )
 
                 Surface(
@@ -623,7 +626,7 @@ fun AiDirectorChatPanel(
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
-                        .height(36.dp)
+                        .height(34.dp)
                         .testTag("ai_model_picker_chip"),
                 ) {
                     Row(
@@ -662,7 +665,7 @@ fun AiDirectorChatPanel(
                     border = BorderStroke(1.dp, if (aiMemory.hasContent) OnionPrevBlue.copy(alpha = 0.4f) else StudioOutlineSubtle),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .height(36.dp)
+                        .height(34.dp)
                         .testTag("ai_memory_chip"),
                 ) {
                     Row(
@@ -683,6 +686,39 @@ fun AiDirectorChatPanel(
                             fontFamily = MonoFontFamily,
                             maxLines = 1,
                         )
+                    }
+                }
+                // Full-permission indicator: the user granted the AI the right to run
+                // destructive actions, so no approval prompt will appear above the input.
+                if (artistState.autoApproveDestructive) {
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = Color(0xFFFFD166).copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, Color(0xFFFFD166).copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(34.dp)
+                            .testTag("ai_full_permission_chip"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = "AI has full permission",
+                                tint = Color(0xFFFFD166),
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "Full perm",
+                                color = Color(0xFFFFD166),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
@@ -760,7 +796,6 @@ fun AiDirectorChatPanel(
                         onStop = onStopAiArtist,
                         onUndoLastStage = onUndoAiArtistStep,
                         onSendSteering = onSendAiArtistSteering,
-                        onResolveConfirmation = onResolveAiArtistConfirm,
                         onDismissTask = onDismissAiArtist,
                         onRollbackAiTask = onRollbackAiTask,
                     )
@@ -1024,6 +1059,92 @@ fun AiDirectorChatPanel(
                             fontSize = 11.sp,
                             fontFamily = MonoFontFamily,
                         )
+                    }
+                }
+
+                // Destructive-action approval.
+                //
+                // This must be impossible to miss: the task pauses until the user answers, so
+                // the prompt is anchored directly above the input area (always visible, never
+                // buried in the chat log) instead of hiding inside the collapsible artist panel.
+                val pendingApproval = artistState.task?.awaitingConfirmation
+                AnimatedVisibility(
+                    visible = pendingApproval != null,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    pendingApproval?.let { approval ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFFFFD166).copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, Color(0xFFFFD166).copy(alpha = 0.8f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_approval_prompt"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFFD166),
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = "Approval needed",
+                                        color = Color(0xFFFFD166),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = MonoFontFamily,
+                                    )
+                                }
+                                Text(
+                                    text = approval.title,
+                                    color = TextPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = approval.detail,
+                                    color = TextSecondary,
+                                    fontSize = 11.sp,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { onResolveAiArtistConfirm(false) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .testTag("ai_approval_reject"),
+                                        shape = RoundedCornerShape(10.dp),
+                                    ) {
+                                        Text("Reject", color = TextPrimary, fontSize = 12.sp)
+                                    }
+                                    Button(
+                                        onClick = { onResolveAiArtistConfirm(true) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD166)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .testTag("ai_approval_approve"),
+                                        shape = RoundedCornerShape(10.dp),
+                                    ) {
+                                        Text(
+                                            "Approve",
+                                            color = Color(0xFF1A1404),
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

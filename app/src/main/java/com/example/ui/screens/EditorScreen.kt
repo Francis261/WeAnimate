@@ -405,6 +405,7 @@ import com.example.viewmodel.dismissAiArtistPanel
 import com.example.viewmodel.generateAiStudioAsset
 import com.example.viewmodel.pauseResumeAiArtist
 import com.example.viewmodel.resolveAiArtistConfirmation
+import com.example.viewmodel.setAiAutoApproveDestructiveActions
 import com.example.viewmodel.saveAiAnimatedClipToMyAssets
 import com.example.viewmodel.saveAiRasterAssetToMyAssets
 import com.example.viewmodel.rollbackCurrentAiDirectorTask
@@ -2739,6 +2740,8 @@ fun EditorScreen(
     if (state.showAiProviderSettings) {
         AiProviderSettingsDialog(
             registry = state.aiProviderRegistry,
+            permissions = state.aiPermissions,
+            onSetAutoApproveDestructive = { viewModel.setAiAutoApproveDestructiveActions(it) },
             selectedImageModel = state.selectedAiImageModel,
             connectionResult = state.aiProviderTestResult,
             isTestingConnection = state.aiProviderTesting,

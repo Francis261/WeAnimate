@@ -82,6 +82,19 @@ object AiQcGatePolicy {
             )
         }
 
+        // The retry limit is a hard ceiling regardless of the QC score: a stage that cannot
+        // advance must not be retried forever just because the document itself looks clean.
+        if (exhausted) {
+            return QcGateDecision(
+                canAdvance = false,
+                nextStatus = ArtistStageStatus.NEEDS_MANUAL_REVIEW,
+                requireManualReview = true,
+                reason = "Manual review required: retry limit (${stage.maxAttempts}) reached while the stage was still incomplete " +
+                    "(QC ${qcReport.score}/100).",
+                qcIsFresh = true,
+            )
+        }
+
         return QcGateDecision(
             canAdvance = false,
             nextStatus = if (qcReport.passedGate) ArtistStageStatus.IN_PROGRESS else ArtistStageStatus.NEEDS_REVISION,

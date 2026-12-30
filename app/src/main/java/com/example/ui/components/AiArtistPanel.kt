@@ -200,7 +200,6 @@ fun AiArtistActivityPanel(
     onStop: () -> Unit,
     onUndoLastStage: () -> Unit,
     onSendSteering: (note: String) -> Unit,
-    onResolveConfirmation: (approved: Boolean) -> Unit,
     onDismissTask: () -> Unit,
     onRollbackAiTask: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -542,34 +541,6 @@ fun AiArtistActivityPanel(
                         Icon(icon, contentDescription = st.status.label, tint = tint, modifier = Modifier.size(14.dp))
                         Text(st.title, color = if (st.status == ArtistStageStatus.PENDING) TextSecondary else TextPrimary, fontSize = 11.5.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(st.status.label, color = tint, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-
-            // Destructive-action confirmation prompt
-            val confirm = task.awaitingConfirmation
-            if (confirm != null) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFFFFD166).copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, Color(0xFFFFD166).copy(alpha = 0.7f)),
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(confirm.title, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        Text(confirm.detail, color = TextSecondary, fontSize = 11.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = { onResolveConfirmation(false) },
-                                modifier = Modifier.weight(1f).height(48.dp),
-                                shape = RoundedCornerShape(10.dp),
-                            ) { Text("Skip", color = TextPrimary, fontSize = 12.sp) }
-                            Button(
-                                onClick = { onResolveConfirmation(true) },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD166)),
-                                modifier = Modifier.weight(1f).height(48.dp),
-                                shape = RoundedCornerShape(10.dp),
-                            ) { Text("Approve", color = Color(0xFF1A1404), fontWeight = FontWeight.Bold, fontSize = 12.sp) }
-                        }
                     }
                 }
             }

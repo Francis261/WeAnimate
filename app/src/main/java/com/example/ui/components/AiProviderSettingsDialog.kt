@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -57,6 +58,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -78,6 +80,7 @@ import com.example.ai.AiImageGenMode
 import com.example.ai.AiImageModelOption
 import com.example.ai.AiModelRole
 import com.example.ai.AiModelRoleRef
+import com.example.ai.AiPermissionSettings
 import com.example.ai.AiProviderConfig
 import com.example.ai.AiProviderConnectionResult
 import com.example.ai.AiProviderModelEntry
@@ -106,6 +109,8 @@ import java.util.UUID
 @Composable
 fun AiProviderSettingsDialog(
     registry: AiProviderRegistryState,
+    permissions: AiPermissionSettings = AiPermissionSettings(),
+    onSetAutoApproveDestructive: (Boolean) -> Unit = {},
     selectedImageModel: AiImageModelOption,
     connectionResult: AiProviderConnectionResult?,
     isTestingConnection: Boolean,
@@ -126,6 +131,10 @@ fun AiProviderSettingsDialog(
 ) {
     var editingProvider by remember { mutableStateOf<AiProviderConfig?>(null) }
     var creatingCustom by remember { mutableStateOf(false) }
+    // The new-provider draft keeps one identity for the whole editor session. The editor keys
+    // its field state on initial.id, so minting a fresh UUID on every recomposition would wipe
+    // every keystroke as soon as anything else in the dialog changed (test, fetch, registry).
+    var newProviderDraft by remember { mutableStateOf<AiProviderConfig?>(null) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -143,24 +152,17 @@ fun AiProviderSettingsDialog(
             border = BorderStroke(1.dp, StudioOutline),
         ) {
             val activeEditor = editingProvider
-            if (activeEditor != null || creatingCustom) {
-                BackHandler {
+            val draftForNew = newProviderDraft
+            if (activeEditor != null || (creatingCustom && draftForNew != null)) {
+                fun closeEditor() {
                     editingProvider = null
                     creatingCustom = false
+                    newProviderDraft = null
                     onClearTransientStatus()
                 }
+                BackHandler { closeEditor() }
                 val isNew = creatingCustom
-                val initial = activeEditor ?: AiProviderConfig(
-                    id = "custom_${UUID.randomUUID().toString().take(8)}",
-                    name = "",
-                    protocol = AiProviderProtocol.OPENAI_COMPATIBLE,
-                    baseUrl = "https://",
-                    isBuiltIn = false,
-                    requiresApiKey = true,
-                    supportsVision = true,
-                    models = emptyList(),
-                    accentColorArgb = 0xFF8B5CF6L,
-                )
+                val initial = activeEditor ?: draftForNew!!
                 ProviderEditorPage(
                     initial = initial,
                     isNew = isNew,
@@ -172,19 +174,13 @@ fun AiProviderSettingsDialog(
                     isTesting = isTestingConnection,
                     isFetchingModels = isFetchingModels,
                     fetchModelsMessage = fetchModelsMessage,
-                    onBack = {
-                        editingProvider = null
-                        creatingCustom = false
-                        onClearTransientStatus()
-                    },
+                    onBack = { closeEditor() },
                     onSave = { updated, draftKey ->
                         onSaveProvider(updated, draftKey)
                         if (isNew && updated.models.isNotEmpty()) {
                             onSelectActive(updated.id, updated.models.first().id)
                         }
-                        editingProvider = null
-                        creatingCustom = false
-                        onClearTransientStatus()
+                        closeEditor()
                     },
                     onSelectModelActive = { modelId ->
                         onSelectActive(initial.id, modelId)
@@ -196,9 +192,7 @@ fun AiProviderSettingsDialog(
                     },
                     onDeleteCustom = {
                         onDeleteCustomProvider(initial.id)
-                        editingProvider = null
-                        creatingCustom = false
-                        onClearTransientStatus()
+                        closeEditor()
                     },
                     onTest = { cfg, key, modelId -> onTestConnection(cfg, key, modelId) },
                     onFetch = { cfg, key, cb -> onFetchModels(cfg, key, cb) },
@@ -206,6 +200,8 @@ fun AiProviderSettingsDialog(
             } else {
                 ProviderListPage(
                     registry = registry,
+                    permissions = permissions,
+                    onSetAutoApproveDestructive = onSetAutoApproveDestructive,
                     selectedImageModel = selectedImageModel,
                     onSelectActive = onSelectActive,
                     onSelectImageModel = onSelectImageModel,
@@ -217,6 +213,17 @@ fun AiProviderSettingsDialog(
                     },
                     onAddCustom = {
                         onClearTransientStatus()
+                        newProviderDraft = AiProviderConfig(
+                            id = "custom_${UUID.randomUUID().toString().take(8)}",
+                            name = "",
+                            protocol = AiProviderProtocol.OPENAI_COMPATIBLE,
+                            baseUrl = "https://",
+                            isBuiltIn = false,
+                            requiresApiKey = true,
+                            supportsVision = true,
+                            models = emptyList(),
+                            accentColorArgb = 0xFF8B5CF6L,
+                        )
                         creatingCustom = true
                     },
                     onDismiss = onDismiss,
@@ -229,6 +236,8 @@ fun AiProviderSettingsDialog(
 @Composable
 private fun ProviderListPage(
     registry: AiProviderRegistryState,
+    permissions: AiPermissionSettings,
+    onSetAutoApproveDestructive: (Boolean) -> Unit,
     selectedImageModel: AiImageModelOption,
     onSelectActive: (providerId: String, modelId: String) -> Unit,
     onSelectImageModel: (AiImageModelOption) -> Unit,
@@ -351,6 +360,79 @@ private fun ProviderListPage(
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
                                 Text("Configure", color = TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                             }
+                        }
+                    }
+                }
+            }
+
+            // Permissions: what the AI is allowed to do without asking.
+            item(key = "section_permissions") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = StudioSurfaceHigh,
+                    border = BorderStroke(
+                        1.dp,
+                        if (permissions.autoApproveDestructiveActions) Color(0xFFFFD166).copy(alpha = 0.55f) else StudioOutline,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = if (permissions.autoApproveDestructiveActions) Color(0xFFFFD166) else TextSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "PERMISSIONS",
+                                color = TextSecondary,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Grant the AI full permission",
+                                    color = TextPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = permissions.summary,
+                                    color = TextSecondary,
+                                    fontSize = 10.5.sp,
+                                )
+                            }
+                            Switch(
+                                checked = permissions.autoApproveDestructiveActions,
+                                onCheckedChange = { onSetAutoApproveDestructive(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color(0xFF1A1404),
+                                    checkedTrackColor = Color(0xFFFFD166),
+                                ),
+                                modifier = Modifier.testTag("ai_permission_auto_approve_switch"),
+                            )
+                        }
+                        if (permissions.autoApproveDestructiveActions) {
+                            Text(
+                                text = "Destructive actions (delete / clear existing artwork, erase regions, merge layers) run without an approval prompt.",
+                                color = Color(0xFFFFD166).copy(alpha = 0.9f),
+                                fontSize = 10.sp,
+                            )
                         }
                     }
                 }
@@ -740,18 +822,18 @@ private fun ProviderEditorPage(
     onTest: (AiProviderConfig, String?, String) -> Unit,
     onFetch: (AiProviderConfig, String?, (List<AiProviderModelEntry>) -> Unit) -> Unit,
 ) {
-    var name by remember(initial.id) { mutableStateOf(initial.name) }
+    var name by rememberSaveable(initial.id) { mutableStateOf(initial.name) }
     var protocol by remember(initial.id) { mutableStateOf(initial.protocol) }
-    var baseUrl by remember(initial.id) { mutableStateOf(initial.baseUrl) }
-    var supportsVision by remember(initial.id) { mutableStateOf(initial.supportsVision) }
+    var baseUrl by rememberSaveable(initial.id) { mutableStateOf(initial.baseUrl) }
+    var supportsVision by rememberSaveable(initial.id) { mutableStateOf(initial.supportsVision) }
     var models by remember(initial.id) { mutableStateOf(initial.models) }
 
-    var draftApiKey by remember(initial.id) { mutableStateOf("") }
+    var draftApiKey by rememberSaveable(initial.id) { mutableStateOf("") }
     var showKey by remember { mutableStateOf(false) }
 
-    var newModelId by remember { mutableStateOf("") }
-    var newModelName by remember { mutableStateOf("") }
-    var newModelMaxTok by remember { mutableStateOf("16384") }
+    var newModelId by rememberSaveable { mutableStateOf("") }
+    var newModelName by rememberSaveable { mutableStateOf("") }
+    var newModelMaxTok by rememberSaveable { mutableStateOf("16384") }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val isGeminiBuiltIn = protocol == AiProviderProtocol.FIREBASE_GEMINI

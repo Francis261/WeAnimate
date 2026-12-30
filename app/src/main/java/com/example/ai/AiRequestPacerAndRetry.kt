@@ -97,7 +97,19 @@ object AiRetryPolicy {
                 "base url must start with https" in msg ||
                 "private or local network" in msg ||
                 "invalid url" in msg ||
-                "app check" in msg
+                "app check" in msg ||
+                // Malformed request: the same body will be rejected the same way every time.
+                "http 400" in msg ||
+                "http 404" in msg ||
+                "http 422" in msg ||
+                "invalid request" in msg ||
+                // Account balance: the provider priced the request against the account and
+                // refused it. Repeating it cannot help and only delays the real error.
+                "http 402" in msg ||
+                "requires more credits" in msg ||
+                "insufficient credit" in msg ||
+                "not enough credit" in msg ||
+                "payment required" in msg
         if (permanent) return false
 
         // All transient network/server/rate-limit/output/parsing glitches retry cleanly
@@ -123,8 +135,6 @@ object AiRetryPolicy {
             "network" in msg ||
             "unable to resolve host" in msg ||
             "failed to connect" in msg ||
-            "max token" in msg ||
-            "max_token" in msg ||
             "json" in msg ||
             error.isMaxTokenStop()
     }

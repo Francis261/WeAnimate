@@ -601,6 +601,8 @@ data class AiArtistUiState(
     val capabilities: AiModelCapabilities? = null,
     val logFeed: List<String> = emptyList(),
     val directorSummary: DirectorUiSummary? = null,
+    /** True when the user granted the AI full permission (destructive actions run unasked). */
+    val autoApproveDestructive: Boolean = false,
 )
 
 /**

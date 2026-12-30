@@ -211,7 +211,19 @@ class AiProviderStore(
         } else {
             cur.providers + config
         }
-        val next = cur.copy(providers = updatedList)
+        // loadRegistry() normalises the active model against the provider's *previous* model
+        // list, so a model that was just added and selected in the editor but not yet saved
+        // would be silently dropped here. Carry the raw selection over and let the registry
+        // re-validate it against the updated list.
+        val raw = readConfigJson()
+        val rawModelId = raw?.activeModelId?.takeIf { it.isNotBlank() }
+        val rawProviderId = raw?.activeProviderId?.takeIf { it.isNotBlank() }
+        val next = cur.copy(
+            providers = updatedList,
+            activeProviderId = rawProviderId?.takeIf { id -> updatedList.any { it.id == id } }
+                ?: cur.activeProviderId,
+            activeModelId = rawModelId ?: cur.activeModelId,
+        )
         saveRegistry(next)
         return loadRegistry()
     }

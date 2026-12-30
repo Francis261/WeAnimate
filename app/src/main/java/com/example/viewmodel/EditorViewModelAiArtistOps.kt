@@ -280,6 +280,27 @@ fun EditorViewModel.sendAiArtistSteering(note: String) {
     }
 }
 
+/**
+ * Grants or revokes the AI's full permission to run destructive actions without asking.
+ *
+ * With full permission the artist applies destructive tool calls (deleting or clearing existing
+ * artwork, erasing regions, merging layers, flattening) immediately. Without it the task pauses
+ * and the user approves or rejects the operation in the prompt above the chat input.
+ */
+fun EditorViewModel.setAiAutoApproveDestructiveActions(enabled: Boolean) {
+    val settings = _uiState.value.aiPermissions.copy(autoApproveDestructiveActions = enabled)
+    _uiState.update {
+        it.copy(
+            aiPermissions = settings,
+            aiArtistState = it.aiArtistState.copy(autoApproveDestructive = enabled),
+        )
+    }
+    runCatching {
+        com.example.ai.AiPermissionStore(getApplication()).save(settings)
+    }
+    showStatus(if (enabled) "AI full permission granted" else "AI asks before destructive actions")
+}
+
 fun EditorViewModel.resolveAiArtistConfirmation(approved: Boolean) {
     val task = _uiState.value.aiArtistState.task ?: return
     AiArtistRuntime.pendingConfirmedOnce = approved
@@ -462,7 +483,11 @@ internal fun EditorViewModel.startUnifiedAiAnimatorFromChat(prompt: String, atta
                     maxRetries = AiRetryPolicy.MAX_TRANSIENT_RETRIES,
                     onRetry = { ev ->
                         val sec = ((ev.delayMs + 999L) / 1000L).coerceAtLeast(1L)
-                        _uiState.update { it.copy(aiThinkingLabel = "Retrying plan ${ev.attempt}/${ev.maxRetries} in ${sec}s…") }
+                        _uiState.update { st ->
+                            st.copy(
+                                aiThinkingLabel = "Retrying plan ${ev.attempt}/${ev.maxRetries} in ${sec}s… · ${ev.reason.take(90)}",
+                            )
+                        }
                     },
                 ) {
                     provider.planArtwork(trimmed, studioSnap.toPromptText(), initBmp)
@@ -644,6 +669,7 @@ fun EditorViewModel.startAutonomousAiArtist(
                 runMode = runMode,
                 capabilities = provider.capabilities,
                 logFeed = listOf("Started: $cleanRequest"),
+                autoApproveDestructive = _uiState.value.aiPermissions.autoApproveDestructiveActions,
             ),
         )
     }
@@ -764,7 +790,11 @@ fun EditorViewModel.startAutonomousAiArtist(
                     maxRetries = AiRetryPolicy.MAX_TRANSIENT_RETRIES,
                     onRetry = { ev ->
                         val sec = ((ev.delayMs + 999L) / 1000L).coerceAtLeast(1L)
-                        _uiState.update { it.copy(aiThinkingLabel = "Retrying plan ${ev.attempt}/${ev.maxRetries} in ${sec}s…") }
+                        _uiState.update { st ->
+                            st.copy(
+                                aiThinkingLabel = "Retrying plan ${ev.attempt}/${ev.maxRetries} in ${sec}s… · ${ev.reason.take(90)}",
+                            )
+                        }
                     },
                 ) {
                     provider.planArtwork(cleanRequest, studioSnap.toPromptText(), initBmp)
@@ -778,6 +808,10 @@ fun EditorViewModel.startAutonomousAiArtist(
             }
             val initialAnimTasks = AnimationTaskManager.buildInitialAnimationTasks(stages, projNow)
             val seededTask = task.copy(
+                // The planning request is a real model call - count it so the call budget and
+                // the batch accounting reflect the actual provider traffic.
+                totalModelCalls = task.totalModelCalls + 1,
+                batchCallCount = task.batchCallCount + 1,
                 mainObjective = plan.mainObjective,
                 styleNotes = plan.styleNotes,
                 paletteHexes = plan.paletteHexes,
@@ -1558,6 +1592,8 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
     var actualReviewSource = "UNREVIEWED"
     var reviewApproved = false
     var reviewDefectSummary = emptyList<String>()
+    // Tracks whether a real vision-review model call was issued for this step.
+    var visionReviewCallMade = false
 
     // P1: Run ACTUAL post-drawing vision inspection when a stage/task is ready for review!
     // Never derive "VISION_MODEL" from provider.capabilities.supportsVision alone.
@@ -1577,6 +1613,7 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
             }
             try {
                 val geomSummary = "stage=\"${curStage.title}\" frames=${framesForReview.joinToString(",") { "F${it + 1}" }} rev=$currentDocRevision qc=${qcReport.score}"
+                visionReviewCallMade = true
                 val rec = runCatching {
                     provider.reviewRenderedArtwork(
                         objective = nextTask.mainObjective,
@@ -1618,6 +1655,15 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
                 affectedComponentIds = listOf(curStage.id),
                 passed = qcReport.passedGate,
                 summary = "Configured provider does not support vision; deterministic geometry inspection only.",
+            )
+        }
+
+        // The vision review is a real model call as well - count it so the call budget and the
+        // batch progress reflect the actual provider traffic.
+        if (visionReviewCallMade) {
+            nextTask = nextTask.copy(
+                totalModelCalls = nextTask.totalModelCalls + 1,
+                batchCallCount = nextTask.batchCallCount + 1,
             )
         }
 
@@ -1688,13 +1734,27 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
         }
     } else if (canAdvanceCandidate && !reviewApproved) {
         val defectNote = reviewDefectSummary.firstOrNull().orEmpty().ifBlank { "Post-drawing review found defects requiring revision." }
-        updatedStages[curIdx] = curStage.copy(
-            status = ArtistStageStatus.NEEDS_REVISION,
-            attempts = nextAttempts,
-            verified = false,
-            notes = defectNote.take(96),
-        )
-        extraObs = "Post-drawing review [$actualReviewSource] rejected stage \"${curStage.title}\": ${reviewDefectSummary.joinToString("; ")}. Fix the affected frames/components."
+        // A rejected review is a failed retry and consumes the stage's attempt budget. Once the
+        // budget is spent the stage must stop and ask for a human instead of redrawing forever.
+        if (nextAttempts >= curStage.maxAttempts) {
+            updatedStages[curIdx] = curStage.copy(
+                status = ArtistStageStatus.NEEDS_MANUAL_REVIEW,
+                attempts = nextAttempts,
+                verified = false,
+                notes = "Review retry limit (${curStage.maxAttempts}) reached: $defectNote".take(96),
+            )
+            pauseForManualReview = true
+            extraObs = "Stage \"${curStage.title}\" failed review $nextAttempts times (limit ${curStage.maxAttempts}). " +
+                "Manual review required: $defectNote"
+        } else {
+            updatedStages[curIdx] = curStage.copy(
+                status = ArtistStageStatus.NEEDS_REVISION,
+                attempts = nextAttempts,
+                verified = false,
+                notes = defectNote.take(96),
+            )
+            extraObs = "Post-drawing review [$actualReviewSource] rejected stage \"${curStage.title}\": ${reviewDefectSummary.joinToString("; ")}. Fix the affected frames/components."
+        }
     } else if (gate.canAdvance && !stageFramesComplete) {
         val nextF = (directorComp?.nextIncompleteFrame ?: incompleteComp?.nextIncompleteFrame)?.plus(1)
         val missingLayer = incompleteComp != null && incompleteComp.status == AnimationTaskStatus.BLOCKED
@@ -1738,10 +1798,22 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
         }
     }
 
-    val pendingConfirm: ArtistPendingConfirmation? = exec.pendingConfirmation
+    // Full permission: when the user granted the AI the right to run destructive actions
+    // without asking, the approval is granted immediately and the next execution carries it.
+    // The task is never paused for a prompt the user already answered in the settings.
+    val autoApproveDestructive = _uiState.value.aiPermissions.autoApproveDestructiveActions
+    val requestedConfirm: ArtistPendingConfirmation? = exec.pendingConfirmation
+    val pendingConfirm: ArtistPendingConfirmation? = if (autoApproveDestructive && requestedConfirm != null) {
+        AiArtistRuntime.pendingConfirmedOnce = true
+        null
+    } else {
+        requestedConfirm
+    }
     val opSummary = when {
         directorBlockedConflict -> "Blocked: ${directorBlockReason.ifBlank { gate.reason }}"
         pauseForManualReview -> "Manual review required: ${extraObs.ifBlank { gate.reason }}"
+        requestedConfirm != null && pendingConfirm == null ->
+            "Auto-approved (full permission): ${requestedConfirm.title}"
         pendingConfirm != null -> "Awaiting approval: ${pendingConfirm.title}"
         exec.appliedOps.isNotEmpty() -> exec.appliedOps.joinToString(" · ")
         else -> stepResp.observation.take(80).ifBlank { "Evaluating canvas…" }
@@ -1757,7 +1829,11 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
             lastCritique = stepResp.critique,
             lastError = if (pauseForManualReview) extraObs.ifBlank { gate.reason } else exec.errors.firstOrNull(),
             pendingUserNotes = emptyList(),
-            decisions = (nextTask.decisions + listOfNotNull(stepResp.decisionNote.takeIf { it.isNotBlank() })).takeLast(12),
+            decisions = (nextTask.decisions + listOfNotNull(
+                stepResp.decisionNote.takeIf { it.isNotBlank() },
+                requestedConfirm?.takeIf { pendingConfirm == null }
+                    ?.let { "Auto-approved (full permission): ${it.title}" },
+            )).takeLast(12),
             identifiedIssues = (if (stepResp.detectedIssues.isNotEmpty()) stepResp.detectedIssues else nextTask.identifiedIssues)
                 .plus(qcMessages)
                 .plus(sparseWarnings)
@@ -1904,6 +1980,7 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             // batch, or hits a genuine blocking condition (safety ceiling, or
             // repeated no-progress).
             // ------------------------------------------------------------------
+            Log.i(ARTIST_TAG, "Artist loop tick: uiCalls=${task.totalModelCalls} uiBatch=${task.executionBatch} attempts=${task.stages.getOrNull(task.activeStageIndex)?.attempts}")
             val executionDecision = AiArtistExecutionPolicy.evaluate(task)
             if (executionDecision.isBlocked) {
                 val haltedTask = task.copy(
@@ -2087,7 +2164,11 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                     },
                     onRetry = { ev ->
                         val sec = ((ev.delayMs + 999L) / 1000L).coerceAtLeast(1L)
-                        _uiState.update { it.copy(aiThinkingLabel = "Retrying ${ev.attempt}/${ev.maxRetries} in ${sec}s…") }
+                        _uiState.update { st ->
+                            st.copy(
+                                aiThinkingLabel = "Retrying ${ev.attempt}/${ev.maxRetries} in ${sec}s… · ${ev.reason.take(90)}",
+                            )
+                        }
                     },
                 ) {
                     provider.executeArtistStep(budgetedMemory, prepared.studioSnap.toPromptText(), visionBmpToSend, enrichedStageGoal)
@@ -2155,6 +2236,24 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                 }
             }
             consecutiveFailures = 0
+
+            // Renewable execution accounting (Part 9).
+            // The counters are incremented BEFORE the tools run and the task is handed to the
+            // executor, so every downstream copy (executor task, Director session, published UI
+            // state, persisted file) carries the same numbers. Incrementing them after the
+            // execution was silently clobbered by the next publish - that is why the panel
+            // always showed "Calls 0" and the 240-call ceiling never engaged.
+            task = task.copy(
+                totalModelCalls = task.totalModelCalls + 1,
+                batchCallCount = task.batchCallCount + 1,
+            )
+            persistArtistTask(task)
+            _uiState.update { st -> st.copy(aiArtistState = st.aiArtistState.copy(task = task)) }
+            Log.i(
+                ARTIST_TAG,
+                "Artist accounting: calls=${task.totalModelCalls} batch=${task.executionBatch} " +
+                    "batchCalls=${task.batchCallCount} stage=${stage.title.take(24)} attempts=${stage.attempts}",
+            )
 
             val questionCard: AiQuestionCardData? = stepResp.questionCard
             if (questionCard != null) {
@@ -2386,11 +2485,9 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             task = task.copy(sceneModel = scene)
 
             // Renewable execution accounting (Part 9).
+            // The call counters were already incremented before the tools ran, so the executor
+            // result - and therefore the task published below - carries them.
             if (exec.elementsAddedCount > 0) batchProducedArtwork = true
-            task = task.copy(
-                totalModelCalls = task.totalModelCalls + 1,
-                batchCallCount = task.batchCallCount + 1,
-            )
 
             val sparseWarnings = AiArtistQualityPolicy.buildSparseDrawWarnings(
                 AiArtistQualityPolicy.detectSparseDrawCalls(stepResp.toolCalls)

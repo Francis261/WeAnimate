@@ -536,6 +536,396 @@ class ProductionDirectorWorkflowTest {
         assertEquals(0, AiArtistRuntime.postDrawingVisionReviewsCount)
     }
 
+    @Test
+    fun productionWorkflow_modelCallCountersReachTheUiStateAndThePersistedTask() {
+        // Regression for the defect the live Redroid run exposed: the artist panel showed
+        // "Calls 0/240" and the persisted task carried totalModelCalls=0 even after several
+        // real model calls, because the counter increment was clobbered by the next publish.
+        val project = ProjectData(
+            id = "proj_accounting_e2e",
+            title = "Accounting E2E",
+            frameCount = 2,
+            fps = 12,
+            layers = listOf(
+                LayerData(id = "bg", name = "Background", isBackgroundFill = true, frames = List(2) { FrameData() }),
+            ),
+        )
+        val stateFlow = uiStateFlow()
+        stateFlow.value = stateFlow.value.copy(
+            isLoading = false,
+            project = project,
+            currentFrameIndex = 0,
+            activeLayerIndex = 0,
+            revision = 1,
+        )
+
+        val stepCounter = AtomicInteger(0)
+        val fakeProvider = object : AiArtistProvider {
+            override val capabilities = testCapabilities(supportsVision = true)
+
+            override suspend fun planArtwork(
+                userRequest: String,
+                studioSnapshot: String,
+                currentCanvasBitmap: Bitmap?,
+            ): ArtistPlanResponse = ArtistPlanResponse(
+                mainObjective = "2 frame hero",
+                styleNotes = "Clean red ink",
+                paletteHexes = listOf("#EF4444"),
+                completionCriteria = listOf("Both frames drawn"),
+                summary = "2-frame hero plan",
+                stages = listOf(
+                    ArtistStage(
+                        id = "comp_body",
+                        title = "Hero Body",
+                        layerRole = ArtistLayerRole.LINE_ART,
+                        targetLayerName = "Hero Body",
+                        goal = "Draw hero on F1 and F2",
+                    ),
+                ),
+            )
+
+            override suspend fun executeArtistStep(
+                workingMemorySummary: String,
+                studioSnapshot: String,
+                canvasBitmap: Bitmap?,
+                stageInstruction: String,
+            ): ArtistStepResponse = when (stepCounter.incrementAndGet()) {
+                1 -> ArtistStepResponse(
+                    observation = "Starting Hero Body on F1",
+                    critique = "Canvas ready",
+                    detectedIssues = emptyList(),
+                    correctionsNote = "",
+                    decisionNote = "Create Hero Body layer and draw F1",
+                    toolCalls = listOf(
+                        ArtistNativeToolCall(
+                            tool = ArtistNativeToolKind.CREATE_LAYER,
+                            layerName = "Hero Body",
+                            layerRole = "LINE_ART",
+                            operationId = "acc_create_hero",
+                        ),
+                        ArtistNativeToolCall(
+                            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
+                            layerName = "Hero Body",
+                            frameIndex = 0,
+                            operationId = "acc_op_f0",
+                            elements = heroStrokeSpecs(0.50f, 0.50f, "Hero"),
+                        ),
+                    ),
+                    stageComplete = false,
+                    modelLabel = "Test-Dir-v1",
+                )
+                2 -> ArtistStepResponse(
+                    observation = "Completing F2",
+                    critique = "Checking continuity",
+                    detectedIssues = emptyList(),
+                    correctionsNote = "",
+                    decisionNote = "Draw F2 and complete",
+                    toolCalls = listOf(
+                        ArtistNativeToolCall(
+                            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
+                            layerName = "Hero Body",
+                            frameIndex = 1,
+                            operationId = "acc_op_f1",
+                            elements = heroStrokeSpecs(0.52f, 0.50f, "Hero"),
+                        ),
+                    ),
+                    completedFrames = listOf(0, 1),
+                    frameComplete = true,
+                    stageComplete = true,
+                    taskFinished = true,
+                    modelLabel = "Test-Dir-v1",
+                )
+                else -> ArtistStepResponse(
+                    observation = "Done",
+                    critique = "All frames complete",
+                    detectedIssues = emptyList(),
+                    correctionsNote = "",
+                    decisionNote = "Complete",
+                    toolCalls = emptyList(),
+                    stageComplete = true,
+                    taskFinished = true,
+                    modelLabel = "Test-Dir-v1",
+                )
+            }
+        }
+
+        val memDir = File(app.filesDir, "ai_artist_memory")
+        val plan = ArtistPlanResponse(
+            mainObjective = "2 frame hero",
+            styleNotes = "Clean red ink",
+            paletteHexes = listOf("#EF4444"),
+            completionCriteria = listOf("Both frames drawn"),
+            summary = "2-frame hero plan",
+            stages = listOf(
+                ArtistStage(
+                    id = "comp_body",
+                    title = "Hero Body",
+                    layerRole = ArtistLayerRole.LINE_ART,
+                    targetLayerName = "Hero Body",
+                    goal = "Draw hero on F1 and F2",
+                ),
+            ),
+        )
+        val (initSession, sizedProj) = AiAnimationDirector.initializeSession(
+            userRequest = "2 frame hero",
+            project = project,
+            projectRevision = 1L,
+            modelPlan = plan,
+            memoryDir = memDir,
+        )
+        AiArtistRuntime.activeDirectorSession = initSession
+        stateFlow.value = stateFlow.value.copy(
+            project = sizedProj,
+            aiArtistState = stateFlow.value.aiArtistState.copy(
+                isActive = true,
+                isRunning = true,
+                runMode = AiArtistRunMode.AUTO,
+                task = initSession.task,
+            ),
+        )
+
+        invokeProductionLoop(fakeProvider, memDir)
+
+        val uiTask = requireNotNull(vm.uiState.value.aiArtistState.task) {
+            "Expected the artist task in the UI state"
+        }
+        assertTrue(
+            "The model-call counter must reach the UI state (was ${uiTask.totalModelCalls})",
+            uiTask.totalModelCalls >= 2,
+        )
+        assertTrue(
+            "The per-batch counter must reach the UI state (was ${uiTask.batchCallCount})",
+            uiTask.batchCallCount >= 1,
+        )
+
+        val persistedTask = AiArtistWorkingMemory.load(memDir)
+        assertNotNull("Expected the persisted task in working memory", persistedTask)
+        assertEquals(
+            "The persisted task must carry the same call counter as the UI state",
+            uiTask.totalModelCalls,
+            persistedTask!!.totalModelCalls,
+        )
+        assertTrue(
+            "The persisted call counter must not be zero (was ${persistedTask.totalModelCalls})",
+            persistedTask.totalModelCalls >= 2,
+        )
+    }
+
+    @Test
+    fun productionWorkflow_fullPermissionAutoApprovesDestructiveActionsInsteadOfPausing() {
+        // The user granted the AI full permission: a destructive call on their own artwork must
+        // run immediately instead of pausing the task for an approval prompt.
+        val userStroke = StrokeElement(
+            id = "user_stroke",
+            points = listOf(NormalizedPoint(0.2f, 0.3f), NormalizedPoint(0.4f, 0.5f)),
+            creationSource = "user",
+        )
+        val project = ProjectData(
+            id = "proj_perm_e2e",
+            title = "Permission E2E",
+            frameCount = 2,
+            fps = 12,
+            layers = listOf(
+                LayerData(id = "bg", name = "Background", isBackgroundFill = true, frames = List(2) { FrameData() }),
+                LayerData(id = "user_art", name = "User Art", frames = List(2) { FrameData(elements = listOf(userStroke)) }),
+            ),
+        )
+        val stateFlow = uiStateFlow()
+        stateFlow.value = stateFlow.value.copy(
+            isLoading = false,
+            project = project,
+            currentFrameIndex = 0,
+            activeLayerIndex = 1,
+            revision = 1,
+            aiPermissions = com.example.ai.AiPermissionSettings(autoApproveDestructiveActions = true),
+        )
+        AiArtistRuntime.pendingConfirmedOnce = false
+
+        val stepCounter = AtomicInteger(0)
+        val fakeProvider = object : AiArtistProvider {
+            override val capabilities = testCapabilities(supportsVision = true)
+
+            override suspend fun planArtwork(
+                userRequest: String,
+                studioSnapshot: String,
+                currentCanvasBitmap: Bitmap?,
+            ): ArtistPlanResponse = ArtistPlanResponse(
+                mainObjective = "2 frame hero",
+                styleNotes = "Clean red ink",
+                paletteHexes = listOf("#EF4444"),
+                completionCriteria = listOf("Both frames drawn"),
+                summary = "2-frame hero plan",
+                stages = listOf(
+                    ArtistStage(
+                        id = "comp_body",
+                        title = "Hero Body",
+                        layerRole = ArtistLayerRole.LINE_ART,
+                        targetLayerName = "Hero Body",
+                        goal = "Draw hero on F1 and F2",
+                    ),
+                ),
+            )
+
+            override suspend fun executeArtistStep(
+                workingMemorySummary: String,
+                studioSnapshot: String,
+                canvasBitmap: Bitmap?,
+                stageInstruction: String,
+            ): ArtistStepResponse = when (stepCounter.incrementAndGet()) {
+                // Turn 1: destructive call on the USER layer -> would normally pause for approval.
+                1 -> ArtistStepResponse(
+                    observation = "Clearing the existing artwork",
+                    critique = "Canvas ready",
+                    detectedIssues = emptyList(),
+                    correctionsNote = "",
+                    decisionNote = "Clear the existing layer",
+                    toolCalls = listOf(
+                        ArtistNativeToolCall(
+                            tool = ArtistNativeToolKind.CLEAR_LAYER,
+                            layerId = "user_art",
+                            layerName = "User Art",
+                            frameIndex = 0,
+                            operationId = "perm_clear_user_1",
+                        ),
+                    ),
+                    stageComplete = false,
+                    modelLabel = "Test-Dir-v1",
+                )
+                // Turn 2: the same destructive call is now executed under full permission.
+                2 -> ArtistStepResponse(
+                    observation = "Drawing the hero",
+                    critique = "Checking continuity",
+                    detectedIssues = emptyList(),
+                    correctionsNote = "",
+                    decisionNote = "Create Hero Body layer and draw both frames",
+                    toolCalls = listOf(
+                        ArtistNativeToolCall(
+                            tool = ArtistNativeToolKind.CLEAR_LAYER,
+                            layerId = "user_art",
+                            layerName = "User Art",
+                            frameIndex = 0,
+                            operationId = "perm_clear_user_2",
+                        ),
+                        ArtistNativeToolCall(
+                            tool = ArtistNativeToolKind.CREATE_LAYER,
+                            layerName = "Hero Body",
+                            layerRole = "LINE_ART",
+                            operationId = "perm_create_hero",
+                        ),
+                        ArtistNativeToolCall(
+                            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
+                            layerName = "Hero Body",
+                            frameIndex = 0,
+                            operationId = "perm_op_f0",
+                            elements = heroStrokeSpecs(0.50f, 0.50f, "Hero"),
+                        ),
+                        ArtistNativeToolCall(
+                            tool = ArtistNativeToolKind.DRAW_ELEMENTS,
+                            layerName = "Hero Body",
+                            frameIndex = 1,
+                            operationId = "perm_op_f1",
+                            elements = heroStrokeSpecs(0.52f, 0.50f, "Hero"),
+                        ),
+                    ),
+                    completedFrames = listOf(0, 1),
+                    frameComplete = true,
+                    stageComplete = true,
+                    taskFinished = true,
+                    modelLabel = "Test-Dir-v1",
+                )
+                else -> ArtistStepResponse(
+                    observation = "Done",
+                    critique = "All frames complete",
+                    detectedIssues = emptyList(),
+                    correctionsNote = "",
+                    decisionNote = "Complete",
+                    toolCalls = emptyList(),
+                    stageComplete = true,
+                    taskFinished = true,
+                    modelLabel = "Test-Dir-v1",
+                )
+            }
+        }
+
+        val memDir = File(app.filesDir, "ai_artist_memory")
+        val plan = ArtistPlanResponse(
+            mainObjective = "2 frame hero",
+            styleNotes = "Clean red ink",
+            paletteHexes = listOf("#EF4444"),
+            completionCriteria = listOf("Both frames drawn"),
+            summary = "2-frame hero plan",
+            stages = listOf(
+                ArtistStage(
+                    id = "comp_body",
+                    title = "Hero Body",
+                    layerRole = ArtistLayerRole.LINE_ART,
+                    targetLayerName = "Hero Body",
+                    goal = "Draw hero on F1 and F2",
+                ),
+            ),
+        )
+        val (initSession, sizedProj) = AiAnimationDirector.initializeSession(
+            userRequest = "2 frame hero",
+            project = project,
+            projectRevision = 1L,
+            modelPlan = plan,
+            memoryDir = memDir,
+        )
+        AiArtistRuntime.activeDirectorSession = initSession
+        stateFlow.value = stateFlow.value.copy(
+            project = sizedProj,
+            aiArtistState = stateFlow.value.aiArtistState.copy(
+                isActive = true,
+                isRunning = true,
+                runMode = AiArtistRunMode.AUTO,
+                task = initSession.task,
+                autoApproveDestructive = true,
+            ),
+        )
+
+        val opsKtClass = Class.forName("com.example.viewmodel.EditorViewModelAiArtistOpsKt")
+        val execMethod = opsKtClass.declaredMethods.firstOrNull {
+            it.name == "runArtistExecutionLoop" && it.parameterCount == 5
+        }
+        assertNotNull("Expected production runArtistExecutionLoop to exist", execMethod)
+        execMethod!!.isAccessible = true
+        val prevProvider = AiArtistRuntime.provider
+        val prevProgressive = AiArtistRuntime.progressiveConfig
+        AiArtistRuntime.provider = fakeProvider
+        AiArtistRuntime.progressiveConfig = com.example.ai.artist.ProgressiveExecutionConfig(enabled = false)
+        try {
+            val outcome = kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeout(120_000) {
+                    kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn<Any?> { cont ->
+                        execMethod.invoke(null, vm, memDir, fakeProvider, false, cont)
+                    }
+                }
+            }
+            assertNull("Loop completed cleanly without uncaught throw", if (outcome is Throwable) outcome else null)
+        } finally {
+            AiArtistRuntime.provider = prevProvider
+            AiArtistRuntime.progressiveConfig = prevProgressive
+        }
+
+        val finalTask = requireNotNull(vm.uiState.value.aiArtistState.task) {
+            "Expected the artist task in the UI state"
+        }
+        assertNull(
+            "Full permission must not leave an approval pending",
+            finalTask.awaitingConfirmation,
+        )
+        assertFalse(
+            "Full permission must not pause the task",
+            finalTask.isPaused,
+        )
+
+        val userLayer = vm.uiState.value.project!!.layers.first { it.id == "user_art" }
+        assertTrue(
+            "The destructive call must actually have run under full permission",
+            userLayer.frames[0].elements.none { it.id == "user_stroke" },
+        )
+    }
+
     private fun uiStateFlow(): kotlinx.coroutines.flow.MutableStateFlow<EditorUiState> {
         val stateField = EditorViewModel::class.java.getDeclaredField("_uiState")
         stateField.isAccessible = true

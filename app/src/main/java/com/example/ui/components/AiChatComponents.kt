@@ -106,6 +106,8 @@ fun AiModeSegmentedTabs(
     onSelectMode: (AiChatMode) -> Unit,
     modifier: Modifier = Modifier,
     showSubtitle: Boolean = true,
+    /** Compact variant for dense strips: smaller hit targets, no outer border. */
+    compact: Boolean = false,
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -113,15 +115,15 @@ fun AiModeSegmentedTabs(
     ) {
         Surface(
             shape = RoundedCornerShape(9.dp),
-            color = StudioSurfaceHigh,
-            border = BorderStroke(1.dp, StudioOutline),
+            color = if (compact) Color.Transparent else StudioSurfaceHigh,
+            border = if (compact) null else BorderStroke(1.dp, StudioOutline),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(2.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    .padding(if (compact) 1.dp else 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 2.dp),
             ) {
                 AiChatMode.entries.forEach { mode ->
                     val selected = activeMode == mode
@@ -134,7 +136,7 @@ fun AiModeSegmentedTabs(
                         modifier = Modifier
                             .weight(1f)
                             .minimumInteractiveComponentSize()
-                            .height(32.dp)
+                            .height(if (compact) 26.dp else 32.dp)
                             .clip(RoundedCornerShape(7.dp))
                             .background(bgColor)
                             .then(
@@ -147,19 +149,19 @@ fun AiModeSegmentedTabs(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = 6.dp),
+                            modifier = Modifier.padding(horizontal = if (compact) 4.dp else 6.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(5.dp)
+                                    .size(if (compact) 4.dp else 5.dp)
                                     .clip(CircleShape)
                                     .background(if (selected) accent else Color.Transparent),
                             )
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(if (compact) 3.dp else 4.dp))
                             Text(
                                 text = mode.label,
                                 color = if (selected) TextPrimary else TextSecondary,
-                                fontSize = 11.5.sp,
+                                fontSize = if (compact) 10.5.sp else 11.5.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1,
                             )
