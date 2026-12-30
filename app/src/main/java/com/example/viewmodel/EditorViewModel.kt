@@ -223,6 +223,8 @@ data class EditorUiState(
     val showStatsDialog: Boolean = false,
     val showMotionHeatmap: Boolean = false,
     val showRigOverlay: Boolean = false,
+    val spatialGridOverlay: com.example.ai.artist.spatial.SpatialGridOverlayConfig = com.example.ai.artist.spatial.SpatialGridOverlayConfig(),
+    val showSpatialGridSheet: Boolean = false,
     val paletteSets: List<PaletteSet> = emptyList(),
     // Wave 8 fields
     val showFinishingDialog: Boolean = false,
@@ -5827,6 +5829,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun setShowStatsDialog(show: Boolean) = _uiState.update { it.copy(showStatsDialog = show) }
     fun toggleMotionHeatmap() = _uiState.update { it.copy(showMotionHeatmap = !it.showMotionHeatmap) }
     fun toggleRigOverlay() = _uiState.update { it.copy(showRigOverlay = !it.showRigOverlay) }
+    fun updateSpatialGridOverlay(config: com.example.ai.artist.spatial.SpatialGridOverlayConfig) =
+        _uiState.update { it.copy(spatialGridOverlay = config) }
+    fun toggleSpatialGridOverlay() =
+        _uiState.update { it.copy(spatialGridOverlay = it.spatialGridOverlay.copy(enabled = !it.spatialGridOverlay.enabled)) }
+    fun setShowSpatialGridSheet(show: Boolean) =
+        _uiState.update { it.copy(showSpatialGridSheet = show) }
     fun toggleMiniPreview() = _uiState.update { it.copy(showMiniPreview = !it.showMiniPreview) }
     fun toggleLiveMirror() = _uiState.update { it.copy(showLiveMirror = !it.showLiveMirror) }
     fun toggleRadialMenu() = _uiState.update { it.copy(showRadialMenu = !it.showRadialMenu) }

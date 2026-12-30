@@ -189,6 +189,22 @@ data class CharacterColorPalette(
 )
 
 /**
+ * Structured semantic part specification with optional parent hierarchy, required flag,
+ * and scene scoping so characters can have different outfits/props per scene.
+ */
+data class CharacterPartSpec(
+    val partId: String,
+    val displayName: String = partId,
+    val category: String = "BODY",
+    val parentPartId: String? = null,
+    val required: Boolean = true,
+    val sceneIds: List<String> = emptyList(),
+) {
+    fun appliesToScene(sceneId: String?): Boolean =
+        sceneIds.isEmpty() || sceneId.isNullOrBlank() || sceneIds.any { it.equals(sceneId, ignoreCase = true) }
+}
+
+/**
  * Persistent character identity & model-sheet registry stored inside [ProjectData].
  * Keeps proportions, palettes, distinguishing traits, turnaround views, expressions,
  * and semantic part IDs consistent across shots and frames.
@@ -213,7 +229,26 @@ data class CharacterIdentity(
     val expressionsAndPoses: List<CharacterExpressionSpec> = defaultExpressionsAndPoses(),
     val partRegistry: List<String> = defaultPartRegistry(),
     val constructionGuidesVisible: Boolean = false,
+    /** Optional scene id scope (null/blank means shared across the whole project). */
+    val sceneId: String? = null,
+    /** Structured part specs with parent links and per-scene visibility. */
+    val partSpecs: List<CharacterPartSpec> = emptyList(),
 ) {
+    /**
+     * Resolves structured parts applicable to [activeSceneId].
+     * Uses explicit [partSpecs] when provided, otherwise derives structured specs
+     * from the legacy flat [partRegistry] list.
+     */
+    fun resolvedPartsForScene(activeSceneId: String? = null): List<CharacterPartSpec> {
+        if (partSpecs.isNotEmpty()) {
+            return partSpecs.filter { it.appliesToScene(activeSceneId) }
+        }
+        return partRegistry.map { raw -> defaultPartSpecFor(raw) }
+    }
+
+    fun appliesToScene(activeSceneId: String?): Boolean =
+        sceneId.isNullOrBlank() || activeSceneId.isNullOrBlank() || sceneId.equals(activeSceneId, ignoreCase = true)
+
     companion object {
         fun defaultExpressionsAndPoses(): List<CharacterExpressionSpec> = listOf(
             CharacterExpressionSpec("expr_neutral", "Neutral", "EXPRESSION", "Calm focused gaze"),
@@ -230,6 +265,38 @@ data class CharacterIdentity(
             "arm_left", "arm_right", "hand_left", "hand_right", "waist",
             "coat_tail", "leg_left", "leg_right", "boot_left", "boot_right", "weapon",
         )
+
+        fun defaultPartSpecFor(partId: String): CharacterPartSpec {
+            val lower = partId.lowercase()
+            val parent = when {
+                lower in setOf("face", "brows", "nose", "mouth", "hair_back", "hair_bangs", "hair_side") -> "head"
+                lower.startsWith("eye_") -> "face"
+                lower == "head" -> "neck"
+                lower == "neck" || lower == "collar" || lower == "waist" || lower == "arm_left" || lower == "arm_right" -> "torso"
+                lower == "hand_left" -> "arm_left"
+                lower == "hand_right" -> "arm_right"
+                lower == "coat_tail" || lower == "leg_left" || lower == "leg_right" -> "waist"
+                lower == "boot_left" -> "leg_left"
+                lower == "boot_right" -> "leg_right"
+                lower == "weapon" -> "hand_right"
+                else -> null
+            }
+            val category = when {
+                lower == "weapon" -> "PROP"
+                lower.startsWith("hair") -> "HAIR"
+                lower in setOf("face", "brows", "nose", "mouth") || lower.startsWith("eye_") -> "FACE"
+                lower in setOf("collar", "coat_tail") || lower.startsWith("boot_") -> "OUTFIT"
+                else -> "BODY"
+            }
+            val required = lower != "weapon" && lower != "coat_tail"
+            return CharacterPartSpec(
+                partId = partId,
+                displayName = partId.replace('_', ' ').replaceFirstChar { it.uppercaseChar() },
+                category = category,
+                parentPartId = parent,
+                required = required,
+            )
+        }
     }
 }
 

@@ -28,14 +28,17 @@ object GifEncoder {
         val baseDelayCentis = (100.0 / safeFps).roundToInt().coerceAtLeast(2)
 
         // Build a global 256-color palette combining a 6x6x6 cube + grays + sampled exact colors
+        // across the full timeline (up to 24 evenly distributed frames) so transient FX and
+        // mid-animation accents are preserved faithfully.
         val sampleIndices = buildList {
-            if (frameCount <= 4) {
+            val maxSamples = 24
+            if (frameCount <= maxSamples) {
                 for (i in 0 until frameCount) add(i)
             } else {
-                add(0)
-                add(frameCount / 3)
-                add((frameCount * 2) / 3)
-                add(frameCount - 1)
+                for (s in 0 until maxSamples) {
+                    val idx = ((s.toLong() * (frameCount - 1)) / (maxSamples - 1)).toInt()
+                    if (isEmpty() || last() != idx) add(idx)
+                }
             }
         }
         val palette = buildAdaptivePalette(sampleIndices.map { frameProvider(it) })
@@ -126,7 +129,7 @@ object GifEncoder {
         val palette = IntArray(256)
         var idx = 0
 
-        // 1. Capture top 24 most popular exact quantized colors from frames for razor-sharp cartoons
+        // 1. Capture top 48 most popular exact quantized colors across sampled frames
         val freq = HashMap<Int, Int>(4096)
         for (bmp in samples) {
             val w = bmp.width
@@ -138,7 +141,7 @@ object GifEncoder {
                 bmp.getPixels(row, 0, w, 0, y, w, 1)
                 var x = 0
                 while (x < w) {
-                    // Quantize very slightly (to 6 bits per channel) to group anti-alias edge pixels
+                    // Quantize slightly (to 6 bits per channel) to group anti-alias edge pixels
                     val c = row[x]
                     val r = (c shr 16) and 0xFC
                     val g = (c shr 8) and 0xFC
@@ -151,26 +154,15 @@ object GifEncoder {
             }
             bmp.recycle()
         }
-        val topColors = freq.entries.sortedByDescending { it.value }.take(24)
+        val seen = HashSet<Int>(256)
+        val topColors = freq.entries.sortedByDescending { it.value }.take(48)
         for (entry in topColors) {
-            if (idx < 24) {
+            if (idx < 48 && seen.add(entry.key)) {
                 palette[idx++] = entry.key
             }
         }
 
-        // 2. Standard 6x6x6 uniform RGB cube (216 colors) -> indices 24..239
-        val levels = intArrayOf(0, 51, 102, 153, 204, 255)
-        for (r in levels) {
-            for (g in levels) {
-                for (b in levels) {
-                    if (idx < 240) {
-                        palette[idx++] = (r shl 16) or (g shl 8) or b
-                    }
-                }
-            }
-        }
-
-        // 3. 16 extra crisp grayscale + signature pink/cyan accents -> indices 240..255
+        // 2. Signature grayscale + accent anchors
         val extras = intArrayOf(
             0x0D0D12, 0x16161D, 0x2A2A35, 0x444455,
             0x666677, 0x888899, 0xAAAAAA, 0xCCCCCC,
@@ -178,7 +170,27 @@ object GifEncoder {
             0xFF8C42, 0xFFD166, 0x06D6A0, 0x00A6FF,
         )
         for (c in extras) {
-            if (idx < 256) palette[idx++] = c
+            if (idx < 256 && seen.add(c)) palette[idx++] = c
+        }
+
+        // 3. Fill remaining slots up to 256 with the 6x6x6 uniform RGB cube (no duplicates)
+        val levels = intArrayOf(0, 51, 102, 153, 204, 255)
+        for (r in levels) {
+            for (g in levels) {
+                for (b in levels) {
+                    val col = (r shl 16) or (g shl 8) or b
+                    if (idx < 256 && seen.add(col)) {
+                        palette[idx++] = col
+                    }
+                }
+            }
+        }
+        // Any leftover slots (due to deduplication) get populated from the next most frequent sampled colors
+        if (idx < 256) {
+            for (entry in freq.entries.sortedByDescending { it.value }) {
+                if (idx >= 256) break
+                if (seen.add(entry.key)) palette[idx++] = entry.key
+            }
         }
         return palette
     }

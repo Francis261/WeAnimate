@@ -37,6 +37,7 @@ object AiArtistWorkingMemory {
     }
 
     fun computeOpSignature(stageId: String, call: ArtistNativeToolCall): String {
+        val locale = java.util.Locale.ROOT
         val raw = buildString {
             append(stageId).append('|')
             append(call.tool.name).append('|')
@@ -51,22 +52,50 @@ object AiArtistWorkingMemory {
             append(call.endFrameIndex).append('|')
             append(call.colorHex).append('|')
             append(call.secondaryHex).append('|')
+            append(call.brushStyle).append('|')
+            append("%.4f".format(locale, call.opacity)).append('|')
+            append(call.strokeWidth?.let { "%.5f".format(locale, it) } ?: "").append('|')
+            append(call.gradientStyle).append('|')
             append(call.targetLabel).append('|')
             append(call.assetName).append('|')
             append(call.preset).append('|')
-            append(call.prompt.take(64)).append('|')
-            append(call.text.take(64)).append('|')
+            append(call.prompt).append('|')
+            append(call.text).append('|')
             append(call.fillMode).append('|')
-            append(call.elements.size).append('|')
-            call.elements.take(12).forEach { el ->
-                append(el.shape).append(':').append(el.colorHex).append(':').append(el.label).append(':')
-                el.points.take(4).forEach { p ->
-                    append("%.2f,%.2f;".format(java.util.Locale.ROOT, p.x, p.y))
-                }
+            append(call.applyToAllFrames).append('|')
+            append(call.insertAtBottom).append('|')
+            append("%.4f,%.4f,%.4f,%.4f,%.3f".format(locale, call.offsetX, call.offsetY, call.scaleX, call.scaleY, call.rotationDeg)).append('|')
+            append(call.points.size).append('[')
+            call.points.forEach { p ->
+                append("%.4f,%.4f,%.3f;".format(locale, p.x, p.y, p.pressure))
             }
+            append("]|")
+            append(call.elements.size).append('[')
+            call.elements.forEach { el ->
+                append(el.shape).append(':')
+                append(el.colorHex).append(':')
+                append(el.fillHex).append(':')
+                append(el.gradientEndHex).append(':')
+                append(el.gradientStyle).append(':')
+                append(el.brushStyle).append(':')
+                append(el.filled).append(':')
+                append(el.isClosedPath).append(':')
+                append("%.5f:".format(locale, el.strokeWidth))
+                append("%.4f:".format(locale, el.opacity))
+                append(el.label).append(':')
+                append(el.text).append(':')
+                append(el.partId).append(':')
+                append(el.characterId).append(':')
+                append(el.points.size).append('(')
+                el.points.forEach { p ->
+                    append("%.4f,%.4f,%.3f;".format(locale, p.x, p.y, p.pressure))
+                }
+                append(")|")
+            }
+            append(']')
         }
-        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
-        return digest.take(8).joinToString("") { "%02x".format(it) }
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     /**
@@ -77,8 +106,11 @@ object AiArtistWorkingMemory {
      * instead of being cut at an arbitrary character offset. The original user request is
      * emitted FIRST, so a long task can never lose the user's own instructions.
      */
-    fun buildCompactSummary(state: ArtistTaskState): String =
-        AiArtistContextManager.buildWorkingMemory(state, defaultBudget()).first
+    fun buildCompactSummary(
+        state: ArtistTaskState,
+        spatialContextSummary: String = "",
+    ): String =
+        AiArtistContextManager.buildWorkingMemory(state, defaultBudget(), spatialContextSummary = spatialContextSummary).first
 
     /**
      * Budget-aware variant used by the production loop. Returns the assembled prompt body
@@ -88,8 +120,9 @@ object AiArtistWorkingMemory {
         state: ArtistTaskState,
         budget: AiContextBudget,
         tokenTarget: Int = budget.softTargetTokens,
+        spatialContextSummary: String = "",
     ): Pair<String, AiContextAssembly> =
-        AiArtistContextManager.buildWorkingMemory(state, budget, tokenTarget)
+        AiArtistContextManager.buildWorkingMemory(state, budget, tokenTarget, spatialContextSummary = spatialContextSummary)
 
     /** Default budget used when a caller does not know the provider's context window. */
     fun defaultBudget(): AiContextBudget = AiContextBudget(

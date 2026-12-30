@@ -1057,6 +1057,16 @@ object AnimationJsonSerializer {
         if (el.fillBitmapPath != null) eObj.put("fbp", el.fillBitmapPath)
         if (el.gradientStyle != GradientStyle.NONE) eObj.put("gs", el.gradientStyle.name)
         if (el.gradientEndColorArgb != null) eObj.put("gec", el.gradientEndColorArgb)
+        if (el.gradientStops.isNotEmpty()) {
+            eObj.put("gst", JSONArray().apply {
+                el.gradientStops.forEach { stop ->
+                    put(JSONObject().apply {
+                        put("o", round4(stop.offset))
+                        put("c", stop.colorArgb)
+                    })
+                }
+            })
+        }
         if (el.groupId != null) eObj.put("gid", el.groupId)
         if (el.isLocked) eObj.put("lk", true)
         if (el.isHidden) eObj.put("hdn", true)
@@ -1184,6 +1194,19 @@ object AnimationJsonSerializer {
                 GradientStyle.valueOf(eObj.optString("gs", GradientStyle.NONE.name))
             }.getOrDefault(GradientStyle.NONE),
             gradientEndColorArgb = if (eObj.has("gec")) eObj.optLong("gec") else null,
+            gradientStops = eObj.optJSONArray("gst")?.let { arr ->
+                buildList {
+                    for (si in 0 until arr.length()) {
+                        val so = arr.optJSONObject(si) ?: continue
+                        add(
+                            GradientStop(
+                                offset = so.optDouble("o", 0.0).toFloat().coerceIn(0f, 1f),
+                                colorArgb = so.optLong("c"),
+                            )
+                        )
+                    }
+                }
+            }.orEmpty(),
             tapered = eObj.optBoolean("tp", false),
             alphaClipped = eObj.optBoolean("ac", false),
             brushTuning = eObj.optJSONObject("bt")?.let { bt ->

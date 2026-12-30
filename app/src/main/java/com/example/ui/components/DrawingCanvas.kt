@@ -206,6 +206,7 @@ fun InteractiveAnimationCanvas(
     showRigOverlay: Boolean = false,
     showCrossSceneOnion: Boolean = true,
     showMotionArc: Boolean = true,
+    spatialGridOverlay: com.example.ai.artist.spatial.SpatialGridOverlayConfig = com.example.ai.artist.spatial.SpatialGridOverlayConfig(),
     soloLayerIndex: Int? = null,
     liveTransitionFromBitmap: Bitmap? = null,
     liveTransitionType: SceneTransition = SceneTransition.CUT,
@@ -1365,6 +1366,18 @@ fun InteractiveAnimationCanvas(
                                 currentFrameIndex = currentFrameIndex,
                                 width = size.width,
                                 height = size.height,
+                            )
+                        }
+
+                        // Editor-only numbered adaptive spatial grid overlay (never exported)
+                        if (spatialGridOverlay.enabled && !isPlaying) {
+                            com.example.engine.SpatialGridOverlayRenderer.drawOverlay(
+                                canvas = nc,
+                                project = project,
+                                frameIndex = currentFrameIndex,
+                                width = size.width,
+                                height = size.height,
+                                config = spatialGridOverlay,
                             )
                         }
 

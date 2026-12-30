@@ -226,7 +226,7 @@ object AiStudioInspector {
                     height = h,
                     includeOnionSkin = false,
                     includeGrid = false,
-                    applyCamera = false,
+                    applyCamera = request.applyCamera,
                 )
             }
             ArtistViewportMode.SILHOUETTE -> {
@@ -238,7 +238,7 @@ object AiStudioInspector {
                     height = h,
                     includeOnionSkin = false,
                     includeGrid = false,
-                    applyCamera = false,
+                    applyCamera = request.applyCamera,
                 )
                 val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 val px = IntArray(w * h)
@@ -283,7 +283,7 @@ object AiStudioInspector {
                     height = h,
                     includeOnionSkin = false,
                     includeGrid = false,
-                    applyCamera = false,
+                    applyCamera = request.applyCamera,
                 )
             }
             ArtistViewportMode.COLOR_PASS -> {
@@ -312,7 +312,7 @@ object AiStudioInspector {
                     height = h,
                     includeOnionSkin = false,
                     includeGrid = false,
-                    applyCamera = false,
+                    applyCamera = request.applyCamera,
                 )
             }
             ArtistViewportMode.CHARACTER_ONLY -> {
@@ -355,7 +355,7 @@ object AiStudioInspector {
                     height = h,
                     includeOnionSkin = false,
                     includeGrid = false,
-                    applyCamera = false,
+                    applyCamera = request.applyCamera,
                 )
             }
             ArtistViewportMode.MOTION_PATH -> {
@@ -367,7 +367,7 @@ object AiStudioInspector {
                     height = h,
                     includeOnionSkin = false,
                     includeGrid = false,
-                    applyCamera = false,
+                    applyCamera = request.applyCamera,
                 )
                 val c = android.graphics.Canvas(bmp)
                 CanvasRenderer.drawMotionArcsOverlay(c, project, 0, fi, w.toFloat(), h.toFloat())
@@ -392,7 +392,7 @@ object AiStudioInspector {
                         height = cellH - 8,
                         includeOnionSkin = false,
                         includeGrid = false,
-                        applyCamera = false,
+                        applyCamera = request.applyCamera,
                     )
                     val col = slot % 2
                     val row = slot / 2
@@ -408,11 +408,11 @@ object AiStudioInspector {
                 val c = android.graphics.Canvas(seam)
                 val first = CanvasRenderer.renderProjectFrameToBitmap(
                     project = project, frameIndex = 0, width = cellW - 4, height = cellH,
-                    includeOnionSkin = false, includeGrid = false, applyCamera = false,
+                    includeOnionSkin = false, includeGrid = false, applyCamera = request.applyCamera,
                 )
                 val last = CanvasRenderer.renderProjectFrameToBitmap(
                     project = project, frameIndex = (project.frameCount - 1).coerceAtLeast(0), width = cellW - 4, height = cellH,
-                    includeOnionSkin = false, includeGrid = false, applyCamera = false,
+                    includeOnionSkin = false, includeGrid = false, applyCamera = request.applyCamera,
                 )
                 c.drawBitmap(first, 0f, 0f, null)
                 c.drawBitmap(last, (cellW + 4).toFloat(), 0f, null)
@@ -435,7 +435,7 @@ object AiStudioInspector {
                     height = fullH,
                     includeOnionSkin = false,
                     includeGrid = false,
-                    applyCamera = false,
+                    applyCamera = request.applyCamera,
                 )
                 try {
                     val leftPx = (l * fullW).roundToInt().coerceIn(0, fullW - 8)
@@ -483,7 +483,7 @@ object AiStudioInspector {
                     includeOnionSkin = true,
                     includeGrid = false,
                     activeLayerIndex = targetOnionIdx,
-                    applyCamera = false,
+                    applyCamera = request.applyCamera,
                 )
             }
             ArtistViewportMode.FULL_CANVAS -> {
@@ -495,7 +495,7 @@ object AiStudioInspector {
                     height = h,
                     includeOnionSkin = false,
                     includeGrid = false,
-                    applyCamera = false,
+                    applyCamera = request.applyCamera,
                 )
             }
         }

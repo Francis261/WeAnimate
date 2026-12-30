@@ -2146,7 +2146,17 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             // priority-ordered sections against the provider's real context window, so
             // the user's original request can never be cut away by a blind character trim.
             val contextBudget = AiArtistContextManager.budgetFor(provider.capabilities)
-            val (budgetedMemory, memoryAssembly) = AiArtistWorkingMemory.buildCompactSummary(task, contextBudget)
+            val spatialSummary = com.example.ai.artist.spatial.SpatialContextFormatter.buildSpatialContextSummary(
+                project = projBefore,
+                frameIndex = frameIdx,
+                sceneModel = task.sceneModel,
+                maxChars = 480,
+            )
+            val (budgetedMemory, memoryAssembly) = AiArtistWorkingMemory.buildCompactSummary(
+                task,
+                contextBudget,
+                spatialContextSummary = spatialSummary,
+            )
             task = task.copy(
                 contextEstimateTokens = memoryAssembly.estimatedTokens,
                 lastContextBudgetSource = contextBudget.source,
@@ -2180,7 +2190,7 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                 throw e
             } catch (e: AiContextLimitException) {
                 // The provider reported a real context-window overflow: compact the working
-                // memory immediately and retry once with a tighter budget.
+                // memory immediately and retry with a tighter budget, with one emergency fallback.
                 Log.w(ARTIST_TAG, "Context limit hit - compacting working memory and retrying", e)
                 val (compactedMemory, _) = AiArtistWorkingMemory.buildCompactSummary(
                     state = task,
@@ -2188,20 +2198,62 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                     tokenTarget = AiArtistContextManager.TIGHT_PROMPT_TOKEN_TARGET,
                 )
                 task = task.copy(contextCompactionCount = task.contextCompactionCount + 1)
-                AiRetryPolicy.executeWithPacingAndRetry(
-                    pacer = aiRequestPacer,
-                    maxRetries = 0,
-                    onPacing = { waitMs ->
-                        val sec = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
-                        _uiState.update { it.copy(aiThinkingLabel = "Spacing compact retry (${sec}s)…") }
-                    },
-                ) {
-                    provider.executeArtistStep(
-                        compactedMemory,
-                        prepared.studioSnap.toPromptText(),
-                        visionBmpToSend,
-                        enrichedStageGoal,
+                try {
+                    AiRetryPolicy.executeWithPacingAndRetry(
+                        pacer = aiRequestPacer,
+                        maxRetries = 0,
+                        onPacing = { waitMs ->
+                            val sec = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
+                            _uiState.update { it.copy(aiThinkingLabel = "Spacing compact retry (${sec}s)…") }
+                        },
+                    ) {
+                        provider.executeArtistStep(
+                            compactedMemory,
+                            prepared.studioSnap.toPromptText(),
+                            visionBmpToSend,
+                            enrichedStageGoal,
+                        )
+                    }
+                } catch (secondLimit: AiContextLimitException) {
+                    Log.w(ARTIST_TAG, "Compact retry hit context limit - trying minimal emergency prompt", secondLimit)
+                    val (emergencyMemory, _) = AiArtistWorkingMemory.buildCompactSummary(
+                        state = task,
+                        budget = contextBudget,
+                        tokenTarget = 2_048,
                     )
+                    task = task.copy(contextCompactionCount = task.contextCompactionCount + 1)
+                    try {
+                        AiRetryPolicy.executeWithPacingAndRetry(
+                            pacer = aiRequestPacer,
+                            maxRetries = 0,
+                        ) {
+                            provider.executeArtistStep(
+                                emergencyMemory,
+                                AiArtistContextManager.trimPreservingHead(prepared.studioSnap.toPromptText(), 2_048),
+                                null,
+                                AiArtistContextManager.trimPreservingHead(enrichedStageGoal, 1_536),
+                            )
+                        }
+                    } catch (fatalLimit: AiContextLimitException) {
+                        if (visualCtx.bitmap == null) beforeBmp.recycle()
+                        pendingReviewContactBmp?.recycle()
+                        pendingReviewContactBmp = null
+                        val pausedTask = task.copy(
+                            isPaused = true,
+                            lastError = "Context window still exceeded after emergency compaction.",
+                            lastOperation = "Paused — prompt exceeds provider context window even after compaction.",
+                        )
+                        persistArtistTask(pausedTask)
+                        _uiState.update {
+                            it.copy(
+                                aiIsThinking = false,
+                                aiThinkingLabel = "",
+                                aiArtistState = it.aiArtistState.copy(isRunning = false, task = pausedTask),
+                            )
+                        }
+                        showStatus("AI Artist paused: context window exceeded after compaction")
+                        break
+                    }
                 }
             } catch (e: Exception) {
                 if (visualCtx.bitmap == null) beforeBmp.recycle()
@@ -2545,7 +2597,31 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             nextInspect = stepResp.nextInspection ?: exec.nextInspection ?: ArtistInspectionRequest(ArtistViewportMode.FULL_CANVAS)
 
             if (outcome.finished) {
-                showStatus("AI Artist completed \"${outcome.nextTask.mainObjective.take(28)}\"!")
+                // Part 12: Deterministic playback & export validation loop before finalizing.
+                val latestForValidation = _uiState.value.project ?: projectForInspect
+                val (repairedProj, validationReport) = com.example.ai.artist.AiPlaybackExportValidator.validateAndRepair(
+                    project = latestForValidation,
+                    scene = task.sceneModel,
+                    checkAssetFilesOnDisk = true,
+                )
+                if (repairedProj !== latestForValidation) {
+                    _uiState.update { it.copy(project = repairedProj) }
+                }
+                val finalTask = outcome.nextTask.copy(
+                    lastOperation = validationReport.summaryText.take(180),
+                    lastCritique = if (validationReport.issues.isNotEmpty()) validationReport.summaryText else outcome.nextTask.lastCritique,
+                )
+                persistArtistTask(finalTask)
+                _uiState.update {
+                    it.copy(
+                        aiArtistState = it.aiArtistState.copy(
+                            task = finalTask,
+                            logFeed = (it.aiArtistState.logFeed + validationReport.summaryText).takeLast(20),
+                        ),
+                    )
+                }
+                val suffix = if (validationReport.passed) "" else " (${validationReport.blockingIssues.size} export issue(s) noted)"
+                showStatus("AI Artist completed \"${outcome.nextTask.mainObjective.take(28)}\"$suffix!")
                 break
             }
             if (outcome.pauseForManualReview) {

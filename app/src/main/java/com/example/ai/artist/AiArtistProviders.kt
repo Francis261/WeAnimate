@@ -618,6 +618,11 @@ class FirebaseAiArtistProvider(
                     brushJitter = if (t.has("brushJitter") && !t.isNull("brushJitter")) t.optDouble("brushJitter").toFloat().takeIf { it.isFinite() } else null,
                     brushTaper = if (t.has("brushTaper") && !t.isNull("brushTaper")) t.optDouble("brushTaper").toFloat().takeIf { it.isFinite() } else null,
                     pressureResponse = if (t.has("pressureResponse") && !t.isNull("pressureResponse")) t.optDouble("pressureResponse").toFloat().takeIf { it.isFinite() } else null,
+                    regionCells = parseIntList(t.optJSONArray("regionCells") ?: t.optJSONArray("region_cells")),
+                    gridResolution = t.optString("gridResolution", t.optString("grid_resolution", "")).trim().uppercase(),
+                    centerX = parseSpatialCenterCoord(t, isX = true),
+                    centerY = parseSpatialCenterCoord(t, isX = false),
+                    radius = if (t.has("radius") && !t.isNull("radius")) t.optDouble("radius").toFloat().takeIf { it.isFinite() } else null,
                     brushFlow = if (t.has("brushFlow") && !t.isNull("brushFlow")) t.optDouble("brushFlow").toFloat().takeIf { it.isFinite() } else null,
                     gradientStyle = t.optString("gradientStyle", "").trim().uppercase(),
                     harmonyMode = t.optString("harmonyMode", "").trim().uppercase(),
@@ -795,6 +800,30 @@ class FirebaseAiArtistProvider(
             return List(arr.length()) { arr.optInt(it, 0) }
         }
 
+        private fun parseSpatialCenterCoord(obj: JSONObject, isX: Boolean): Float? {
+            val directKey = if (isX) "centerX" else "centerY"
+            val snakeKey = if (isX) "center_x" else "center_y"
+            if (obj.has(directKey) && !obj.isNull(directKey)) {
+                return obj.optDouble(directKey).toFloat().takeIf { it.isFinite() }
+            }
+            if (obj.has(snakeKey) && !obj.isNull(snakeKey)) {
+                return obj.optDouble(snakeKey).toFloat().takeIf { it.isFinite() }
+            }
+            val centerArr = obj.optJSONArray("center")
+            if (centerArr != null && centerArr.length() >= 2) {
+                val idx = if (isX) 0 else 1
+                return centerArr.optDouble(idx).toFloat().takeIf { it.isFinite() }
+            }
+            val centerObj = obj.optJSONObject("center")
+            if (centerObj != null) {
+                val k = if (isX) "x" else "y"
+                if (centerObj.has(k) && !centerObj.isNull(k)) {
+                    return centerObj.optDouble(k).toFloat().takeIf { it.isFinite() }
+                }
+            }
+            return null
+        }
+
         private fun parseFxSpec(o: JSONObject?): ArtistFxSpec? {
             if (o == null) return null
             return ArtistFxSpec(
@@ -841,30 +870,36 @@ class FirebaseAiArtistProvider(
             val out = mutableListOf<ArtistElementSpec>()
             for (i in 0 until arr.length()) {
                 val e = arr.optJSONObject(i) ?: continue
-                val ptsArr = e.optJSONArray("points") ?: continue
+                val ptsArr = e.optJSONArray("points")
                 val pts = mutableListOf<ArtistPoint>()
-                for (j in 0 until ptsArr.length()) {
-                    val p = ptsArr.optJSONObject(j) ?: continue
-                    val rawX = p.optDouble("x", Double.NaN).toFloat()
-                    val rawY = p.optDouble("y", Double.NaN).toFloat()
-                    if (!rawX.isFinite() || !rawY.isFinite()) continue
-                    pts.add(
-                        ArtistPoint(
-                            // NOT clamped to [0..1] here. Clamping at parse time silently turned a
-                            // pixel-space or percentage-space answer into a dot in the bottom-right
-                            // corner and made the out-of-bounds validator warning unreachable.
-                            // The executor normalizes the coordinate space using project context.
-                            x = rawX.coerceIn(-4096f, 4096f),
-                            y = rawY.coerceIn(-4096f, 4096f),
-                            pressure = p.optDouble("pressure", 1.0).toFloat().coerceIn(0.05f, 1.5f),
-                            inHandleX = if (p.has("inHandleX") && !p.isNull("inHandleX")) p.optDouble("inHandleX").toFloat().takeIf { it.isFinite() } else null,
-                            inHandleY = if (p.has("inHandleY") && !p.isNull("inHandleY")) p.optDouble("inHandleY").toFloat().takeIf { it.isFinite() } else null,
-                            outHandleX = if (p.has("outHandleX") && !p.isNull("outHandleX")) p.optDouble("outHandleX").toFloat().takeIf { it.isFinite() } else null,
-                            outHandleY = if (p.has("outHandleY") && !p.isNull("outHandleY")) p.optDouble("outHandleY").toFloat().takeIf { it.isFinite() } else null,
+                if (ptsArr != null) {
+                    for (j in 0 until ptsArr.length()) {
+                        val p = ptsArr.optJSONObject(j) ?: continue
+                        val rawX = p.optDouble("x", Double.NaN).toFloat()
+                        val rawY = p.optDouble("y", Double.NaN).toFloat()
+                        if (!rawX.isFinite() || !rawY.isFinite()) continue
+                        pts.add(
+                            ArtistPoint(
+                                // NOT clamped to [0..1] here. Clamping at parse time silently turned a
+                                // pixel-space or percentage-space answer into a dot in the bottom-right
+                                // corner and made the out-of-bounds validator warning unreachable.
+                                // The executor normalizes the coordinate space using project context.
+                                x = rawX.coerceIn(-4096f, 4096f),
+                                y = rawY.coerceIn(-4096f, 4096f),
+                                pressure = p.optDouble("pressure", 1.0).toFloat().coerceIn(0.05f, 1.5f),
+                                inHandleX = if (p.has("inHandleX") && !p.isNull("inHandleX")) p.optDouble("inHandleX").toFloat().takeIf { it.isFinite() } else null,
+                                inHandleY = if (p.has("inHandleY") && !p.isNull("inHandleY")) p.optDouble("inHandleY").toFloat().takeIf { it.isFinite() } else null,
+                                outHandleX = if (p.has("outHandleX") && !p.isNull("outHandleX")) p.optDouble("outHandleX").toFloat().takeIf { it.isFinite() } else null,
+                                outHandleY = if (p.has("outHandleY") && !p.isNull("outHandleY")) p.optDouble("outHandleY").toFloat().takeIf { it.isFinite() } else null,
+                            )
                         )
-                    )
+                    }
                 }
-                if (pts.isEmpty()) continue
+                val elRegionCells = parseIntList(e.optJSONArray("regionCells") ?: e.optJSONArray("region_cells"))
+                val elCenterX = parseSpatialCenterCoord(e, isX = true)
+                val elCenterY = parseSpatialCenterCoord(e, isX = false)
+                val elRadius = if (e.has("radius") && !e.isNull("radius")) e.optDouble("radius").toFloat().takeIf { it.isFinite() } else null
+                if (pts.isEmpty() && elRegionCells.isEmpty() && (elCenterX == null || elCenterY == null)) continue
                 out.add(
                     ArtistElementSpec(
                         shape = e.optString("shape", "PATH").trim().uppercase(),
@@ -903,6 +938,11 @@ class FirebaseAiArtistProvider(
                         partId = if (e.isNull("partId")) "" else e.optString("partId", "").trim(),
                         correspondenceGroupId = if (e.isNull("correspondenceGroupId")) "" else e.optString("correspondenceGroupId", "").trim(),
                         poseRole = if (e.isNull("poseRole")) "" else e.optString("poseRole", "").trim(),
+                        regionCells = elRegionCells,
+                        gridResolution = e.optString("gridResolution", e.optString("grid_resolution", "")).trim().uppercase(),
+                        centerX = elCenterX,
+                        centerY = elCenterY,
+                        radius = elRadius,
                     )
                 )
             }

@@ -77,6 +77,7 @@ data class ArtistInspectionRequest(
     val bottom: Float = 1f,
     val layerName: String = "",
     val reason: String = "",
+    val applyCamera: Boolean = true,
 )
 
 data class ArtistStage(
@@ -341,6 +342,12 @@ data class ArtistElementSpec(
     val partId: String = "",
     val correspondenceGroupId: String = "",
     val poseRole: String = "",
+    // Optional hybrid spatial grid references (continuous points always take full precision)
+    val regionCells: List<Int> = emptyList(),
+    val gridResolution: String = "",
+    val centerX: Float? = null,
+    val centerY: Float? = null,
+    val radius: Float? = null,
 )
 
 data class ArtistFxSpec(
@@ -541,6 +548,12 @@ data class ArtistNativeToolCall(
     val clothingDescription: String = "",
     val features: List<String> = emptyList(),
     val accessories: List<String> = emptyList(),
+    // Optional hybrid spatial grid references for tool-level targeting & validation
+    val regionCells: List<Int> = emptyList(),
+    val gridResolution: String = "",
+    val centerX: Float? = null,
+    val centerY: Float? = null,
+    val radius: Float? = null,
 )
 
 data class ArtistPlanResponse(

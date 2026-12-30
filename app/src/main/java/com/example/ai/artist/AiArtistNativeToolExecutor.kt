@@ -434,7 +434,18 @@ object AiArtistNativeToolExecutor {
                         continue
                     }
                     val converted = call.elements.mapNotNull { spec ->
-                        val base = toNativeStrokeElement(spec) ?: return@mapNotNull null
+                        val merged = spec.copy(
+                            regionCells = spec.regionCells.ifEmpty { call.regionCells },
+                            gridResolution = spec.gridResolution.ifBlank { call.gridResolution },
+                            centerX = spec.centerX ?: call.centerX,
+                            centerY = spec.centerY ?: call.centerY,
+                            radius = spec.radius ?: call.radius,
+                        )
+                        val base = toNativeStrokeElement(
+                            spec = merged,
+                            canvasWidth = (ctx.project.aspectRatio * 1000f).toInt().coerceAtLeast(100),
+                            canvasHeight = 1000,
+                        ) ?: return@mapNotNull null
                         val tagId = ctx.ensureTrackerTag(spec.trackerTagName)
                         if (tagId != null) base.copy(trackerTagId = tagId) else base
                     }
@@ -927,10 +938,15 @@ object AiArtistNativeToolExecutor {
     fun toNativeStrokeElement(
         spec: ArtistElementSpec,
         creationSource: String = "ai_artist",
+        canvasWidth: Int = 1000,
+        canvasHeight: Int = 1000,
     ): StrokeElement? {
-        if (spec.points.isEmpty()) return null
-        if (spec.points.any { !it.x.isFinite() || !it.y.isFinite() }) return null
-        if (!spec.opacity.isFinite() || !spec.strokeWidth.isFinite()) return null
+        val resolvedSpec = resolveHybridSpatialElementSpec(spec, canvasWidth, canvasHeight) ?: return null
+        if (resolvedSpec.points.isEmpty()) return null
+        if (resolvedSpec.points.any { !it.x.isFinite() || !it.y.isFinite() }) return null
+        if (!resolvedSpec.opacity.isFinite() || !resolvedSpec.strokeWidth.isFinite()) return null
+        @Suppress("NAME_SHADOWING")
+        val spec = resolvedSpec
         val isEraser = spec.shape.uppercase() == "ERASER_PATH"
         val colorArgb = parseHexColor(spec.colorHex) ?: 0xFF16161DL
         val fillArgb = parseHexColor(spec.fillHex)
@@ -1146,11 +1162,95 @@ object AiArtistNativeToolExecutor {
 
     private fun elementInRegion(el: StrokeElement, call: ArtistNativeToolCall): Boolean {
         if (el.points.isEmpty()) return false
-        val l = call.regionLeft.coerceIn(0f, 1f)
-        val t = call.regionTop.coerceIn(0f, 1f)
-        val r = call.regionRight.coerceIn(l, 1f)
-        val b = call.regionBottom.coerceIn(t, 1f)
+        val cellBounds = if (call.regionCells.isNotEmpty()) {
+            val res = com.example.ai.artist.spatial.SpatialGridResolution.fromToken(call.gridResolution)
+                ?: com.example.ai.artist.spatial.SpatialGridResolution.MEDIUM
+            val gridSpec = com.example.ai.artist.spatial.SpatialGridEngine.specFor(res)
+            com.example.ai.artist.spatial.SpatialGridEngine.boundsForCells(gridSpec, call.regionCells)
+        } else null
+        val l = cellBounds?.left ?: call.regionLeft.coerceIn(0f, 1f)
+        val t = cellBounds?.top ?: call.regionTop.coerceIn(0f, 1f)
+        val r = cellBounds?.right ?: call.regionRight.coerceIn(l, 1f)
+        val b = cellBounds?.bottom ?: call.regionBottom.coerceIn(t, 1f)
         return el.points.any { p -> p.x in l..r && p.y in t..b }
+    }
+
+    /**
+     * Resolves hybrid spatial grid references (regionCells + gridResolution + centerX/Y + radius)
+     * into continuous normalized vector points while leaving explicit coordinate-only specs untouched.
+     */
+    internal fun resolveHybridSpatialElementSpec(
+        spec: ArtistElementSpec,
+        canvasWidth: Int = 1000,
+        canvasHeight: Int = 1000,
+    ): ArtistElementSpec? {
+        if (spec.points.isNotEmpty()) return spec
+        val hasCells = spec.regionCells.isNotEmpty()
+        val hasCenter = spec.centerX != null && spec.centerY != null
+        if (!hasCells && !hasCenter) return null
+
+        val res = com.example.ai.artist.spatial.SpatialGridResolution.fromToken(spec.gridResolution)
+            ?: com.example.ai.artist.spatial.SpatialGridResolution.MEDIUM
+        val gridSpec = com.example.ai.artist.spatial.SpatialGridEngine.specFor(res, canvasWidth, canvasHeight)
+        val (anchor, validation) = com.example.ai.artist.spatial.SpatialGridEngine.resolveHybridPoint(
+            spec = gridSpec,
+            regionCells = spec.regionCells,
+            explicitX = spec.centerX,
+            explicitY = spec.centerY,
+        )
+        if (!validation.isValid || anchor == null) return null
+
+        val cellBounds = if (validation.normalizedCells.isNotEmpty()) {
+            com.example.ai.artist.spatial.SpatialGridEngine.boundsForCells(gridSpec, validation.normalizedCells)
+        } else null
+
+        val shape = spec.shape.uppercase()
+        val resolvedPoints: List<ArtistPoint> = when {
+            shape == "TEXT" -> listOf(ArtistPoint(anchor.x, anchor.y))
+            spec.radius != null && spec.radius.isFinite() && spec.radius > 0f -> {
+                val r = spec.radius.coerceIn(0.004f, 0.49f)
+                val cx = anchor.x
+                val cy = anchor.y
+                if (shape == "PATH" && spec.isClosedPath) {
+                    // Build a smooth 12-point closed circle contour at continuous precision
+                    List(12) { idx ->
+                        val ang = (idx / 12.0) * Math.PI * 2.0
+                        ArtistPoint(
+                            x = (cx + r * kotlin.math.cos(ang).toFloat()).coerceIn(0.005f, 0.995f),
+                            y = (cy + r * kotlin.math.sin(ang).toFloat()).coerceIn(0.005f, 0.995f),
+                        )
+                    }
+                } else {
+                    listOf(
+                        ArtistPoint((cx - r).coerceIn(0.005f, 0.995f), (cy - r).coerceIn(0.005f, 0.995f)),
+                        ArtistPoint((cx + r).coerceIn(0.005f, 0.995f), (cy + r).coerceIn(0.005f, 0.995f)),
+                    )
+                }
+            }
+            cellBounds != null -> {
+                when (shape) {
+                    "LINE", "ARROW" -> listOf(
+                        ArtistPoint(cellBounds.left.coerceIn(0.005f, 0.995f), cellBounds.centerY.coerceIn(0.005f, 0.995f)),
+                        ArtistPoint(cellBounds.right.coerceIn(0.005f, 0.995f), cellBounds.centerY.coerceIn(0.005f, 0.995f)),
+                    )
+                    "PATH" -> listOf(
+                        ArtistPoint(cellBounds.left.coerceIn(0.005f, 0.995f), cellBounds.top.coerceIn(0.005f, 0.995f)),
+                        ArtistPoint(cellBounds.right.coerceIn(0.005f, 0.995f), cellBounds.top.coerceIn(0.005f, 0.995f)),
+                        ArtistPoint(cellBounds.right.coerceIn(0.005f, 0.995f), cellBounds.bottom.coerceIn(0.005f, 0.995f)),
+                        ArtistPoint(cellBounds.left.coerceIn(0.005f, 0.995f), cellBounds.bottom.coerceIn(0.005f, 0.995f)),
+                    )
+                    else -> listOf(
+                        ArtistPoint(cellBounds.left.coerceIn(0.005f, 0.995f), cellBounds.top.coerceIn(0.005f, 0.995f)),
+                        ArtistPoint(cellBounds.right.coerceIn(0.005f, 0.995f), cellBounds.bottom.coerceIn(0.005f, 0.995f)),
+                    )
+                }
+            }
+            else -> listOf(
+                ArtistPoint((anchor.x - 0.05f).coerceIn(0.005f, 0.995f), (anchor.y - 0.05f).coerceIn(0.005f, 0.995f)),
+                ArtistPoint((anchor.x + 0.05f).coerceIn(0.005f, 0.995f), (anchor.y + 0.05f).coerceIn(0.005f, 0.995f)),
+            )
+        }
+        return spec.copy(points = resolvedPoints)
     }
 
     fun parseHexColor(hex: String?): Long? {

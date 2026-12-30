@@ -24,6 +24,7 @@ import android.os.Build
 import com.example.data.model.BrushStyle
 import com.example.data.model.CameraKeyframe
 import com.example.data.model.FrameData
+import com.example.data.model.GradientStop
 import com.example.data.model.GradientStyle
 import com.example.data.model.GuideConfig
 import com.example.data.model.GuideMode
@@ -2384,23 +2385,21 @@ object CanvasRenderer {
                 val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     style = Paint.Style.FILL
                     val endCol = el.gradientEndColorArgb
-                    if (!isOnionTint && endCol != null && el.gradientStyle != GradientStyle.NONE) {
+                    val hasMultiStop = el.gradientStops.size >= 2
+                    if (!isOnionTint && el.gradientStyle != GradientStyle.NONE && (hasMultiStop || endCol != null)) {
                         if (targetPath != null) {
                             val b = RectF()
                             targetPath.computeBounds(b, true)
-                            val bw = (b.width()).coerceAtLeast(1f)
-                            val bh = (b.height()).coerceAtLeast(1f)
-                            shader = if (el.gradientStyle == GradientStyle.RADIAL) {
-                                RadialGradient(
-                                    b.centerX(), b.centerY(), maxOf(bw, bh) * 0.6f,
-                                    el.fillColorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP,
-                                )
-                            } else {
-                                LinearGradient(
-                                    b.left, b.top, b.left, b.bottom,
-                                    el.fillColorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP,
-                                )
-                            }
+                            shader = buildGradientShader(
+                                style = el.gradientStyle,
+                                left = b.left,
+                                top = b.top,
+                                right = b.right,
+                                bottom = b.bottom,
+                                startColorArgb = el.fillColorArgb,
+                                endColorArgb = endCol ?: el.fillColorArgb,
+                                stops = el.gradientStops,
+                            )
                         } else {
                             // Shape fills are bounded by the shape's own rectangle,
                             // never by the canvas.
@@ -2410,19 +2409,16 @@ object CanvasRenderer {
                             val right = (maxOf(s?.x ?: 0f, e?.x ?: 0f) * width)
                             val top = (minOf(s?.y ?: 0f, e?.y ?: 0f) * height)
                             val bottom = (maxOf(s?.y ?: 0f, e?.y ?: 0f) * height)
-                            val bw = (right - left).coerceAtLeast(1f)
-                            val bh = (bottom - top).coerceAtLeast(1f)
-                            shader = if (el.gradientStyle == GradientStyle.RADIAL) {
-                                RadialGradient(
-                                    (left + right) * 0.5f, (top + bottom) * 0.5f, maxOf(bw, bh) * 0.6f,
-                                    el.fillColorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP,
-                                )
-                            } else {
-                                LinearGradient(
-                                    left, top, left, bottom,
-                                    el.fillColorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP,
-                                )
-                            }
+                            shader = buildGradientShader(
+                                style = el.gradientStyle,
+                                left = left,
+                                top = top,
+                                right = right,
+                                bottom = bottom,
+                                startColorArgb = el.fillColorArgb,
+                                endColorArgb = endCol ?: el.fillColorArgb,
+                                stops = el.gradientStops,
+                            )
                         }
                     } else {
                         color = el.fillColorArgb.toInt()
@@ -2459,22 +2455,27 @@ object CanvasRenderer {
                 // painted separately below so the outline is never lost.
                 style = Paint.Style.STROKE
                 BrushEngine.configureStrokePaint(this, el, strokePx, isOnionTint)
-                // Gradient fill shader for filled shapes
+                // Gradient fill shader for filled shapes (supports multi-stop and legacy 2-stop)
                 val endCol = el.gradientEndColorArgb
-                if (el.shapeFilled && el.shapeKind != null && el.points.size >= 2 && endCol != null && el.gradientStyle != GradientStyle.NONE && !isOnionTint) {
+                val hasMultiStop = el.gradientStops.size >= 2
+                if (el.shapeFilled && el.shapeKind != null && el.points.size >= 2 && el.gradientStyle != GradientStyle.NONE && (hasMultiStop || endCol != null) && !isOnionTint) {
                     val s = el.points.first()
                     val e = el.points.last()
                     val l = minOf(s.x, e.x) * width
                     val r = maxOf(s.x, e.x) * width
                     val t = minOf(s.y, e.y) * height
                     val b = maxOf(s.y, e.y) * height
-                    val cx = (l + r) * 0.5f
-                    shader = if (el.gradientStyle == GradientStyle.RADIAL) {
-                        val rad = (maxOf(r - l, b - t) * 0.65f).coerceAtLeast(4f)
-                        RadialGradient(cx, (t + b) * 0.5f, rad, el.colorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP)
-                    } else {
-                        LinearGradient(cx, t, cx, b.coerceAtLeast(t + 1f), el.colorArgb.toInt(), endCol.toInt(), Shader.TileMode.CLAMP)
-                    }
+                    shader = buildGradientShader(
+                        style = el.gradientStyle,
+                        left = l,
+                        top = t,
+                        right = r,
+                        bottom = b,
+                        startColorArgb = el.colorArgb,
+                        endColorArgb = endCol ?: el.colorArgb,
+                        stops = el.gradientStops,
+                        radiusFactor = 0.65f,
+                    )
                 }
                 // Non-destructive Alpha-Lock: paint strictly inside already-drawn pixels on this layer
                 if (el.alphaClipped && !isOnionTint) {
@@ -3531,6 +3532,47 @@ object CanvasRenderer {
             canvas.drawCircle(cx, cy, pinRadius, pinPaint)
             val nfm = numPaint.fontMetrics
             canvas.drawText("${idx + 1}", cx, cy - (nfm.ascent + nfm.descent) / 2f, numPaint)
+        }
+    }
+
+    /**
+     * Builds a LinearGradient or RadialGradient shader from optional multi-stop [stops]
+     * (sorted and clamped to 0..1), falling back cleanly to 2-stop start/end colors.
+     */
+    internal fun buildGradientShader(
+        style: GradientStyle,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        startColorArgb: Long,
+        endColorArgb: Long,
+        stops: List<GradientStop> = emptyList(),
+        radiusFactor: Float = 0.6f,
+    ): Shader {
+        val bw = (right - left).coerceAtLeast(1f)
+        val bh = (bottom - top).coerceAtLeast(1f)
+        val cx = (left + right) * 0.5f
+        val cy = (top + bottom) * 0.5f
+        val validStops = if (stops.size >= 2) {
+            stops.sortedBy { it.offset }
+        } else {
+            emptyList()
+        }
+        val colors: IntArray
+        val positions: FloatArray?
+        if (validStops.size >= 2) {
+            colors = IntArray(validStops.size) { validStops[it].colorArgb.toInt() }
+            positions = FloatArray(validStops.size) { validStops[it].offset.coerceIn(0f, 1f) }
+        } else {
+            colors = intArrayOf(startColorArgb.toInt(), endColorArgb.toInt())
+            positions = null
+        }
+        return if (style == GradientStyle.RADIAL) {
+            val rad = (maxOf(bw, bh) * radiusFactor).coerceAtLeast(4f)
+            RadialGradient(cx, cy, rad, colors, positions, Shader.TileMode.CLAMP)
+        } else {
+            LinearGradient(cx, top, cx, top + bh, colors, positions, Shader.TileMode.CLAMP)
         }
     }
 }

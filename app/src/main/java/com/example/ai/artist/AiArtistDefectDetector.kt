@@ -107,10 +107,11 @@ object AiArtistDefectDetector {
         frameIndex: Int,
         scene: AiArtistSceneModel = AiArtistSceneModel(),
         characters: List<CharacterIdentity> = emptyList(),
+        sceneId: String? = scene.sceneId.takeIf { it.isNotBlank() },
     ): FrameCritique {
         val issues = mutableListOf<AiArtworkIssue>()
         issues += detectBackgroundDrift(scene, project)
-        issues += detectMissingCharacterParts(project, frameIndex, characters)
+        issues += detectMissingCharacterParts(project, frameIndex, characters, sceneId)
         issues += detectFloatingLimbs(project, frameIndex)
         issues += detectUnfilledRegions(project, frameIndex)
         issues += detectConstructionGuides(project, frameIndex)
@@ -152,11 +153,14 @@ object AiArtistDefectDetector {
         project: ProjectData,
         frameIndex: Int,
         characters: List<CharacterIdentity>,
+        sceneId: String? = null,
     ): List<AiArtworkIssue> {
         if (characters.isEmpty()) return emptyList()
         val issues = mutableListOf<AiArtworkIssue>()
         characters.forEach { character ->
-            val parts = character.partRegistry
+            if (!character.appliesToScene(sceneId)) return@forEach
+            val partSpecs = character.resolvedPartsForScene(sceneId)
+            val parts = partSpecs.filter { it.required }.map { it.partId }.ifEmpty { partSpecs.map { it.partId } }
             if (parts.isEmpty()) return@forEach
             val present = project.layers
                 .flatMap { it.frames.getOrNull(frameIndex)?.elements.orEmpty() }
@@ -173,12 +177,14 @@ object AiArtistDefectDetector {
                 .filter { part -> present.none { p -> p == part || p.contains(part) || part.contains(p) } }
                 .take(6)
             missing.forEach { part ->
+                val spec = partSpecs.firstOrNull { it.partId.equals(part, ignoreCase = true) }
+                val parentHint = spec?.parentPartId?.let { " and attach it to '$it'" } ?: " and keep it connected to the body"
                 issues.add(
                     AiArtworkIssue(
                         component = "${character.name}:$part",
                         severity = AiDefectSeverity.HIGH,
                         problem = "Character part '$part' is missing from the frame.",
-                        suggestedCorrection = "Draw the missing '$part' for ${character.name} and keep it connected to the body.",
+                        suggestedCorrection = "Draw the missing '$part' for ${character.name}$parentHint.",
                         frameIndex = frameIndex,
                     ),
                 )

@@ -173,6 +173,12 @@ enum class GradientStyle(val label: String) {
     RADIAL("Radial"),
 }
 
+/** Single color stop for multi-stop gradients ([offset] in 0f..1f). */
+data class GradientStop(
+    val offset: Float,
+    val colorArgb: Long,
+)
+
 enum class FrameTag(val label: String, val shortLabel: String, val colorArgb: Long) {
     NONE("None", "", 0x00000000),
     KEY("Key", "K", 0xFFFF1F71),
@@ -439,6 +445,7 @@ data class StrokeElement(
     val fillBitmapPath: String? = null,
     val gradientStyle: GradientStyle = GradientStyle.NONE,
     val gradientEndColorArgb: Long? = null,
+    val gradientStops: List<GradientStop> = emptyList(),
     val tapered: Boolean = false,
     val alphaClipped: Boolean = false,
     val brushTuning: BrushTuning? = null,

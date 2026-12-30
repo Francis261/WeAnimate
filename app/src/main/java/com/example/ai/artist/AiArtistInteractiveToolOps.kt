@@ -19,6 +19,7 @@ import com.example.data.model.TextEffectKind
 import com.example.data.model.TextFontFamily
 import com.example.data.model.TextStylePreset
 import com.example.engine.ColorHarmonyEngine
+import com.example.engine.FloodFillEngine
 import com.example.engine.FxIsolationEngine
 import com.example.engine.LassoEngine
 import com.example.engine.SceneSequenceEngine
@@ -289,29 +290,6 @@ internal object AiArtistInteractiveToolOps {
             else -> GradientStyle.NONE
         }
         val mode = if (call.fillMode.equals("BUCKET", ignoreCase = true)) "BUCKET" else "LAYER"
-        val fillPts = if (mode == "BUCKET" && call.points.size >= 2) {
-            listOf(
-                NormalizedPoint(call.points.first().x.coerceIn(0f, 1f), call.points.first().y.coerceIn(0f, 1f)),
-                NormalizedPoint(call.points.last().x.coerceIn(0f, 1f), call.points.last().y.coerceIn(0f, 1f)),
-            )
-        } else {
-            listOf(NormalizedPoint(0f, 0f), NormalizedPoint(1f, 1f))
-        }
-        val makeFillElement = {
-            StrokeElement(
-                points = fillPts,
-                colorArgb = fillColor,
-                strokeWidthNorm = 0.004f,
-                opacity = if (call.opacity in 0.05f..1f) call.opacity else 1f,
-                shapeKind = ShapeKind.RECT,
-                shapeFilled = true,
-                fillColorArgb = fillColor,
-                gradientStyle = if (endColor != null) gradStyle else GradientStyle.NONE,
-                gradientEndColorArgb = endColor,
-                label = call.assetName.ifBlank { "Fill" },
-                creationSource = "ai_artist",
-            )
-        }
         val safeIdx = if (call.layerName.isNotBlank() || call.layerId.isNotBlank()) {
             ctx.findOrCreateLayer(call.layerName, call.layerRole, call.layerId, call.layerPurpose, call.characterId, call.taskId)
         } else {
@@ -321,13 +299,85 @@ internal object AiArtistInteractiveToolOps {
         val frames = layer.frames.toMutableList()
         while (frames.size < ctx.project.frameCount) frames.add(FrameData())
         val indices = if (call.applyToAllFrames) frames.indices.toList() else listOf(fi)
-        indices.forEach { idx ->
-            while (frames.size <= idx) frames.add(FrameData())
-            val cur = frames[idx]
-            val el = makeFillElement()
-            ctx.createdElementIds.add(el.id)
-            frames[idx] = if (call.insertAtBottom) cur.copy(elements = listOf(el) + cur.elements)
-            else cur.copy(elements = cur.elements + el)
+        val fillOpacity = if (call.opacity in 0.05f..1f) call.opacity else 1f
+        val fillsDir = ctx.editorContext.rasterCutoutDir
+        val useScanlineBucket = mode == "BUCKET" &&
+            endColor == null &&
+            gradStyle == GradientStyle.NONE &&
+            call.points.isNotEmpty() &&
+            fillsDir != null &&
+            call.points.size == 1
+
+        var rasterFillCount = 0
+        if (useScanlineBucket) {
+            val seed = call.points.first()
+            val seedX = seed.x.coerceIn(0f, 1f)
+            val seedY = seed.y.coerceIn(0f, 1f)
+            indices.forEach { idx ->
+                while (frames.size <= idx) frames.add(FrameData())
+                val patchPath = runCatching {
+                    FloodFillEngine.floodFillRegionToPng(
+                        project = ctx.project,
+                        layerIndex = safeIdx,
+                        frameIndex = idx,
+                        normX = seedX,
+                        normY = seedY,
+                        fillColorArgb = fillColor,
+                        opacity = fillOpacity,
+                        fillsDir = fillsDir!!,
+                    )
+                }.getOrNull()
+                if (patchPath != null) {
+                    val el = StrokeElement(
+                        points = listOf(NormalizedPoint(0f, 0f), NormalizedPoint(1f, 1f)),
+                        colorArgb = fillColor,
+                        strokeWidthNorm = 0.004f,
+                        opacity = fillOpacity,
+                        fillBitmapPath = patchPath,
+                        label = call.assetName.ifBlank { "Bucket Fill" },
+                        creationSource = "ai_artist",
+                    )
+                    ctx.createdElementIds.add(el.id)
+                    val cur = frames[idx]
+                    frames[idx] = if (call.insertAtBottom) cur.copy(elements = listOf(el) + cur.elements)
+                    else cur.copy(elements = cur.elements + el)
+                    rasterFillCount++
+                }
+            }
+        }
+
+        if (rasterFillCount == 0) {
+            val fillPts = if (mode == "BUCKET" && call.points.size >= 2) {
+                listOf(
+                    NormalizedPoint(call.points.first().x.coerceIn(0f, 1f), call.points.first().y.coerceIn(0f, 1f)),
+                    NormalizedPoint(call.points.last().x.coerceIn(0f, 1f), call.points.last().y.coerceIn(0f, 1f)),
+                )
+            } else {
+                listOf(NormalizedPoint(0f, 0f), NormalizedPoint(1f, 1f))
+            }
+            val makeFillElement = {
+                StrokeElement(
+                    points = fillPts,
+                    colorArgb = fillColor,
+                    strokeWidthNorm = 0.004f,
+                    opacity = fillOpacity,
+                    shapeKind = ShapeKind.RECT,
+                    shapeFilled = true,
+                    fillColorArgb = fillColor,
+                    gradientStyle = if (endColor != null) gradStyle else GradientStyle.NONE,
+                    gradientEndColorArgb = endColor,
+                    label = call.assetName.ifBlank { "Fill" },
+                    creationSource = "ai_artist",
+                )
+            }
+            indices.forEach { idx ->
+                while (frames.size <= idx) frames.add(FrameData())
+                val cur = frames[idx]
+                val el = makeFillElement()
+                ctx.createdElementIds.add(el.id)
+                frames[idx] = if (call.insertAtBottom) cur.copy(elements = listOf(el) + cur.elements)
+                else cur.copy(elements = cur.elements + el)
+            }
         }
         val updatedLayer = layer.copy(frames = frames)
         ctx.replaceLayer(safeIdx, updatedLayer)
@@ -336,7 +386,8 @@ internal object AiArtistInteractiveToolOps {
         ctx.affectedFrameIndices.addAll(indices)
         ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, updatedLayer, indices, ctx.project.frameCount, call.taskId)
         val hex = "#%06X".format(fillColor and 0xFFFFFFL)
-        ctx.applied.add("Filled \"${layer.name}\" (id=${layer.id}) with $hex${if (endColor != null) " → #%06X".format(endColor and 0xFFFFFFL) else ""}")
+        val fillKind = if (rasterFillCount > 0) "Bucket-filled" else "Filled"
+        ctx.applied.add("$fillKind \"${layer.name}\" (id=${layer.id}) with $hex${if (endColor != null) " → #%06X".format(endColor and 0xFFFFFFL) else ""}")
     }
 
     private fun applySelectElements(ctx: ArtistExecContext, call: ArtistNativeToolCall, fi: Int) {

@@ -96,6 +96,36 @@ object DrawingOpValidator {
             errors.add("Rig parameters must be finite numbers.")
         }
 
+        if (call.gridResolution.isNotBlank() &&
+            com.example.ai.artist.spatial.SpatialGridResolution.fromToken(call.gridResolution) == null
+        ) {
+            errors.add("Unknown gridResolution \"${call.gridResolution}\". Valid: COARSE, MEDIUM, FINE, EXTRA_FINE.")
+        }
+        val callResolution = com.example.ai.artist.spatial.SpatialGridResolution.fromToken(call.gridResolution)
+            ?: com.example.ai.artist.spatial.SpatialGridResolution.MEDIUM
+        val callSpec = com.example.ai.artist.spatial.SpatialGridEngine.specFor(
+            callResolution,
+            (project.aspectRatio * 1000f).toInt().coerceAtLeast(100),
+            1000,
+        )
+        if (call.regionCells.isNotEmpty()) {
+            val cellCheck = com.example.ai.artist.spatial.SpatialGridEngine.validateCellIds(callSpec, call.regionCells)
+            errors.addAll(cellCheck.errors)
+            warnings.addAll(cellCheck.warnings)
+        }
+        if (call.centerX != null || call.centerY != null) {
+            val cx = call.centerX
+            val cy = call.centerY
+            if (cx == null || cy == null || !cx.isFinite() || !cy.isFinite()) {
+                errors.add("Tool centerX/centerY must both be finite numbers when specified.")
+            } else if (cx < 0f || cx > 1f || cy < 0f || cy > 1f) {
+                errors.add("Tool center ($cx, $cy) is outside normalized [0..1] canvas bounds.")
+            }
+        }
+        if (call.radius != null && (!call.radius.isFinite() || call.radius <= 0f || call.radius > 1f)) {
+            errors.add("Tool radius ${call.radius} must be finite and in (0..1].")
+        }
+
         if (call.tool == ArtistNativeToolKind.DRAW_ELEMENTS) {
             if (call.elements.isEmpty()) {
                 warnings.add("DRAW_ELEMENTS called with empty elements list.")
@@ -103,7 +133,13 @@ object DrawingOpValidator {
                 errors.add("Element batch size ${call.elements.size} exceeds max $MAX_ELEMENTS_PER_OP.")
             }
             call.elements.forEachIndexed { idx, spec ->
-                val elCheck = validateElementSpec(spec, idx)
+                val elCheck = validateElementSpec(
+                    spec = spec,
+                    index = idx,
+                    fallbackResolution = callResolution,
+                    canvasWidth = (project.aspectRatio * 1000f).toInt().coerceAtLeast(100),
+                    canvasHeight = 1000,
+                )
                 errors.addAll(elCheck.errors)
                 warnings.addAll(elCheck.warnings)
             }
@@ -118,26 +154,58 @@ object DrawingOpValidator {
         return ValidationOutcome(isValid = errors.isEmpty(), errors = errors, warnings = warnings)
     }
 
-    fun validateElementSpec(spec: ArtistElementSpec, index: Int = 0): ValidationOutcome {
+    fun validateElementSpec(
+        spec: ArtistElementSpec,
+        index: Int = 0,
+        fallbackResolution: com.example.ai.artist.spatial.SpatialGridResolution = com.example.ai.artist.spatial.SpatialGridResolution.MEDIUM,
+        canvasWidth: Int = 1000,
+        canvasHeight: Int = 1000,
+    ): ValidationOutcome {
         val errors = mutableListOf<String>()
         val warnings = mutableListOf<String>()
-        if (spec.points.isEmpty()) {
-            errors.add("Element[$index] has no points.")
+
+        if (spec.gridResolution.isNotBlank() &&
+            com.example.ai.artist.spatial.SpatialGridResolution.fromToken(spec.gridResolution) == null
+        ) {
+            errors.add("Element[$index] has unknown gridResolution \"${spec.gridResolution}\".")
+        }
+        val res = com.example.ai.artist.spatial.SpatialGridResolution.fromToken(spec.gridResolution) ?: fallbackResolution
+        val gridSpec = com.example.ai.artist.spatial.SpatialGridEngine.specFor(res, canvasWidth, canvasHeight)
+
+        val hasSpatialAnchor = spec.regionCells.isNotEmpty() || (spec.centerX != null && spec.centerY != null)
+        if (spec.regionCells.isNotEmpty() || spec.centerX != null || spec.centerY != null) {
+            val (_, hybridCheck) = com.example.ai.artist.spatial.SpatialGridEngine.resolveHybridPoint(
+                spec = gridSpec,
+                regionCells = spec.regionCells,
+                explicitX = spec.centerX,
+                explicitY = spec.centerY,
+            )
+            errors.addAll(hybridCheck.errors.map { "Element[$index] $it" })
+            warnings.addAll(hybridCheck.warnings.map { "Element[$index] $it" })
+        }
+        if (spec.radius != null && (!spec.radius.isFinite() || spec.radius <= 0f || spec.radius > 1f)) {
+            errors.add("Element[$index] radius ${spec.radius} must be finite and in (0..1].")
+        }
+
+        if (spec.points.isEmpty() && !hasSpatialAnchor) {
+            errors.add("Element[$index] has no points (or spatial regionCells/center).")
             return ValidationOutcome(false, errors, warnings)
         }
         if (spec.points.size > MAX_POINTS_PER_ELEMENT) {
             errors.add("Element[$index] has ${spec.points.size} points (max $MAX_POINTS_PER_ELEMENT).")
         }
-        val badPt = spec.points.indexOfFirst { !it.x.isFinite() || !it.y.isFinite() }
-        if (badPt >= 0) {
-            errors.add("Element[$index] point[$badPt] has non-finite coordinate (NaN/Infinity).")
-        } else {
-            val maxAbs = spec.points.maxOf { maxOf(kotlin.math.abs(it.x), kotlin.math.abs(it.y)) }
-            if (maxAbs > 1.5f) {
-                warnings.add(
-                    "Element[$index] coordinates are outside the normalized [0..1] space (max=$maxAbs). " +
-                        "Use normalized 0..1 coordinates; the value will be rescaled.",
-                )
+        if (spec.points.isNotEmpty()) {
+            val badPt = spec.points.indexOfFirst { !it.x.isFinite() || !it.y.isFinite() }
+            if (badPt >= 0) {
+                errors.add("Element[$index] point[$badPt] has non-finite coordinate (NaN/Infinity).")
+            } else {
+                val maxAbs = spec.points.maxOf { maxOf(kotlin.math.abs(it.x), kotlin.math.abs(it.y)) }
+                if (maxAbs > 1.5f) {
+                    warnings.add(
+                        "Element[$index] coordinates are outside the normalized [0..1] space (max=$maxAbs). " +
+                            "Use normalized 0..1 coordinates; the value will be rescaled.",
+                    )
+                }
             }
         }
         if (!spec.strokeWidth.isFinite() || spec.strokeWidth <= 0f) {

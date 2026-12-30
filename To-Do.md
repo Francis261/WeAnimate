@@ -1144,3 +1144,67 @@ reported "unrelated rough drawings" output.
   playback/export validation loop (Part 12) is still not implemented.
 - Git push is still unavailable in this container (no credentials for
   `https://github.com/Francis261/WeAnimate.git`); commits stay local.
+
+## All Remaining Audit Limitations Resolved — 2026-12-30
+
+Resolved every actionable limitation from the audit and Part 12 playback/export validation:
+1. **AI `FLOOD_FILL` wired to `engine/FloodFillEngine`** (`AiArtistInteractiveToolOps.kt`): single-seed `BUCKET` fills without gradients now call `FloodFillEngine.floodFillRegionToPng(...)` and store the resulting raster fill patch in `fillBitmapPath` (with safe fallback to vector fill when `rasterCutoutDir` is absent, gradients are requested, or flood fill returns null).
+2. **Camera applied to AI inspection renders** (`AiArtistModels.kt`, `AiStudioInspector.kt`): added `ArtistInspectionRequest.applyCamera: Boolean = true` and replaced hardcoded `applyCamera = false` across all inspection modes (`SINGLE_LAYER`, `SILHOUETTE`, `LINE_ART`, `COLOR_PASS`, `CHARACTER_ONLY`, `MOTION_PATH`, `CONTACT_SHEET`, `LOOP_SEAM`, `ZOOM_REGION`, `ONION_SKIN`, `FULL_CANVAS`).
+3. **`DirectorPoseSpec` numeric channels drive bone transforms** (`AiAnimationDirector.kt`): added `applyDirectorPoseToSkeleton` and `applyDirectorPoseToProject` converting `hipOffsetY`, `torsoLeanDeg`, `armSwingNorm`, `secondaryLagNorm`, and `footPlanted` into joint-constrained `BoneTransform` / `BonePoseKeyframe` updates, and surfaced numeric pose metrics inside `prepareDirectedStep`.
+4. **Scene-scoped structured character parts** (`CharacterIdentityModels.kt`, `StudioRoadmapJsonSerializer.kt`, `AiArtistDefectDetector.kt`): added `CharacterPartSpec` (`parentPartId`, `category`, `required`, `sceneIds`), `CharacterIdentity.sceneId`, `partSpecs`, and `resolvedPartsForScene(...)` while keeping legacy `partRegistry` fully backward-compatible. Updated `AiArtistDefectDetector.detectMissingCharacterParts` to honor scene scoping and required flags with parent-attachment hints.
+5. **Multi-stop gradients** (`AnimationModels.kt`, `AnimationJsonSerializer.kt`, `CanvasRenderer.kt`): added `GradientStop` and `StrokeElement.gradientStops` (persisted as `gst`), plus `CanvasRenderer.buildGradientShader` supporting arbitrary sorted stops for linear and radial gradients with automatic 2-stop fallback.
+6. **Full-timeline adaptive GIF palette** (`GifEncoder.kt`): samples up to 24 evenly spaced frames across the entire timeline (all frames when `<= 24`), keeps the top 48 unique quantized colors, and fills remaining slots without duplicates from accent anchors, the 6×6×6 RGB cube, and overflow sampled colors.
+7. **Lossless SHA-256 op-signature** (`AiArtistWorkingMemory.kt`): hashes all elements, all points (4-decimal precision), brush/fill/gradient/opacity/text/prompt/transform parameters into the full 64-char SHA-256 hex digest.
+8. **Context compaction & nested overflow recovery** (`AiArtistContextManager.kt`, `EditorViewModelAiArtistOps.kt`): fixed `compactedSections` tracking to record only actually shortened sections, and added a minimal emergency-budget (`2048` token) retry + clean manual-review pause if a second consecutive `AiContextLimitException` occurs.
+9. **Part 12 Playback & Export Validation Loop** (`AiPlaybackExportValidator.kt`, `EditorViewModelAiArtistOps.kt`): validates blank frames, FPS/duration sanity, visible layers, background drift (with automatic `validateAndRepair`), frozen playback, missing object frames, dangling `fillBitmapPath` asset files, and camera transform validity before finalizing a completed AI Artist run.
+
+### Verification Results
+- New test suite: `app/src/test/java/com/example/AllLimitationsResolvedTest.kt` (9 tests covering every item above with native Robolectric graphics mode).
+- Full unit test suite (`./gradlew :app:testDebugUnitTest --console=plain`): **TOTAL=424 PASSED=422 FAILED=0 ERRORS=0 SKIPPED=2** (the 2 skips are the env-gated live-provider parity tests).
+- Build: `compile_applet` → **Build succeeded - the applet is compiled**.
+
+### External Environment Items Only
+- Live paid-model visual quality benchmark requires a funded provider API key (not present in this container).
+- Pushing directly to `https://github.com/Francis261/WeAnimate.git` requires a `.git` repo and GitHub credentials (not present in this container).
+
+## Hybrid Intelligent Spatial Grid System — 2026-12-30
+
+Implemented the numbered, adaptive virtual spatial grid integrated into the existing Native AI Artist architecture (no competing AI pipeline, no legacy restoration, full backward compatibility, zero export contamination):
+
+1. **Spatial Foundation** (`SpatialGridModels.kt`, `SpatialGridEngine.kt`): adaptive resolutions (`COARSE` 6×6, `MEDIUM` 10×10 with `01..99, 100` numbering, `FINE` 20×20, `EXTRA_FINE` 40×40), aspect-ratio adaptation, lazy/cached cell descriptors, boundaries/centers/neighbors, point↔cell and bounds↔cells conversions, resolution remapping invariance, hybrid coordinate resolution, validation, and real `StrokeElement` geometry bounds/coverage estimators.
+2. **Drawing Pipeline Integration** (`AiArtistModels.kt`, `DrawingOperationContract.kt`, `AiArtistNativeToolExecutor.kt`, `AiArtistProviders.kt`): optional `regionCells`, `gridResolution`, `centerX`, `centerY`, and `radius` fields on `ArtistElementSpec` and `ArtistNativeToolCall` (accepting `region_cells`/`grid_resolution`/`center` array or object in JSON); validated safely in `DrawingOpValidator`; resolved into continuous normalized vector geometry while keeping coordinate-only calls and explicit `points` precision fully intact.
+3. **Planning, Occupancy & Context** (`SpatialPlanningAndOccupancy.kt`, `AiVisualContextEngine.kt`, `AiArtistSystemPrompts.kt`): `SpatialPlanner` with relationship checks (`ABOVE`, `BELOW`, `LEFT_OF`, `RIGHT_OF`, `INSIDE`, `CONTAINS`, `OVERLAPS`, `BEHIND`, `IN_FRONT_OF`) and pre-draw conflict detection; incremental non-binary `SpatialOccupancyIndex`; token-budgeted `SpatialContextFormatter` summary injected into `AiVisualContextEngine.buildProviderVisualContext`.
+4. **Cross-Frame Animation Tracking** (`SpatialFrameTracker.kt`): tracks distinct semantic objects (`characterId`/`groupId`/`label`) and falls back to `AiArtistSceneModel` layer-level identities across frames, computing `dx`/`dy`, distance, scale ratios, entered/exited cells, appearance/disappearance, and layer-order consistency.
+5. **Post-Drawing Spatial Verification** (`SpatialVerifier.kt`): compares live `ProjectData` geometry against `SpatialScenePlan` and emits `SpatialVerificationReport` + targeted `SpatialCorrection` suggestions (`TRANSFORM_ELEMENTS` offsets/scales instead of whole-scene redraws).
+6. **Editor-Only Visualization Overlay** (`SpatialGridOverlayRenderer.kt`, `SpatialGridOverlaySheet.kt`, `DrawingCanvas.kt`, `EditorViewModel.kt`, `EditorScreen.kt`, `EditorInspectorPanels.kt`, `ToolSearchDialog.kt`): non-exported viewport overlay (rendered strictly when `!isPlaying`) with toggles for grid, cell numbers, resolution, occupied cells heatmap, selected region highlight, object bounds (with pill backgrounds), and opacity; accessible from Editor top-bar overflow menu and Tool Search. Extracted `EditorSpatialAndRigDialogs` in `EditorScreen.kt` to keep `EditorScreen` under the JVM 64KB method limit.
+
+### Verification Results
+- New test suite: `app/src/test/java/com/example/SpatialGridSystemTest.kt` (12 tests, `@Config(sdk = [36])`, `@GraphicsMode(GraphicsMode.Mode.NATIVE)`) covering grid math, drawing integration, planning/occupancy/context budget, animation tracking, spatial verification, export isolation, performance, and 5 native visual render scenarios (`01_centered_basketball.png` through `05_fine_detail_inside_coarse_cell.png`, all visually inspected).
+- Full unit test suite (`./gradlew :app:testDebugUnitTest --console=plain`): **FILES=57 TOTAL=436 PASSED=434 FAILED=0 ERRORS=0 SKIPPED=2** (the 2 skips are env-gated live-provider parity tests).
+- Build: `compile_applet` → **Build succeeded - the applet is compiled**.
+
+
+---
+
+### 2026-12-30 — Spatial Grid Known Limitations Resolved & Live Free-Model Benchmarks
+
+- **Files changed:**
+  - `app/src/main/java/com/example/ai/artist/spatial/SpatialVerifier.kt` — Added `verifyFrameWithBitmap(...)` combining deterministic geometry checks with foreground pixel-coverage verification against `backgroundColorArgb`, flagging `INVISIBLE_OR_UNRENDERED` blockers (`source = "GEOMETRY_AND_BITMAP_PIXELS"`).
+  - `app/src/main/java/com/example/engine/SpatialGridOverlayRenderer.kt` — Added 2D vertical + horizontal label collision avoidance, higher-contrast pill backdrops (`alpha=228`, mint `#6EE7B7` text), and a `+$hiddenCount` overflow pill for dense overlapping scenes.
+  - `app/src/main/java/com/example/ai/artist/AiArtistContextManager.kt` — Added explicit `SPATIAL_GRID` budgeted context section (`protected = false, priority = 9`), and removed a redundant `.toDouble()` warning in `estimateTokens`.
+  - `app/src/main/java/com/example/ai/artist/AiArtistWorkingMemory.kt` & `app/src/main/java/com/example/viewmodel/EditorViewModelAiArtistOps.kt` — Threaded live `SpatialContextFormatter.buildSpatialContextSummary(...)` into the production working-memory prompt builder.
+  - `app/src/test/java/com/example/SpatialGridSystemTest.kt` — Added unit tests for bitmap-backed verification (`verifier_bitmapPassCatchesInvisibleStrokesAndPassesVisibleOnes`) and context compaction (`contextManager_includesAndCompactsSpatialGridSection`).
+  - `app/src/test/java/com/example/LiveSpatialGridBenchmarkTest.kt` — Added env-gated live benchmark test (`NVIDIA_API_KEY` / `OPENROUTER_API_KEY`, zero keys in repo) with null-safe JSON `content` extraction and reasoning-token headroom (`max_tokens=2800`).
+- **Live provider verification (ephemeral env vars only, zero keys committed):**
+  - `LiveSpatialGridBenchmarkTest` on **NVIDIA NIM** (`nvidia/nemotron-3.5-lightning-30b-a3b`): **PASSED** — `finish=stop`, `content_len=518`, `reasoning_len=6104`, `elements=1`, `bounds=(0.356, 0.356, 0.644, 0.644)`, `score=100`, `source=GEOMETRY_AND_BITMAP_PIXELS`, `issues=[]`. Visual check of `app/build/spatial-grid-output/live_nvidia_basketball.png` confirmed a centered orange circle with dark outline.
+  - `LiveSpatialGridBenchmarkTest` on **OpenRouter** (`openrouter/free`): **PASSED** — `finish=stop`, `content_len=3080`, `elements=5`, `bounds=(0.357, 0.357, 0.643, 0.643)`, `score=100`, `source=GEOMETRY_AND_BITMAP_PIXELS`, `issues=[]`. Visual check of `app/build/spatial-grid-output/live_openrouter_basketball.png` confirmed a centered 5-layer shaded orange sphere with highlight and shadow.
+  - `LiveNvidiaParityTest` (`nvidia/nemotron-3.5-lightning-30b-a3b`): **PASSED** — `testConnection ok=true (247ms)`, `fetchModels count=17`, `plan stages=7`, `DRAW_ELEMENTS` applied cleanly, `QC score=96`, JSON round-trip OK.
+  - `LiveOpenRouterParityTest` (`openrouter/free` / `nvidia/nemotron-3.5-lightning:free`): `testConnection ok=true (756ms, 80 models)`, `plan stages=5`, `DRAW_ELEMENTS` executed cleanly; the hardcoded vision probe model `particle-ai/particle-1:free` hit an upstream HTTP 429 rate limit.
+- **Visual overlay inspection:**
+  - Re-inspected `01_centered_basketball.png`, `02_human_character_parts.png`, and `05_fine_detail_inside_coarse_cell.png`: all four nested eye labels (`eye_white`, `catchlight`, `pupil`, `iris`) sit cleanly around the artwork with zero overlap.
+- **Offline unit suite & build:**
+  - `./gradlew :app:testDebugUnitTest --console=plain` → `FILES=58 TOTAL=439 PASSED=436 FAILED=0 ERRORS=0 SKIPPED=3` (the 3 skipped suites are the env-gated live tests run above).
+  - `compile_applet` → `Build succeeded - the applet is compiled`.
+  - Secret scan (`grep -rnI "nvapi-\|sk-or-v1-" app/ To-Do.md`) → only existing dummy unit-test placeholders (`sk-or-v1-test...`), zero real keys.
+- **Remaining environment limitation:**
+  - Physical Android handset / emulator / ADB UI interaction and on-device profiling cannot be executed inside this cloud build container.

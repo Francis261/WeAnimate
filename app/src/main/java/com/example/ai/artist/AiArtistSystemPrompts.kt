@@ -76,6 +76,10 @@ object AiArtistSystemPrompts {
           * Cartoon (5-head): hero occupies ~0.14..0.90 vertically, head ~0.15 tall.
           * Heroic (7.5-head): dynamic contrapposto stance, broad shoulders, elongated legs.
           * Keep key subjects inside 0.12..0.88 X/Y so heads, swords, and feet are never clipped.
+        - Hybrid Numbered Spatial Grid (adaptive Coordinate Aid — full vector precision always preserved!):
+          * Every frame has a virtual numbered grid (`COARSE` 6x6, `MEDIUM` 10x10 default with cells 01..100 left-to-right top-to-bottom, `FINE` 20x20, `EXTRA_FINE` 40x40).
+          * Use `SPATIAL_GRID(...)` in visual context to see occupied cells, coverage %, object positions, and cross-frame Δ movement.
+          * On `DRAW_ELEMENTS` items you may pass optional `regionCells` (1-based IDs), `gridResolution`, `centerX`/`centerY`, and `radius` for clean placement, OR combine them with exact continuous `points` (preferred for curves, anatomy, and sub-cell details). Grid cells NEVER restrict brush width or curve precision.
 
         === 2. COMPLETE BRUSH LIBRARY (ALL ${BrushStyle.entries.size} EXACT ENUM NAMES) ===
         Pick the right brush for the exact texture and stage — NEVER default everything to PEN:

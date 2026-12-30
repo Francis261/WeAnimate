@@ -425,6 +425,8 @@ internal fun EditorTopBar(
     cloudSyncStatus: CloudSyncStatus = CloudSyncStatus.LOCAL_ONLY,
     missingMediaCount: Int = 0,
     onCloudSyncClick: () -> Unit = {},
+    spatialGridEnabled: Boolean = false,
+    onOpenSpatialGrid: (() -> Unit)? = null,
 ) {
     val isWide = sceneTitle != null
     var moreExpanded by remember { mutableStateOf(false) }
@@ -615,6 +617,13 @@ internal fun EditorTopBar(
                             leadingIcon = { Icon(Icons.Rounded.GridOn, contentDescription = null, tint = if (gridEnabled) BrandPink else TextSecondary) },
                             onClick = { onToggleGrid(); moreExpanded = false },
                         )
+                        if (onOpenSpatialGrid != null) {
+                            DropdownMenuItem(
+                                text = { Text(if (spatialGridEnabled) "AI Spatial Grid (On)" else "AI Spatial Grid", color = if (spatialGridEnabled) BrandPink else TextPrimary) },
+                                leadingIcon = { Icon(Icons.Rounded.GridOn, contentDescription = null, tint = if (spatialGridEnabled) BrandPink else TextSecondary) },
+                                onClick = { onOpenSpatialGrid(); moreExpanded = false },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(if (flipHorizontal) "Unflip Canvas" else "Flip Horizontally", color = if (flipHorizontal) BrandPink else TextPrimary) },
                             leadingIcon = { Icon(Icons.Rounded.Flip, contentDescription = null, tint = if (flipHorizontal) BrandPink else TextSecondary) },

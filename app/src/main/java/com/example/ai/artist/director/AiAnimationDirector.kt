@@ -14,10 +14,15 @@ import com.example.ai.artist.ArtistTaskState
 import com.example.ai.artist.ArtistViewportMode
 import com.example.ai.artist.DirectorUiSummary
 import com.example.ai.artist.NativeArtistExecOutcome
+import com.example.data.model.BonePoseKeyframe
+import com.example.data.model.BoneTransform
 import com.example.data.model.FrameData
 import com.example.data.model.ProjectData
+import com.example.data.model.SkeletonData
 import com.example.data.model.SymbolItem
+import com.example.engine.SkeletonEngine
 import java.io.File
+import java.util.Locale
 
 /**
  * Central AI Animation Director coordinating WeAnimate's existing Native AI Artist pipeline.
@@ -357,6 +362,17 @@ object AiAnimationDirector {
             }
             if (poseSpec != null) {
                 append(" · ${poseSpec.phase.label}: ${poseSpec.description}")
+                append(
+                    String.format(
+                        Locale.ROOT,
+                        " [hipY=%.3f lean=%.1f° armSwing=%.2f lag=%.2f planted=%b]",
+                        poseSpec.hipOffsetY,
+                        poseSpec.torsoLeanDeg,
+                        poseSpec.armSwingNorm,
+                        poseSpec.secondaryLagNorm,
+                        poseSpec.footPlanted,
+                    ),
+                )
             }
             if (activeComp.outstandingCorrections.isNotEmpty()) {
                 append(" · FIX REQUIRED: ${activeComp.outstandingCorrections.joinToString("; ")}")
@@ -1253,5 +1269,107 @@ object AiAnimationDirector {
             taggedElementCount = taggedElementCount,
             visualReviewSource = eval?.visualReviewSource ?: session.lastVisionReviewSource,
         )
+    }
+
+    /**
+     * Converts a [DirectorPoseSpec]'s numeric channels (`hipOffsetY`, `torsoLeanDeg`,
+     * `armSwingNorm`, `secondaryLagNorm`, `footPlanted`) into joint-constrained
+     * [BoneTransform] entries for a [SkeletonData] rig.
+     */
+    fun applyDirectorPoseToSkeleton(
+        skeleton: SkeletonData,
+        pose: DirectorPoseSpec,
+    ): Map<String, BoneTransform> {
+        val transforms = linkedMapOf<String, BoneTransform>()
+        val armAngleDeg = pose.armSwingNorm * 55f
+        val secondaryDeg = pose.secondaryLagNorm * 35f
+
+        skeleton.bones.forEach { bone ->
+            val name = bone.name.lowercase(Locale.ROOT)
+            val rest = bone.restTransform
+            val minR = bone.constraint.minRotationDeg
+            val maxR = bone.constraint.maxRotationDeg
+
+            val isHips = name.contains("hip") || name.contains("pelvis") || name.contains("root")
+            val isSpine = name.contains("spine") || name.contains("torso") || name.contains("chest")
+            val isLeft = name.contains("left") || name.endsWith("_l") || name.startsWith("l_")
+            val isRight = name.contains("right") || name.endsWith("_r") || name.startsWith("r_")
+            val isArm = name.contains("arm") || name.contains("shoulder") || name.contains("forearm")
+            val isFoot = name.contains("foot") || name.contains("ankle") || name.contains("toe")
+            val isSecondary = name.contains("hair") || name.contains("cape") || name.contains("coat") ||
+                name.contains("scarf") || name.contains("tail") || name.contains("skirt")
+
+            val updated = when {
+                isHips -> rest.copy(
+                    localY = rest.localY + pose.hipOffsetY,
+                )
+                isSpine -> rest.copy(
+                    localRotationDeg = SkeletonEngine.wrapIntoConstraintRange(
+                        rest.localRotationDeg + pose.torsoLeanDeg,
+                        minR,
+                        maxR,
+                    ),
+                )
+                isArm -> {
+                    val delta = when {
+                        isLeft -> armAngleDeg
+                        isRight -> -armAngleDeg
+                        else -> armAngleDeg
+                    }
+                    rest.copy(
+                        localRotationDeg = SkeletonEngine.wrapIntoConstraintRange(
+                            rest.localRotationDeg + delta,
+                            minR,
+                            maxR,
+                        ),
+                    )
+                }
+                isSecondary -> rest.copy(
+                    localRotationDeg = SkeletonEngine.wrapIntoConstraintRange(
+                        rest.localRotationDeg + secondaryDeg,
+                        minR,
+                        maxR,
+                    ),
+                )
+                isFoot && pose.footPlanted -> rest.copy(
+                    // Counter-rotate lean so planted foot stays flush on the ground plane
+                    localRotationDeg = SkeletonEngine.wrapIntoConstraintRange(
+                        rest.localRotationDeg - pose.torsoLeanDeg * 0.25f,
+                        minR,
+                        maxR,
+                    ),
+                )
+                else -> rest
+            }
+            transforms[bone.id] = updated
+        }
+        return transforms
+    }
+
+    /**
+     * Writes a [DirectorPoseSpec] as a [BonePoseKeyframe] onto the matching skeleton rig
+     * in [project] (by [characterId] when provided, else the first available rig).
+     */
+    fun applyDirectorPoseToProject(
+        project: ProjectData,
+        pose: DirectorPoseSpec,
+        characterId: String? = null,
+    ): ProjectData {
+        val targetIdx = project.skeletons.indexOfFirst { sk ->
+            characterId.isNullOrBlank() || sk.characterId.equals(characterId, ignoreCase = true)
+        }
+        if (targetIdx < 0) return project
+        val skeleton = project.skeletons[targetIdx]
+        val boneTransforms = applyDirectorPoseToSkeleton(skeleton, pose)
+        val kf = BonePoseKeyframe(
+            frameIndex = pose.frameIndex.coerceIn(0, (project.frameCount - 1).coerceAtLeast(0)),
+            boneTransforms = boneTransforms,
+        )
+        val nextKeyframes = (skeleton.poseKeyframes.filterNot { it.frameIndex == kf.frameIndex } + kf)
+            .sortedBy { it.frameIndex }
+        val updatedSkeleton = skeleton.copy(poseKeyframes = nextKeyframes)
+        val nextSkeletons = project.skeletons.toMutableList()
+        nextSkeletons[targetIdx] = updatedSkeleton
+        return project.copy(skeletons = nextSkeletons)
     }
 }

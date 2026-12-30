@@ -813,6 +813,7 @@ fun EditorScreen(
                 showRigOverlay = state.showRigOverlay,
                 showCrossSceneOnion = state.showCrossSceneOnion,
                 showMotionArc = state.showMotionArc,
+                spatialGridOverlay = state.spatialGridOverlay,
                 soloLayerIndex = state.viewDrawingsLayerIndex,
                 liveTransitionFromBitmap = state.liveTransitionFromBitmap,
                 liveTransitionType = state.liveTransitionType,
@@ -966,6 +967,8 @@ fun EditorScreen(
                     ),
                     missingMediaCount = state.missingMediaCount,
                     onCloudSyncClick = { viewModel.setShowCloudBackupSheet(true) },
+                    spatialGridEnabled = state.spatialGridOverlay.enabled,
+                    onOpenSpatialGrid = { viewModel.setShowSpatialGridSheet(true) },
                 )
             }
 
@@ -2535,39 +2538,11 @@ fun EditorScreen(
             onDismiss = { viewModel.setShowHistoryDialog(false) },
         )
     }
-    if (state.showParticleDialog && project != null) {
-        ParticleFxDialog(
-            frameCount = project.frameCount,
-            fps = project.fps,
-            onBake = viewModel::bakeParticleFxLayer,
-            savedPalette = state.savedPalette,
-            onSaveToPalette = viewModel::saveColorToPalette,
-            onRemoveFromPalette = viewModel::removeColorFromPalette,
-            onDismiss = { viewModel.setShowParticleDialog(false) },
-        )
-    }
-    if (state.showRigDialog && project != null) {
-        val activeLayer = project.layers.getOrNull(state.activeLayerIndex)
-        if (activeLayer != null) {
-            RigAndParallaxDialog(
-                layer = activeLayer,
-                frameCount = project.frameCount,
-                currentFrameIndex = state.currentFrameIndex,
-                onUpdateParallax = { d -> viewModel.updateLayerParallaxDepth(state.activeLayerIndex, d) },
-                onUpdateRigOverlay = { rig -> viewModel.updateLayerRig(state.activeLayerIndex, rig) },
-                onBakeSwing = viewModel::bakeRigSwing,
-                onDismiss = { viewModel.setShowRigDialog(false) },
-            )
-        }
-    }
-    if (state.showBeatSyncDialog && project != null) {
-        BeatSyncDialog(
-            frameCount = project.frameCount,
-            fps = project.fps,
-            onStampBeats = viewModel::stampBeatMarkers,
-            onDismiss = { viewModel.setShowBeatSyncDialog(false) },
-        )
-    }
+    EditorSpatialAndRigDialogs(
+        state = state,
+        project = project,
+        viewModel = viewModel,
+    )
     if (state.showPaletteSetsDialog && project != null) {
         PaletteSetsDialog(
             project = project,
@@ -3240,6 +3215,7 @@ fun EditorScreen(
                     "rail_drawing_controller" -> vdcManager.showSelectorSheet = true
                     "cat_ai" -> viewModel.setShowAiStudioDialog(true)
                     "top_grid" -> viewModel.toggleGrid()
+                    "spatial_grid" -> viewModel.setShowSpatialGridSheet(true)
                     "top_flip" -> viewModel.toggleFlipHorizontal()
                     "rail_fullscreen" -> viewModel.toggleFullscreenPreview()
                     "editor_export_button" -> viewModel.setShowExportDialog(true)
@@ -3311,3 +3287,50 @@ fun EditorScreen(
     }
 }
 
+@Composable
+private fun EditorSpatialAndRigDialogs(
+    state: com.example.viewmodel.EditorUiState,
+    project: ProjectData?,
+    viewModel: EditorViewModel,
+) {
+    if (state.showParticleDialog && project != null) {
+        ParticleFxDialog(
+            frameCount = project.frameCount,
+            fps = project.fps,
+            onBake = viewModel::bakeParticleFxLayer,
+            savedPalette = state.savedPalette,
+            onSaveToPalette = viewModel::saveColorToPalette,
+            onRemoveFromPalette = viewModel::removeColorFromPalette,
+            onDismiss = { viewModel.setShowParticleDialog(false) },
+        )
+    }
+    if (state.showRigDialog && project != null) {
+        val activeLayer = project.layers.getOrNull(state.activeLayerIndex)
+        if (activeLayer != null) {
+            RigAndParallaxDialog(
+                layer = activeLayer,
+                frameCount = project.frameCount,
+                currentFrameIndex = state.currentFrameIndex,
+                onUpdateParallax = { d -> viewModel.updateLayerParallaxDepth(state.activeLayerIndex, d) },
+                onUpdateRigOverlay = { rig -> viewModel.updateLayerRig(state.activeLayerIndex, rig) },
+                onBakeSwing = viewModel::bakeRigSwing,
+                onDismiss = { viewModel.setShowRigDialog(false) },
+            )
+        }
+    }
+    if (state.showSpatialGridSheet) {
+        com.example.ui.components.SpatialGridOverlaySheet(
+            config = state.spatialGridOverlay,
+            onUpdate = viewModel::updateSpatialGridOverlay,
+            onDismiss = { viewModel.setShowSpatialGridSheet(false) },
+        )
+    }
+    if (state.showBeatSyncDialog && project != null) {
+        BeatSyncDialog(
+            frameCount = project.frameCount,
+            fps = project.fps,
+            onStampBeats = viewModel::stampBeatMarkers,
+            onDismiss = { viewModel.setShowBeatSyncDialog(false) },
+        )
+    }
+}

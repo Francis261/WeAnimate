@@ -538,6 +538,21 @@ object StudioRoadmapJsonSerializer {
                     }
                 })
                 if (c.partRegistry.isNotEmpty()) put("parts", JSONArray(c.partRegistry))
+                if (!c.sceneId.isNullOrBlank()) put("sceneId", c.sceneId)
+                if (c.partSpecs.isNotEmpty()) {
+                    put("partSpecs", JSONArray().apply {
+                        c.partSpecs.forEach { ps ->
+                            put(JSONObject().apply {
+                                put("id", ps.partId)
+                                put("dn", ps.displayName)
+                                put("cat", ps.category)
+                                if (!ps.parentPartId.isNullOrBlank()) put("parent", ps.parentPartId)
+                                put("req", ps.required)
+                                if (ps.sceneIds.isNotEmpty()) put("scenes", JSONArray(ps.sceneIds))
+                            })
+                        }
+                    })
+                }
                 if (c.constructionGuidesVisible) put("gv", true)
             })
         }
@@ -582,6 +597,29 @@ object StudioRoadmapJsonSerializer {
                 }?.takeIf { it.isNotEmpty() } ?: CharacterIdentity.defaultExpressionsAndPoses()
                 val parts = o.optJSONArray("parts")?.let { pa -> List(pa.length()) { pa.optString(it) }.filter { it.isNotBlank() } }
                     ?.takeIf { it.isNotEmpty() } ?: CharacterIdentity.defaultPartRegistry()
+                val sceneScopeId = o.optString("sceneId", "").takeIf { it.isNotBlank() }
+                val partSpecs = o.optJSONArray("partSpecs")?.let { psa ->
+                    buildList {
+                        for (j in 0 until psa.length()) {
+                            val po = psa.optJSONObject(j) ?: continue
+                            val pid = po.optString("id").trim()
+                            if (pid.isEmpty()) continue
+                            val sc = po.optJSONArray("scenes")?.let { sa ->
+                                List(sa.length()) { sa.optString(it) }.filter { it.isNotBlank() }
+                            }.orEmpty()
+                            add(
+                                CharacterPartSpec(
+                                    partId = pid,
+                                    displayName = po.optString("dn", pid),
+                                    category = po.optString("cat", "BODY"),
+                                    parentPartId = po.optString("parent", "").takeIf { it.isNotBlank() },
+                                    required = po.optBoolean("req", true),
+                                    sceneIds = sc,
+                                )
+                            )
+                        }
+                    }
+                }.orEmpty()
                 add(
                     CharacterIdentity(
                         characterId = id,
@@ -603,6 +641,8 @@ object StudioRoadmapJsonSerializer {
                         expressionsAndPoses = exprs,
                         partRegistry = parts,
                         constructionGuidesVisible = o.optBoolean("gv", false),
+                        sceneId = sceneScopeId,
+                        partSpecs = partSpecs,
                     )
                 )
             }

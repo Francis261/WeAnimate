@@ -116,7 +116,7 @@ object AiArtistContextManager {
     /** Estimates the token footprint of [text]. Deliberately conservative (rounds up). */
     fun estimateTokens(text: String): Int {
         if (text.isEmpty()) return 0
-        val approx = (text.length / CHARS_PER_TOKEN).toDouble()
+        val approx = text.length / CHARS_PER_TOKEN
         return kotlin.math.ceil(approx).toInt().coerceAtLeast(1)
     }
 
@@ -190,7 +190,10 @@ object AiArtistContextManager {
      * The original user request and the objective are emitted FIRST so that no amount of
      * reduction can remove them from the prompt.
      */
-    fun buildSections(state: ArtistTaskState): List<AiContextSection> {
+    fun buildSections(
+        state: ArtistTaskState,
+        spatialContextSummary: String = "",
+    ): List<AiContextSection> {
         val sections = mutableListOf<AiContextSection>()
 
         val request = buildString {
@@ -259,6 +262,16 @@ object AiArtistContextManager {
         }
 
         // ---- optional sections (dropped first when the budget is tight) ----
+        if (spatialContextSummary.isNotBlank()) {
+            sections.add(
+                AiContextSection(
+                    "SPATIAL_GRID",
+                    spatialContextSummary.take(600),
+                    protected = false,
+                    priority = 9,
+                ),
+            )
+        }
         if (state.identifiedIssues.isNotEmpty()) {
             sections.add(
                 AiContextSection(
@@ -404,15 +417,20 @@ object AiArtistContextManager {
         }
 
         // 3. Still too large: reduce protected sections instead of cutting them.
+        val originalByName = kept.associate { it.name to it.body }
         val reduced = kept.map { reduceSection(it) }.filter { it.body.isNotBlank() }
         for (section in reduced) {
-            if (section.name != section.body) compacted.add(section.name)
+            val orig = originalByName[section.name]
+            if (orig != null && orig != section.body) compacted.add(section.name)
         }
         full = render(reduced)
         if (full.length > charBudget) {
             // Last resort: reduce again, harder.
+            val prevByName = reduced.associate { it.name to it.body }
             val harder = reduced.map { reduceSection(it, hard = true) }.filter { it.body.isNotBlank() }
-            harder.forEach { compacted.add(it.name) }
+            harder.forEach { section ->
+                if (prevByName[section.name] != section.body) compacted.add(section.name)
+            }
             full = render(harder)
         }
         return AiContextAssembly(
@@ -464,8 +482,9 @@ object AiArtistContextManager {
         state: ArtistTaskState,
         budget: AiContextBudget,
         tokenTarget: Int = budget.softTargetTokens,
+        spatialContextSummary: String = "",
     ): Pair<String, AiContextAssembly> {
-        val sections = buildSections(state)
+        val sections = buildSections(state, spatialContextSummary = spatialContextSummary)
         val charBudget = (tokenTarget.coerceIn(1_024, budget.inputCapacityTokens) * CHARS_PER_TOKEN).toInt()
         val assembly = assemble(sections, charBudget)
         return assembly.text to assembly

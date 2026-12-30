@@ -177,6 +177,16 @@ object AiVisualContextEngine {
             if (adjPreview != null && adjPreview.geometricDeltaHint.isNotBlank()) {
                 append(" | ${adjPreview.geometricDeltaHint}")
             }
+            val spatialSummary = com.example.ai.artist.spatial.SpatialContextFormatter.buildSpatialContextSummary(
+                project = project,
+                frameIndex = frameIndex,
+                resolution = com.example.ai.artist.spatial.SpatialGridResolution.MEDIUM,
+                maxChars = 420,
+            )
+            if (spatialSummary.isNotBlank()) {
+                append("\n")
+                append(spatialSummary)
+            }
         }
 
         if (!supportsVision) {
