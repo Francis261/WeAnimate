@@ -18,7 +18,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.runtime.LaunchedEffect
 import com.example.ai.configureAppCheck
 import com.example.engine.TextStudioEngine
 import com.example.ui.screens.EditorScreen
@@ -47,6 +49,23 @@ class MainActivity : ComponentActivity() {
                     val homeViewModel: HomeViewModel = viewModel()
                     val editorViewModel: EditorViewModel = viewModel()
                     var activeProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+                    val desktopStatus by com.example.desktop.DesktopConnectManager.status
+                        .collectAsStateWithLifecycle()
+                    val desktopQr by com.example.desktop.DesktopConnectManager.qrBitmap
+                        .collectAsStateWithLifecycle()
+                    val showDesktopSheet by com.example.desktop.DesktopConnectManager.showSheet
+                        .collectAsStateWithLifecycle()
+
+                    LaunchedEffect(editorViewModel) {
+                        com.example.desktop.DesktopConnectManager.init(
+                            context = this@MainActivity,
+                            editorViewModel = editorViewModel,
+                            onOpenProject = { id ->
+                                editorViewModel.openProject(id)
+                                activeProjectId = id
+                            },
+                        )
+                    }
 
                     AnimatedContent(
                         targetState = activeProjectId,
@@ -69,6 +88,24 @@ class MainActivity : ComponentActivity() {
                                 onBack = { activeProjectId = null },
                             )
                         }
+                    }
+
+                    if (showDesktopSheet) {
+                        com.example.ui.components.DesktopConnectDialog(
+                            status = desktopStatus,
+                            qrBitmap = desktopQr,
+                            onStartStop = { com.example.desktop.DesktopConnectManager.toggleServer() },
+                            onRegenerateCode = { com.example.desktop.DesktopConnectManager.regeneratePairingCode() },
+                            onRevokeSession = { sid -> com.example.desktop.DesktopConnectManager.revokeSession(sid) },
+                            onDisconnectAll = { com.example.desktop.DesktopConnectManager.disconnectAll() },
+                            onToggleBackgroundHosting = { enabled ->
+                                com.example.desktop.DesktopConnectManager.setKeepAliveInBackground(enabled)
+                            },
+                            onToggleTls = { enabled ->
+                                com.example.desktop.DesktopConnectManager.setTlsEnabled(enabled)
+                            },
+                            onDismiss = { com.example.desktop.DesktopConnectManager.setShowSheet(false) },
+                        )
                     }
                 }
             }

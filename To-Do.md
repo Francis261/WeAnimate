@@ -1208,3 +1208,60 @@ Implemented the numbered, adaptive virtual spatial grid integrated into the exis
   - Secret scan (`grep -rnI "nvapi-\|sk-or-v1-" app/ To-Do.md`) → only existing dummy unit-test placeholders (`sk-or-v1-test...`), zero real keys.
 - **Remaining environment limitation:**
   - Physical Android handset / emulator / ADB UI interaction and on-device profiling cannot be executed inside this cloud build container.
+
+---
+
+### 2026-12-30 — Desktop Connect (Local LAN Host & Browser Studio)
+
+- **Architecture & files added/updated:**
+  - Backend (`app/src/main/java/com/example/desktop/`): `DesktopProtocol.kt`, `DesktopSecurityManager.kt`, `LocalNetworkDiscovery.kt`, `QrCodeGenerator.kt`, `DesktopConnectServer.kt` (embedded HTTP/1.1 + RFC 6455 WebSocket server with zero new dependencies and API 24+ pure-Kotlin Base64), `DesktopEditorBridge.kt` (drives live `EditorViewModel`, `AnimationRepository`, `CanvasRenderer`, `SvgAndGameExportEngine`, `exportAnimation`, and Native AI Artist runtime), `DesktopConnectManager.kt`.
+  - Minimal app hooks: `AndroidManifest.xml` (`ACCESS_NETWORK_STATE`), `res/values/strings.xml`, `EditorViewModel.kt` (`saveCurrentProjectNow`, `addDesktopUploadedImageLayer`), `MainActivity.kt`, `HomeScreen.kt`, `EditorScreen.kt`, `EditorInspectorPanels.kt`, `DesktopConnectSheet.kt`.
+  - Bundled browser workspace (`app/src/main/assets/desktop/`): `index.html`, `styles.css`, `shortcuts.js`, `app.js` (in-memory-only session token, safe DOM builders, post-connect WS auth frame, pointer pressure canvas preview, dual-layer rendering, timeline/layers/brush/assets/export/AI Artist tabs, configurable shortcuts).
+- **Security safeguards:**
+  - Ambiguity-free CSPRNG 8-char pairing code rotating on use (10 min TTL, constant-time SHA-256 comparison), 256-bit CSPRNG session tokens stored hashed (12 h TTL) and kept strictly in browser memory (never persisted to browser storage or WS query URLs).
+  - Strict origin checking (no wildcard CORS), canonical path confinement rejecting `..`, null bytes, and backslashes, PNG/JPEG/WebP magic-byte sniffing on uploads (12 MB cap), rate limiting, `opId` deduplication, per-session revocation, security response headers (`nosniff`, `no-referrer`, `DENY`, CSP), and zero API keys exposed to the browser.
+- **Verification results:**
+  - Focused Desktop Connect tests (`./gradlew :app:testDebugUnitTest --tests "com.example.DesktopConnectTest" --tests "com.example.DesktopEditorBridgeRobolectricTest" --console=plain`): **PASSED** — `DesktopConnectTest` (`tests=7 failures=0 errors=0 skipped=0`), `DesktopEditorBridgeRobolectricTest` (`tests=1 failures=0 errors=0 skipped=0`).
+  - Full unit test suite (`./gradlew :app:testDebugUnitTest --console=plain`): `FILES=64 TOTAL=460 PASSED=452 FAILED=4 ERRORS=0 SKIPPED=4`. All 4 failures are pre-existing `@Config(sdk = [34])` suites (`AiArtistEngineTest`, `AiStudioUpgradesTest`, `PrePublishAuditTest`, `ReleaseSmokeAndCloudParityTest`) failing solely because Maven Central returned HTTP 429 fetching Robolectric's SDK 34 jar. All SDK-36 tests passed.
+  - Build: `compile_applet` → **Build succeeded - the applet is compiled**.
+  - Security grep across `desktop/` and `DesktopConnectSheet.kt` → **CLEAN** (no wildcard CORS, no browser storage tokens, no raw HTML injection, no API keys).
+- **Fixes verified during testing:**
+  - Replaced `java.util.Base64` (API 26+) with pure-Kotlin `encodeBase64` for `minSdk = 24`.
+  - Tightened `DesktopSecurityManager.resolveSafeChild` to reject backslashes directly.
+  - Fixed KTLC-288 warning in `DesktopConnectServer.stop()`.
+  - Updated `DesktopEditorBridgeRobolectricTest` to run bridge calls off the main thread while pumping Robolectric's main looper, and aligned frame-addition check with `TimelineCellEngine` tail-trimming semantics.
+- **Unverified (environment limits):**
+  - Real Android device connected over Wi-Fi/hotspot to a physical desktop browser (QR scanning, LAN firewall/mDNS quirks, sustained drawing latency, battery/background sleep behavior).
+  - End-to-end live cloud LLM calls triggered from the desktop AI Artist tab (no provider keys present in this build container).
+  - Optional future upgrades: foreground service notification for extended screen-off hosting and self-signed HTTPS/TLS on local LAN.
+
+
+---
+
+## Desktop Connect Upgrades (Background Hosting, Studio Tools, SDK-36 Tests & LAN Security) — 2026-12-30
+
+Implemented recommendations 2, 3, 4, and 5 following Desktop Connect v1 (zero new third-party dependencies, reusing existing Android engines):
+
+- **2. Background-hosting Foreground Service:**
+  - `app/src/main/AndroidManifest.xml` — added `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS`, and `<service android:name=".desktop.DesktopConnectService" android:exported="false" android:foregroundServiceType="dataSync" />`.
+  - `app/src/main/java/com/example/desktop/DesktopConnectService.kt` (new) — low-importance notification channel `weanimate_desktop_connect`, `ServiceCompat.startForeground` with `FOREGROUND_SERVICE_TYPE_DATA_SYNC` (API 29+), live URL/connected-count updates from `DesktopConnectManager.status`, one-tap **Stop** action (`ACTION_STOP`), and clean self-stop when hosting ends.
+  - `DesktopConnectManager.kt`, `DesktopConnectSheet.kt`, `MainActivity.kt` — added `keepAliveInBackground` toggle (default `true`), graceful Android 13+ `POST_NOTIFICATIONS` request (hosting continues even if denied), and service start/stop lifecycle wiring.
+- **3. Expanded Desktop Browser Studio Tools & Reconnect UX:**
+  - `app/src/main/java/com/example/desktop/DesktopEditorBridge.kt` — wired real commands `fx.{set_layer_adjust,reset_layer,apply_preset,save_look}`, `tag.{create,set_brush,assign_layer,toggle_skip_export,select_elements,recolor_all,delete}`, `rig.{toggle_overlay,update,bake_swing}`, and `audio.{toggle_mute,set_volume,set_offset,set_fade,set_scrub,remove}`, plus enriched state snapshots with `fxPresets`, layer `effects`/`rig`/`trackerTagId`, `trackerTags`, audio metadata, and `aiArtist.{director,stages,paletteHexes}`.
+  - `app/src/main/assets/desktop/{index.html,styles.css,app.js}` — expanded inspector to 6 tabs (`Layers`, `Brush`, `FX`, `Assets`, `Export`, `AI`); added FX Studio sliders/glow/enhance/saved looks, Tracker Tags CRUD/brush/skip-export, Rig/IK pivot & Bake Swing controls, AI Director plan/stages/palette readout, Audio timeline bar, and upgraded reconnect banner with attempt counter, Wi-Fi guidance, and **Retry Now** button (safe DOM builders only).
+- **4. Legacy SDK-34 Test Suite Migration:**
+  - Updated `@Config(sdk = [34])` → `@Config(sdk = [36])` in `AiArtistEngineTest.kt`, `AiStudioUpgradesTest.kt`, `PrePublishAuditTest.kt`, and `ReleaseSmokeAndCloudParityTest.kt` to eliminate Maven Central HTTP 429 failures.
+- **5. Local HTTPS/TLS Mode & Idle Timeouts:**
+  - `app/src/main/java/com/example/desktop/DesktopTlsGenerator.kt` (new) — zero-dependency pure-Kotlin ephemeral self-signed X.509 v3 certificate generator (`EC` `secp256r1` + `SHA256withECDSA`, minimal ASN.1 DER encoder, `BasicConstraints CA:FALSE`, `KeyUsage`, `ExtendedKeyUsage serverAuth`, SAN for `localhost`, `127.0.0.1`, and LAN IP, 30-day validity) exposing SHA-256 fingerprint in the Android sheet.
+  - `DesktopConnectServer.kt`, `DesktopProtocol.kt`, `LocalNetworkDiscovery.kt` — optional `useTls` (`SSLServerSocket` restricted to TLSv1.3/TLSv1.2, `https://` URLs), unauthenticated WS timeout (`4408` after 10 s), idle authenticated WS pruning (`1001` after 90 s), `tlsEnabled`/`tlsCertFingerprint`/`keepAliveInBackground` status fields, allowed preferred ports up to `65535` (was clamped to `65000`), and non-silent `Log.w` logging for unexpected connection errors.
+  - `app/build.gradle.kts` — added `--add-opens=java.base/java.net=ALL-UNNAMED` to `testOptions.unitTests.all` so Robolectric Conscrypt TLSv1.3 server tests run cleanly on JDK 21 without altering production TLS code.
+- **Verification results:**
+  - Focused Desktop Connect tests (`./gradlew :app:testDebugUnitTest --tests "com.example.DesktopConnectTest" --tests "com.example.DesktopEditorBridgeRobolectricTest" --console=plain`): **PASSED** — `DesktopConnectTest` (`tests=9 failures=0 errors=0 skipped=0`, including real TLSv1.3 handshake + HTTP 200 over TLS, port fallback, and unauth WS `4408` timeout), `DesktopEditorBridgeRobolectricTest` (`tests=1 failures=0 errors=0 skipped=0`, including FX/Tag/Rig/Audio round-trip).
+  - Full unit test suite (`./gradlew :app:testDebugUnitTest --console=plain`): **PASSED** — `FILES=64 TOTAL=476 PASSED=472 FAILED=0 ERRORS=0 SKIPPED=4` (the 4 skipped are env-gated live tests; all 4 migrated SDK-36 suites passed: `AiArtistEngineTest` 6/6, `AiStudioUpgradesTest` 6/6, `PrePublishAuditTest` 3/3, `ReleaseSmokeAndCloudParityTest` 3/3).
+  - Build: `compile_applet` → **Build succeeded - the applet is compiled**.
+  - Security grep across `desktop/`, `assets/desktop/`, and `DesktopConnectSheet.kt` → **CLEAN** (`SECURITY_GREP_CLEAN`).
+- **Unverified (environment limits):**
+  - Real Android device background hosting with screen off / Android 13+ notification shade **Stop** action.
+  - Desktop browser UX accepting the ephemeral self-signed HTTPS certificate over LAN Wi-Fi.
+  - Physical Wi-Fi/hotspot reconnect flow and sustained FX/Rig/Audio editing latency in a real desktop browser.
+  - Live cloud LLM requests triggered from the desktop AI Artist tab.

@@ -45,4 +45,12 @@
     <string name="export_action_render">Render &amp; Save</string>
     <string name="export_action_share">Share</string>
     <string name="export_action_save_gallery">Save to Gallery</string>
+    <string name="desktop_connect_title">Desktop Connect</string>
+    <string name="desktop_connect_subtitle">Host WeAnimate on your local Wi-Fi for desktop browser control</string>
+    <string name="desktop_connect_start">Start Desktop Server</string>
+    <string name="desktop_connect_stop">Stop Server</string>
+    <string name="desktop_connect_copy_url">Copy URL</string>
+    <string name="desktop_connect_new_code">New Code</string>
+    <string name="desktop_connect_disconnect_all">Disconnect All</string>
+    <string name="desktop_connect_qr_desc">QR code to open and pair Desktop Connect in a browser</string>
 </resources>

@@ -95,6 +95,7 @@ import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.FormatColorFill
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Image
@@ -428,6 +429,9 @@ internal fun EditorTopBar(
     spatialGridEnabled: Boolean = false,
     onOpenSpatialGrid: (() -> Unit)? = null,
     onOpenSmartStudio: (() -> Unit)? = null,
+    desktopConnectRunning: Boolean = false,
+    desktopClientCount: Int = 0,
+    onOpenDesktopConnect: (() -> Unit)? = null,
 ) {
     val isWide = sceneTitle != null
     var moreExpanded by remember { mutableStateOf(false) }
@@ -589,6 +593,35 @@ internal fun EditorTopBar(
                         )
                     }
                 }
+                if (onOpenDesktopConnect != null) {
+                    IconButton(
+                        onClick = onOpenDesktopConnect,
+                        modifier = Modifier.testTag("editor_desktop_connect_button"),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (desktopConnectRunning) Color(0xFF22C55E).copy(alpha = 0.16f)
+                                    else Color.Transparent
+                                )
+                                .border(
+                                    if (desktopConnectRunning) 1.dp else 0.dp,
+                                    if (desktopConnectRunning) Color(0xFF22C55E).copy(alpha = 0.5f) else Color.Transparent,
+                                    RoundedCornerShape(8.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Computer,
+                                contentDescription = if (desktopClientCount > 0) "Desktop Connect ($desktopClientCount connected)" else "Desktop Connect",
+                                tint = if (desktopConnectRunning) Color(0xFF22C55E) else TextSecondary,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                }
             } else {
                 val moreHl = highlightedToolId == "top_grid" || highlightedToolId == "top_flip" || highlightedToolId == "stg_onion"
                 Box {
@@ -652,6 +685,28 @@ internal fun EditorTopBar(
                             leadingIcon = { Icon(Icons.Rounded.Gamepad, contentDescription = null, tint = if (drawingControllerActive) BrandPink else TextSecondary) },
                             onClick = { onOpenDrawingController(); moreExpanded = false },
                         )
+                        if (onOpenDesktopConnect != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = when {
+                                            desktopClientCount > 0 -> "Desktop Connect ($desktopClientCount live)"
+                                            desktopConnectRunning -> "Desktop Connect (Hosting)"
+                                            else -> "Desktop Connect"
+                                        },
+                                        color = if (desktopConnectRunning) Color(0xFF22C55E) else TextPrimary,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Rounded.Computer,
+                                        contentDescription = null,
+                                        tint = if (desktopConnectRunning) Color(0xFF22C55E) else TextSecondary,
+                                    )
+                                },
+                                onClick = { onOpenDesktopConnect(); moreExpanded = false },
+                            )
+                        }
                     }
                 }
             }

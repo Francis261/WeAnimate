@@ -48,7 +48,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.nio.file.Files
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AiArtistEngineTest {
 

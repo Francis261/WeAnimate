@@ -7083,6 +7083,38 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         return list
     }
 
+    fun saveCurrentProjectNow(onDone: ((Boolean) -> Unit)? = null) {
+        val project = _uiState.value.project ?: run {
+            onDone?.invoke(false)
+            return
+        }
+        autoSaveJob?.cancel()
+        viewModelScope.launch {
+            val ok = runCatching {
+                val snapshot = if (project.scenes.isEmpty()) project else project.copy(scenes = project.normalizedScenes())
+                repository.saveProject(snapshot, generateThumbnail = true)
+            }.isSuccess
+            if (ok) showStatus("Project saved")
+            onDone?.invoke(ok)
+        }
+    }
+
+    fun addDesktopUploadedImageLayer(imagePath: String, layerName: String) {
+        val safeName = layerName.trim().take(28).ifBlank { "Uploaded Image" }
+        commitMutation(recordUndo = true, historyLabel = "Import Image Layer") { p ->
+            val photoLayer = LayerData(
+                name = safeName,
+                frames = List(p.frameCount) { FrameData() },
+                staticImagePath = imagePath,
+            )
+            p.copy(layers = p.layers + photoLayer)
+        }
+        _uiState.update {
+            it.copy(activeLayerIndex = (_uiState.value.project?.layers?.lastIndex ?: 0).coerceAtLeast(0))
+        }
+        showStatus("Added image \"$safeName\"")
+    }
+
     override fun onCleared() {
         stopPlayback()
         stopAllSfx()

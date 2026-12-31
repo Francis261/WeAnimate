@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileOpen
@@ -286,6 +287,18 @@ fun HomeScreen(
                                 tint = if (state.isSearchActive) BrandPink else TextPrimary,
                             )
                         }
+                    }
+                    val deskStatus by com.example.desktop.DesktopConnectManager.status.collectAsStateWithLifecycle()
+                    val deskRunning = deskStatus.state == com.example.desktop.DesktopServerState.RUNNING
+                    IconButton(
+                        onClick = { com.example.desktop.DesktopConnectManager.setShowSheet(true) },
+                        modifier = Modifier.testTag("home_desktop_connect_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Computer,
+                            contentDescription = if (deskRunning) "Desktop Connect (Live)" else "Desktop Connect",
+                            tint = if (deskRunning) Color(0xFF22C55E) else TextSecondary,
+                        )
                     }
                     if (!isWide) {
                         IconButton(

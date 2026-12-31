@@ -974,6 +974,9 @@ fun EditorScreen(
                     spatialGridEnabled = state.spatialGridOverlay.enabled,
                     onOpenSpatialGrid = { viewModel.setShowSpatialGridSheet(true) },
                     onOpenSmartStudio = { viewModel.setShowSmartStudioSheet(true) },
+                    desktopConnectRunning = com.example.desktop.DesktopConnectManager.status.collectAsStateWithLifecycle().value.state == com.example.desktop.DesktopServerState.RUNNING,
+                    desktopClientCount = com.example.desktop.DesktopConnectManager.status.collectAsStateWithLifecycle().value.activeSocketCount,
+                    onOpenDesktopConnect = { com.example.desktop.DesktopConnectManager.setShowSheet(true) },
                 )
             }
 

@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WeAnimate Desktop Connect</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Studio Toolbar -->
+    <header class="topbar" role="toolbar" aria-label="Workspace toolbar">
+      <div class="topbar-group">
+        <span class="brand"><span class="brand-we">We</span><span class="brand-an">Animate</span></span>
+        <span class="divider"></span>
+        <button id="btnProjects" class="btn btn-ghost" title="Open or create project">Projects</button>
+        <span id="projectTitle" class="project-title">No Project</span>
+        <span id="saveStatus" class="status-chip">Ready</span>
+      </div>
+
+      <div class="topbar-group">
+        <button id="btnUndo" class="btn btn-icon" title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
+        <button id="btnRedo" class="btn btn-icon" title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↷</button>
+        <span class="divider"></span>
+        <button id="btnZoomOut" class="btn btn-icon" title="Zoom Out (-)" aria-label="Zoom Out">−</button>
+        <span id="zoomReadout" class="mono-readout">100%</span>
+        <button id="btnZoomIn" class="btn btn-icon" title="Zoom In (+)" aria-label="Zoom In">+</button>
+        <button id="btnFit" class="btn btn-ghost" title="Fit Canvas (0)">Fit</button>
+        <span class="divider"></span>
+        <button id="btnOnion" class="btn btn-toggle" title="Toggle Onion Skin">Onion</button>
+        <button id="btnGrid" class="btn btn-toggle" title="Toggle Grid (G)">Grid</button>
+        <button id="btnFlipH" class="btn btn-toggle" title="Flip Horizontally">Flip H</button>
+        <span class="divider"></span>
+        <button id="btnSave" class="btn btn-ghost" title="Save Project (Ctrl+S)">Save</button>
+        <button id="btnExportTab" class="btn btn-primary" title="Export animation">Export</button>
+      </div>
+
+      <div class="topbar-group">
+        <span id="connPill" class="conn-pill conn-connecting">Connecting</span>
+        <button id="btnShortcuts" class="btn btn-icon" title="Keyboard Shortcuts" aria-label="Keyboard Shortcuts">⌘</button>
+        <button id="btnToggleSidebar" class="btn btn-icon" title="Toggle Inspector" aria-label="Toggle Inspector">◫</button>
+        <button id="btnFullscreen" class="btn btn-icon" title="Fullscreen" aria-label="Toggle Fullscreen">⛶</button>
+        <button id="btnDisconnect" class="btn btn-ghost btn-danger-ghost" title="Disconnect session">Disconnect</button>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Studio Body -->
+    <div class="workspace">
+      <!-- Left Tool Rail (Real Supported Native Tools Only) -->
+      <aside class="tool-rail" aria-label="Drawing tools">
+        <button class="tool-btn active" data-tool="DRAW" title="Brush (B)">
+          <span class="tool-glyph">✎</span><span class="tool-label">Draw</span>
+        </button>
+        <button class="tool-btn" data-tool="ERASER" title="Eraser (E)">
+          <span class="tool-glyph">⌫</span><span class="tool-label">Erase</span>
+        </button>
+        <button class="tool-btn" data-tool="SELECT" title="Select (V)">
+          <span class="tool-glyph">⬈</span><span class="tool-label">Select</span>
+        </button>
+        <button class="tool-btn" data-tool="SHAPES" title="Shapes (S)">
+          <span class="tool-glyph">◯</span><span class="tool-label">Shape</span>
+        </button>
+        <button class="tool-btn" data-tool="FILL" title="Paint Bucket (F)">
+          <span class="tool-glyph">◩</span><span class="tool-label">Fill</span>
+        </button>
+        <button class="tool-btn" data-tool="TEXT" title="Text (T)">
+          <span class="tool-glyph">T</span><span class="tool-label">Text</span>
+        </button>
+        <button class="tool-btn" data-tool="EYEDROPPER" title="Color Picker (I)">
+          <span class="tool-glyph">💧</span><span class="tool-label">Pick</span>
+        </button>
+
+        <div class="rail-spacer"></div>
+        <button id="btnQuickColor" class="color-swatch-rail" title="Active Brush Color" aria-label="Active Brush Color"></button>
+        <button id="btnPanMode" class="tool-btn" title="Pan Hand (Hold Space)">
+          <span class="tool-glyph">✋</span><span class="tool-label">Pan</span>
+        </button>
+      </aside>
+
+      <!-- Center Canvas Stage -->
+      <main id="canvasStage" class="canvas-stage">
+        <div id="canvasViewport" class="canvas-viewport">
+          <div id="canvasFrame" class="canvas-frame">
+            <canvas id="renderedCanvas" width="960" height="540"></canvas>
+            <canvas id="overlayCanvas" width="960" height="540"></canvas>
+          </div>
+        </div>
+        <div id="selectionBar" class="floating-selection-bar hidden">
+          <span>Selection active</span>
+          <button id="btnSelDup" class="btn btn-ghost">Duplicate</button>
+          <button id="btnSelDel" class="btn btn-danger-ghost">Delete</button>
+          <button id="btnSelSaveAsset" class="btn btn-ghost">Save Asset</button>
+          <button id="btnSelClear" class="btn btn-ghost">Clear</button>
+        </div>
+        <div id="stageBanner" class="stage-banner hidden"></div>
+      </main>
+
+      <!-- Right Resize Handle -->
+      <div id="sidebarResizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" title="Drag to resize inspector"></div>
+
+      <!-- Right Collapsible Inspector Sidebar -->
+      <aside id="inspector" class="inspector" aria-label="Inspector sidebar">
+        <nav class="inspector-tabs" role="tablist">
+          <button class="tab-btn active" data-tab="layers" role="tab">Layers</button>
+          <button class="tab-btn" data-tab="brush" role="tab">Brush</button>
+          <button class="tab-btn" data-tab="fx" role="tab">FX</button>
+          <button class="tab-btn" data-tab="assets" role="tab">Assets</button>
+          <button class="tab-btn" data-tab="project" role="tab">Export</button>
+          <button class="tab-btn" data-tab="ai" role="tab">AI</button>
+        </nav>
+
+        <div id="tab-layers" class="tab-panel active">
+          <div class="panel-header-row">
+            <span class="section-label">LAYERS</span>
+            <button id="btnAddLayer" class="btn btn-small btn-primary">+ Layer</button>
+          </div>
+          <div id="layersList" class="layers-list"></div>
+          <div id="layerProps" class="layer-props">
+            <label class="field-row">
+              <span>Opacity</span>
+              <input id="layerOpacitySlider" type="range" min="0" max="1" step="0.01" value="1" />
+              <span id="layerOpacityVal" class="mono-readout">100%</span>
+            </label>
+            <label class="field-row">
+              <span>Blend</span>
+              <select id="layerBlendSelect"></select>
+            </label>
+          </div>
+        </div>
+
+        <div id="tab-brush" class="tab-panel">
+          <div class="section-label">COLOR &amp; PALETTE</div>
+          <div class="color-picker-row">
+            <input id="colorPickerInput" type="color" value="#16161D" aria-label="Choose brush color" />
+            <span id="colorHexLabel" class="mono-readout">#16161D</span>
+          </div>
+          <div id="paletteGrid" class="palette-grid"></div>
+
+          <div class="section-label">BRUSH PROPERTIES</div>
+          <label class="field-row">
+            <span>Style</span>
+            <select id="brushStyleSelect"></select>
+          </label>
+          <label class="field-row">
+            <span>Size</span>
+            <input id="brushSizeSlider" type="range" min="0.004" max="0.08" step="0.001" value="0.016" />
+            <span id="brushSizeVal" class="mono-readout">16</span>
+          </label>
+          <label class="field-row">
+            <span>Opacity</span>
+            <input id="brushOpacitySlider" type="range" min="0.1" max="1" step="0.02" value="1" />
+            <span id="brushOpacityVal" class="mono-readout">100%</span>
+          </label>
+          <label class="field-row">
+            <span>Stabilizer</span>
+            <input id="brushStabSlider" type="range" min="0" max="0.85" step="0.05" value="0.25" />
+            <span id="brushStabVal" class="mono-readout">25%</span>
+          </label>
+          <label class="field-row">
+            <span>Symmetry</span>
+            <select id="symmetrySelect"></select>
+          </label>
+
+          <div class="section-label">SHAPE &amp; FILL</div>
+          <label class="field-row">
+            <span>Shape</span>
+            <select id="shapeKindSelect"></select>
+          </label>
+          <label class="field-row check-row">
+            <input id="shapeFilledCheck" type="checkbox" />
+            <span>Fill new shapes</span>
+          </label>
+          <label class="field-row">
+            <span>Fill tolerance</span>
+            <input id="fillTolSlider" type="range" min="10" max="120" step="2" value="46" />
+            <span id="fillTolVal" class="mono-readout">46</span>
+          </label>
+        </div>
+
+        <div id="tab-fx" class="tab-panel">
+          <div class="panel-header-row">
+            <span class="section-label">FX STUDIO (ACTIVE LAYER)</span>
+            <button id="btnFxReset" class="btn btn-small btn-danger-ghost">Reset</button>
+          </div>
+          <label class="field-row">
+            <span>Enhance</span>
+            <select id="fxEnhanceSelect"></select>
+          </label>
+          <label class="field-row">
+            <span>Bright</span>
+            <input id="fxBrightSlider" type="range" min="-100" max="100" step="2" value="0" />
+            <span id="fxBrightVal" class="mono-readout">0</span>
+          </label>
+          <label class="field-row">
+            <span>Contrast</span>
+            <input id="fxContrastSlider" type="range" min="0.2" max="2.2" step="0.05" value="1" />
+            <span id="fxContrastVal" class="mono-readout">1.0</span>
+          </label>
+          <label class="field-row">
+            <span>Saturate</span>
+            <input id="fxSatSlider" type="range" min="0" max="2.2" step="0.05" value="1" />
+            <span id="fxSatVal" class="mono-readout">1.0</span>
+          </label>
+          <label class="field-row">
+            <span>Warmth</span>
+            <input id="fxTempSlider" type="range" min="-100" max="100" step="2" value="0" />
+            <span id="fxTempVal" class="mono-readout">0</span>
+          </label>
+          <label class="field-row">
+            <span>Glow</span>
+            <input id="fxGlowSlider" type="range" min="0" max="24" step="1" value="0" />
+            <input id="fxGlowColor" type="color" value="#FF1F71" aria-label="Glow color" class="mini-color" />
+          </label>
+          <label class="field-row">
+            <span>Vignette</span>
+            <input id="fxVigSlider" type="range" min="0" max="1" step="0.05" value="0" />
+          </label>
+          <label class="field-row">
+            <span>Chroma</span>
+            <input id="fxChromaSlider" type="range" min="0" max="1" step="0.05" value="0" />
+          </label>
+          <label class="field-row">
+            <span>Pixelate</span>
+            <input id="fxPixelSlider" type="range" min="0" max="1" step="0.05" value="0" />
+          </label>
+          <div class="inline-form-row">
+            <input id="fxLookNameInput" type="text" maxlength="28" placeholder="Save look name..." />
+            <button id="btnFxSaveLook" class="btn btn-small btn-primary">Save</button>
+          </div>
+          <div id="fxPresetsList" class="compact-list"></div>
+
+          <div class="section-label">TRACKER TAGS</div>
+          <div class="inline-form-row">
+            <input id="tagNewNameInput" type="text" maxlength="24" placeholder="New tag name..." />
+            <button id="btnTagCreate" class="btn btn-small btn-primary">+ Tag</button>
+          </div>
+          <div id="trackerTagsList" class="compact-list"></div>
+
+          <div class="panel-header-row">
+            <span class="section-label">RIG / IK PIVOT</span>
+            <button id="btnRigOverlay" class="btn btn-small btn-toggle">Overlay</button>
+          </div>
+          <label class="field-row check-row">
+            <input id="rigEnabledCheck" type="checkbox" />
+            <span>Enable pivot rig on active layer</span>
+          </label>
+          <label class="field-row">
+            <span>Pivot X/Y</span>
+            <input id="rigPivotX" type="range" min="0" max="1" step="0.02" value="0.5" />
+            <input id="rigPivotY" type="range" min="0" max="1" step="0.02" value="0.65" />
+          </label>
+          <label class="field-row">
+            <span>Joint X/Y</span>
+            <input id="rigJointX" type="range" min="0" max="1" step="0.02" value="0.5" />
+            <input id="rigJointY" type="range" min="0" max="1" step="0.02" value="0.35" />
+          </label>
+          <label class="field-row">
+            <span>Swing °</span>
+            <input id="rigSwingStart" type="number" min="-180" max="180" value="-22" />
+            <input id="rigSwingEnd" type="number" min="-180" max="180" value="22" />
+          </label>
+          <button id="btnRigBakeSwing" class="btn btn-ghost full-width">Bake Rig Swing Across Frames</button>
+        </div>
+
+        <div id="tab-assets" class="tab-panel">
+          <div class="panel-header-row">
+            <span class="section-label">MY ASSETS</span>
+            <button id="btnUploadImage" class="btn btn-small btn-primary">Upload Image</button>
+            <input id="fileUploadInput" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
+          </div>
+          <p class="helper-text">Validated PNG, JPEG, or WebP images (max 12 MB) are added as a native layer on Android.</p>
+          <div id="symbolsList" class="symbols-list"></div>
+        </div>
+
+        <div id="tab-project" class="tab-panel">
+          <div class="section-label">PROJECT SETTINGS</div>
+          <label class="field-row">
+            <span>Title</span>
+            <input id="projTitleInput" type="text" maxlength="48" />
+          </label>
+          <label class="field-row">
+            <span>FPS</span>
+            <input id="projFpsInput" type="number" min="1" max="60" value="12" />
+          </label>
+          <label class="field-row">
+            <span>Paper</span>
+            <input id="projBgInput" type="color" value="#FFFFFF" />
+          </label>
+          <button id="btnApplyProjSettings" class="btn btn-ghost full-width">Apply Settings</button>
+
+          <div class="section-label">ONION SKIN</div>
+          <label class="field-row">
+            <span>Prev frames</span>
+            <input id="onionPrevInput" type="number" min="0" max="5" value="2" />
+          </label>
+          <label class="field-row">
+            <span>Next frames</span>
+            <input id="onionNextInput" type="number" min="0" max="5" value="1" />
+          </label>
+          <label class="field-row">
+            <span>Opacity</span>
+            <input id="onionOpacitySlider" type="range" min="0.05" max="0.9" step="0.05" value="0.32" />
+          </label>
+
+          <div class="section-label">EXPORT ANIMATION</div>
+          <label class="field-row">
+            <span>Format</span>
+            <select id="exportFormatSelect"></select>
+          </label>
+          <label class="field-row">
+            <span>Resolution</span>
+            <select id="exportResSelect"></select>
+          </label>
+          <button id="btnStartExport" class="btn btn-primary full-width">Render Export</button>
+          <button id="btnExportSvg" class="btn btn-ghost full-width">Download Current Frame SVG</button>
+          <div id="exportProgressBox" class="export-status hidden"></div>
+
+          <div class="section-label">RECENT EXPORTS</div>
+          <div id="exportsList" class="exports-list"></div>
+        </div>
+
+        <div id="tab-ai" class="tab-panel">
+          <div class="section-label">NATIVE AI ARTIST</div>
+          <p class="helper-text">Runs directly through WeAnimate’s native AI Animation Director on Android. API keys never leave the device.</p>
+          <label class="field-row">
+            <span>Mode</span>
+            <select id="aiRunModeSelect"></select>
+          </label>
+          <textarea id="aiPromptInput" rows="3" placeholder="Describe what to draw or animate on this project..."></textarea>
+          <div class="button-row">
+            <button id="btnAiStart" class="btn btn-primary">Start</button>
+            <button id="btnAiPause" class="btn btn-ghost">Pause / Resume</button>
+            <button id="btnAiStop" class="btn btn-danger-ghost">Stop</button>
+          </div>
+          <div id="aiStatusCard" class="ai-status-card">
+            <div id="aiStatusHeadline" class="ai-headline">Idle</div>
+            <div id="aiStatusOp" class="helper-text"></div>
+            <div id="aiDirectorMeta" class="director-meta hidden"></div>
+            <div id="aiPaletteRow" class="palette-mini-row"></div>
+            <div id="aiStagesList" class="ai-stages-list"></div>
+            <div id="aiLogFeed" class="ai-log-feed"></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Bottom Timeline Dock -->
+    <footer class="timeline" aria-label="Animation timeline">
+      <div class="timeline-controls">
+        <div class="control-group">
+          <button id="btnPrevFrame" class="btn btn-icon" title="Previous Frame (←)">⏮</button>
+          <button id="btnPlay" class="btn btn-primary btn-play" title="Play / Pause (Ctrl+Enter)">▶</button>
+          <button id="btnNextFrame" class="btn btn-icon" title="Next Frame (→)">⏭</button>
+          <button id="btnLoop" class="btn btn-toggle" title="Toggle Loop">Loop</button>
+          <span id="frameCounter" class="mono-readout">F 1 / 1</span>
+          <span id="fpsBadge" class="status-chip">12 fps</span>
+        </div>
+        <div class="control-group">
+          <button id="btnAddFrame" class="btn btn-small btn-ghost" title="Add blank frame">+ Frame</button>
+          <button id="btnDupFrame" class="btn btn-small btn-ghost" title="Duplicate current frame">Duplicate</button>
+          <button id="btnClearFrame" class="btn btn-small btn-ghost" title="Clear active layer on frame">Clear</button>
+          <button id="btnDelFrame" class="btn btn-small btn-danger-ghost" title="Delete current frame">Delete</button>
+          <span class="divider"></span>
+          <input id="timelineZoomSlider" type="range" min="0.7" max="1.8" step="0.1" value="1" title="Timeline zoom" />
+        </div>
+      </div>
+      <div id="audioBar" class="audio-bar hidden">
+        <span id="audioTrackName" class="audio-name">No audio</span>
+        <button id="btnAudioMute" class="btn btn-small btn-toggle">Mute</button>
+        <input id="audioVolSlider" type="range" min="0" max="1" step="0.05" value="1" title="Audio volume" />
+        <label class="audio-offset-label">Offset F<input id="audioOffsetInput" type="number" min="0" max="500" value="0" /></label>
+        <button id="btnAudioScrub" class="btn btn-small btn-toggle">Scrub</button>
+        <button id="btnAudioRemove" class="btn btn-small btn-danger-ghost">✕</button>
+      </div>
+      <div id="timelineStrip" class="timeline-strip" role="listbox" aria-label="Frames"></div>
+    </footer>
+  </div>
+
+  <!-- Pairing Overlay -->
+  <div id="pairingOverlay" class="modal-overlay">
+    <div class="modal-card pairing-card">
+      <div class="brand-lg"><span class="brand-we">We</span><span class="brand-an">Animate</span> <span class="badge-desktop">Desktop Connect</span></div>
+      <p id="pairingStateMsg" class="helper-text">Enter the 8-character pairing code shown on your Android device.</p>
+      <form id="pairingForm" class="pairing-form">
+        <input id="pairingCodeInput" type="text" maxlength="10" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX" required />
+        <input id="deviceLabelInput" type="text" maxlength="40" placeholder="Device label (e.g. Studio MacBook)" />
+        <button id="btnPairSubmit" type="submit" class="btn btn-primary full-width">Pair &amp; Launch Workspace</button>
+      </form>
+      <div id="pairingError" class="error-banner hidden"></div>
+      <p class="security-note">Session tokens stay only in browser memory and expire automatically. Revoke access anytime on Android.</p>
+    </div>
+  </div>
+
+  <!-- Projects Modal -->
+  <div id="projectsModal" class="modal-overlay hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h2>Projects on Android</h2>
+        <button id="btnCloseProjects" class="btn btn-icon" aria-label="Close">✕</button>
+      </div>
+      <div class="create-project-bar">
+        <input id="newProjTitle" type="text" placeholder="New project title" maxlength="48" />
+        <select id="newProjPreset"></select>
+        <input id="newProjFps" type="number" min="1" max="60" value="12" title="FPS" />
+        <button id="btnCreateProject" class="btn btn-primary">Create</button>
+      </div>
+      <div id="projectsGrid" class="projects-grid"></div>
+    </div>
+  </div>
+
+  <!-- Shortcuts Modal -->
+  <div id="shortcutsModal" class="modal-overlay hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Keyboard Shortcuts</h2>
+        <button id="btnCloseShortcuts" class="btn btn-icon" aria-label="Close">✕</button>
+      </div>
+      <div id="shortcutsList" class="shortcuts-list"></div>
+    </div>
+  </div>
+
+  <!-- Text Tool Modal -->
+  <div id="textModal" class="modal-overlay hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Add Text Element</h2>
+        <button id="btnCloseText" class="btn btn-icon" aria-label="Close">✕</button>
+      </div>
+      <input id="textToolInput" type="text" maxlength="120" placeholder="Enter text..." />
+      <div class="button-row" style="margin-top:12px;">
+        <button id="btnTextAddSubmit" class="btn btn-primary">Add to Frame</button>
+        <button id="btnTextCancel" class="btn btn-ghost">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/shortcuts.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
