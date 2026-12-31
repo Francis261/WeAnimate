@@ -6,20 +6,142 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Build type"
+        type: choice
+        required: true
+        default: debug
+        options:
+          - debug
+          - release
+          - both
+      release_format:
+        description: "Release output format (when building release or both)"
+        type: choice
+        required: false
+        default: both
+        options:
+          - apk
+          - aab
+          - both
+      version_name:
+        description: "Optional versionName override (leave blank for default)"
+        type: string
+        required: false
+        default: ""
+      version_code:
+        description: "Optional versionCode integer override (leave blank for default)"
+        type: string
+        required: false
+        default: ""
+      artifact_prefix:
+        description: "Optional artifact name prefix (letters, numbers, -, _, .)"
+        type: string
+        required: false
+        default: "weanimate"
+      run_tests:
+        description: "Run Desktop Connect & full unit test suite"
+        type: boolean
+        required: false
+        default: true
+      keystore_path:
+        description: "Optional keystore path override (defaults to KEYSTORE_BASE64 secret or my-upload-key.jks)"
+        type: string
+        required: false
+        default: ""
 
 concurrency:
   group: android-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  verify:
-    name: Test & Build Debug APK
+  build:
+    name: Test & Build Android
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Resolve build configuration
+        id: cfg
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IN_BUILD_TYPE: ${{ inputs.build_type }}
+          IN_RELEASE_FORMAT: ${{ inputs.release_format }}
+          IN_VERSION_NAME: ${{ inputs.version_name }}
+          IN_VERSION_CODE: ${{ inputs.version_code }}
+          IN_ARTIFACT_PREFIX: ${{ inputs.artifact_prefix }}
+          IN_RUN_TESTS: ${{ inputs.run_tests }}
+          IN_KEYSTORE_PATH: ${{ inputs.keystore_path }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            BUILD_TYPE="${IN_BUILD_TYPE:-debug}"
+            RELEASE_FORMAT="${IN_RELEASE_FORMAT:-both}"
+            RUN_TESTS="${IN_RUN_TESTS:-true}"
+          else
+            BUILD_TYPE="debug"
+            RELEASE_FORMAT="both"
+            RUN_TESTS="true"
+          fi
+
+          # Sanitize artifact prefix safely
+          PREFIX="${IN_ARTIFACT_PREFIX:-weanimate}"
+          PREFIX=$(printf '%s' "$PREFIX" | tr -cd 'a-zA-Z0-9._-')
+          [ -z "$PREFIX" ] && PREFIX="weanimate"
+
+          # Validate optional versionCode / versionName overrides
+          GRADLE_ARGS=""
+          if [ -n "$IN_VERSION_CODE" ]; then
+            if ! printf '%s' "$IN_VERSION_CODE" | grep -Eq '^[1-9][0-9]*$'; then
+              echo "::error::version_code must be a positive integer."
+              exit 1
+            fi
+            GRADLE_ARGS="$GRADLE_ARGS -PversionCodeOverride=$IN_VERSION_CODE"
+          fi
+          if [ -n "$IN_VERSION_NAME" ]; then
+            if ! printf '%s' "$IN_VERSION_NAME" | grep -Eq '^[a-zA-Z0-9._+-]{1,40}$'; then
+              echo "::error::version_name contains unsupported characters (use letters, digits, ., _, +, -)."
+              exit 1
+            fi
+            GRADLE_ARGS="$GRADLE_ARGS -PversionNameOverride=$IN_VERSION_NAME"
+          fi
+
+          BUILD_DEBUG="false"
+          BUILD_RELEASE="false"
+          if [ "$BUILD_TYPE" = "debug" ] || [ "$BUILD_TYPE" = "both" ]; then
+            BUILD_DEBUG="true"
+          fi
+          if [ "$BUILD_TYPE" = "release" ] || [ "$BUILD_TYPE" = "both" ]; then
+            BUILD_RELEASE="true"
+          fi
+
+          BUILD_RELEASE_APK="false"
+          BUILD_RELEASE_AAB="false"
+          if [ "$BUILD_RELEASE" = "true" ]; then
+            if [ "$RELEASE_FORMAT" = "apk" ] || [ "$RELEASE_FORMAT" = "both" ]; then
+              BUILD_RELEASE_APK="true"
+            fi
+            if [ "$RELEASE_FORMAT" = "aab" ] || [ "$RELEASE_FORMAT" = "both" ]; then
+              BUILD_RELEASE_AAB="true"
+            fi
+          fi
+
+          {
+            echo "build_type=$BUILD_TYPE"
+            echo "build_debug=$BUILD_DEBUG"
+            echo "build_release=$BUILD_RELEASE"
+            echo "build_release_apk=$BUILD_RELEASE_APK"
+            echo "build_release_aab=$BUILD_RELEASE_AAB"
+            echo "run_tests=$RUN_TESTS"
+            echo "artifact_prefix=$PREFIX"
+            echo "gradle_args=$GRADLE_ARGS"
+            echo "custom_keystore_path=$IN_KEYSTORE_PATH"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Config: build_type=$BUILD_TYPE release_format=$RELEASE_FORMAT run_tests=$RUN_TESTS prefix=$PREFIX"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -31,15 +153,49 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Prepare Android debug keystore if absent
+        if: steps.cfg.outputs.build_debug == 'true' || steps.cfg.outputs.run_tests == 'true'
         run: |
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
             base64 --decode debug.keystore.base64 > debug.keystore
+          fi
+
+      - name: Prepare Android release keystore & validate signing secrets
+        id: release_signing
+        if: steps.cfg.outputs.build_release == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          CUSTOM_KEYSTORE_PATH: ${{ steps.cfg.outputs.custom_keystore_path }}
+        run: |
+          if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Release build requires GitHub Secrets STORE_PASSWORD and KEY_PASSWORD (and KEYSTORE_BASE64 if my-upload-key.jks is not on disk)."
+            exit 1
+          fi
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            TEMP_KEYSTORE="$RUNNER_TEMP/my-upload-key.jks"
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$TEMP_KEYSTORE"
+            echo "keystore_path=$TEMP_KEYSTORE" >> "$GITHUB_OUTPUT"
+            echo "temp_keystore=$TEMP_KEYSTORE" >> "$GITHUB_OUTPUT"
+          elif [ -n "$CUSTOM_KEYSTORE_PATH" ]; then
+            if [ ! -f "$CUSTOM_KEYSTORE_PATH" ]; then
+              echo "::error::Configured keystore_path does not exist: $CUSTOM_KEYSTORE_PATH"
+              exit 1
+            fi
+            echo "keystore_path=$CUSTOM_KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
+          elif [ -f "my-upload-key.jks" ]; then
+            echo "keystore_path=$(pwd)/my-upload-key.jks" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::No release keystore found. Add the KEYSTORE_BASE64 GitHub Secret (base64 of your upload JKS with alias 'upload')."
+            exit 1
           fi
 
       - name: Ensure Gradle wrapper is executable
         run: chmod +x gradlew
 
       - name: Run focused Desktop Connect tests
+        if: steps.cfg.outputs.run_tests == 'true'
         timeout-minutes: 6
         run: |
           ./gradlew :app:testDebugUnitTest \
@@ -48,58 +204,136 @@ jobs:
             --console=plain --no-parallel
 
       - name: Run full Android unit test suite
+        if: steps.cfg.outputs.run_tests == 'true'
         timeout-minutes: 10
         run: ./gradlew :app:testDebugUnitTest --console=plain --no-parallel
 
       - name: Build Android debug APK
+        if: steps.cfg.outputs.build_debug == 'true'
         timeout-minutes: 10
-        run: ./gradlew :app:assembleDebug --console=plain --no-parallel
+        env:
+          GRADLE_ARGS: ${{ steps.cfg.outputs.gradle_args }}
+        run: |
+          # shellcheck disable=SC2086
+          ./gradlew :app:assembleDebug $GRADLE_ARGS --console=plain --no-parallel
 
-      - name: Summarize unit test results
+      - name: Build Android release APK
+        if: steps.cfg.outputs.build_release_apk == 'true'
+        timeout-minutes: 12
+        env:
+          KEYSTORE_PATH: ${{ steps.release_signing.outputs.keystore_path }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GRADLE_ARGS: ${{ steps.cfg.outputs.gradle_args }}
+        run: |
+          # shellcheck disable=SC2086
+          ./gradlew :app:assembleRelease $GRADLE_ARGS --console=plain --no-parallel
+
+      - name: Build Android release AAB bundle
+        if: steps.cfg.outputs.build_release_aab == 'true'
+        timeout-minutes: 12
+        env:
+          KEYSTORE_PATH: ${{ steps.release_signing.outputs.keystore_path }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GRADLE_ARGS: ${{ steps.cfg.outputs.gradle_args }}
+        run: |
+          # shellcheck disable=SC2086
+          ./gradlew :app:bundleRelease $GRADLE_ARGS --console=plain --no-parallel
+
+      - name: Clean up temporary release keystore
+        if: always() && steps.release_signing.outputs.temp_keystore != ''
+        env:
+          TEMP_KEYSTORE: ${{ steps.release_signing.outputs.temp_keystore }}
+        run: rm -f "$TEMP_KEYSTORE"
+
+      - name: Summarize build & unit test results
         if: always()
+        env:
+          BUILD_TYPE: ${{ steps.cfg.outputs.build_type }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          RUN_TESTS: ${{ steps.cfg.outputs.run_tests }}
         run: |
           python3 - <<'PY'
           import glob, xml.etree.ElementTree as ET, os
-          files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
-          if not files:
-              print("No JUnit XML reports found.")
-              raise SystemExit(0)
-          tot = fail = err = skip = 0
-          failed_cases = []
-          for f in files:
-              root = ET.parse(f).getroot()
-              tot += int(root.attrib.get("tests", 0))
-              fail += int(root.attrib.get("failures", 0))
-              err += int(root.attrib.get("errors", 0))
-              skip += int(root.attrib.get("skipped", 0))
-              for tc in root.findall("testcase"):
-                  if tc.find("failure") is not None or tc.find("error") is not None:
-                      failed_cases.append(f"{tc.attrib.get('classname')}.{tc.attrib.get('name')}")
-          passed = tot - fail - err - skip
-          print(f"FILES={len(files)} TOTAL={tot} PASSED={passed} FAILED={fail} ERRORS={err} SKIPPED={skip}")
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          build_type = os.environ.get("BUILD_TYPE", "debug")
+          vname = os.environ.get("VERSION_NAME", "").strip() or "default"
+          vcode = os.environ.get("VERSION_CODE", "").strip() or "default"
+          run_tests = os.environ.get("RUN_TESTS", "true")
+
+          lines = [
+              "### Android CI Summary",
+              "",
+              f"- Build type: `{build_type}`",
+              f"- Version override: `versionName={vname}`, `versionCode={vcode}`",
+              f"- Unit tests run: `{run_tests}`",
+              "",
+          ]
+
+          files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          if files:
+              tot = fail = err = skip = 0
+              failed_cases = []
+              for f in files:
+                  root = ET.parse(f).getroot()
+                  tot += int(root.attrib.get("tests", 0))
+                  fail += int(root.attrib.get("failures", 0))
+                  err += int(root.attrib.get("errors", 0))
+                  skip += int(root.attrib.get("skipped", 0))
+                  for tc in root.findall("testcase"):
+                      if tc.find("failure") is not None or tc.find("error") is not None:
+                          failed_cases.append(f"{tc.attrib.get('classname')}.{tc.attrib.get('name')}")
+              passed = tot - fail - err - skip
+              msg = f"FILES={len(files)} TOTAL={tot} PASSED={passed} FAILED={fail} ERRORS={err} SKIPPED={skip}"
+              print(msg)
+              lines += [
+                  f"- Test files: `{len(files)}`",
+                  f"- Total: `{tot}` | Passed: `{passed}` | Failed: `{fail}` | Errors: `{err}` | Skipped: `{skip}`",
+              ]
+              if failed_cases:
+                  lines.append("")
+                  lines.append("**Failed tests:**")
+                  for fc in failed_cases:
+                      lines.append(f"- `{fc}`")
+          else:
+              print("No JUnit XML reports found.")
+
           if summary_path:
               with open(summary_path, "a", encoding="utf-8") as s:
-                  s.write("### Android Unit Test Summary\n\n")
-                  s.write(f"- Files: `{len(files)}`\n")
-                  s.write(f"- Total: `{tot}` | Passed: `{passed}` | Failed: `{fail}` | Errors: `{err}` | Skipped: `{skip}`\n")
-                  if failed_cases:
-                      s.write("\n**Failed tests:**\n")
-                      for fc in failed_cases:
-                          s.write(f"- `{fc}`\n")
+                  s.write("\n".join(lines) + "\n")
           PY
 
       - name: Upload debug APK artifact
-        if: success()
+        if: success() && steps.cfg.outputs.build_debug == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: weanimate-debug-apk
+          name: ${{ steps.cfg.outputs.artifact_prefix }}-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
 
+      - name: Upload release APK artifact
+        if: success() && steps.cfg.outputs.build_release_apk == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.cfg.outputs.artifact_prefix }}-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload release AAB artifact
+        if: success() && steps.cfg.outputs.build_release_aab == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.cfg.outputs.artifact_prefix }}-release-aab
+          path: app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload unit test reports on failure
-        if: failure()
+        if: failure() && steps.cfg.outputs.run_tests == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: unit-test-reports

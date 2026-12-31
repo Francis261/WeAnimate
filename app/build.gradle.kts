@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.weanimate.kxvprq"
     minSdk = 24
     targetSdk = 37
-    versionCode = 2
-    versionName = "2.0"
+    versionCode = (project.findProperty("versionCodeOverride") as? String)?.toIntOrNull() ?: 2
+    versionName = (project.findProperty("versionNameOverride") as? String)?.takeIf { it.isNotBlank() } ?: "2.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
