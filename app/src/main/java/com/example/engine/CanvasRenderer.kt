@@ -1906,12 +1906,17 @@ object CanvasRenderer {
 
         val hasColorMatrixFilter = hasEffects && !needsCreativeBmpPipeline && effAdj.hasColorMatrix
         val hasEraser = renderedElements.any { it.isEraser && !it.isHidden } || activeStrokes.any { it.isEraser }
+        val hasAlphaClip = tintColorArgb == null && (
+            renderedElements.any { it.alphaClipped && !it.isHidden } ||
+                activeStrokes.any { it.alphaClipped && !it.isHidden }
+            )
         val needsSaveLayer = alphaInt != 255 ||
             layer.blendMode != LayerBlendMode.NORMAL ||
             tintColorArgb != null ||
             maskSourceLayer != null ||
             hasColorMatrixFilter ||
-            hasEraser
+            hasEraser ||
+            hasAlphaClip
         val saveCount: Int? = if (needsSaveLayer) {
             canvas.saveLayer(0f, 0f, width, height, layerPaint)
         } else {
@@ -2424,6 +2429,13 @@ object CanvasRenderer {
                         color = el.fillColorArgb.toInt()
                     }
                     alpha = (el.opacity.coerceIn(0f, 1f) * 255f).toInt()
+                    if (el.alphaClipped && !isOnionTint) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            blendMode = BlendMode.SRC_ATOP
+                        } else {
+                            xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                        }
+                    }
                 }
                 if (targetPath != null) {
                     canvas.drawPath(targetPath, fillPaint)
@@ -2500,12 +2512,15 @@ object CanvasRenderer {
                     }
                     drawShape(canvas, el.shapeKind, el.points.first(), el.points.last(), width, height, baseFill)
                 }
-                // Contour on top of the fill so the shape keeps a readable contour.
-                val outlinePaint = Paint(paint).apply {
-                    style = Paint.Style.STROKE
-                    shader = null
+                // Contour on top of the fill so the shape keeps a readable contour,
+                // unless the stroke color is explicitly transparent (borderless glows/shadows/blush).
+                if (((el.colorArgb ushr 24) and 0xFFL) > 0L || isOnionTint || el.fillColorArgb == null) {
+                    val outlinePaint = Paint(paint).apply {
+                        style = Paint.Style.STROKE
+                        shader = null
+                    }
+                    drawShape(canvas, el.shapeKind, el.points.first(), el.points.last(), width, height, outlinePaint)
                 }
-                drawShape(canvas, el.shapeKind, el.points.first(), el.points.last(), width, height, outlinePaint)
             } else {
                 drawShape(canvas, el.shapeKind, el.points.first(), el.points.last(), width, height, paint)
             }

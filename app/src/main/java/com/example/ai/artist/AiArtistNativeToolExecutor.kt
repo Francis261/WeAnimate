@@ -154,6 +154,8 @@ object AiArtistNativeToolExecutor {
                 ArtistNativeToolKind.ADD_CYCLE_GUIDE,
                 ArtistNativeToolKind.PAINT_ANIME_BACKDROP,
                 ArtistNativeToolKind.PLACE_STUDIO_PROP,
+                ArtistNativeToolKind.PLACE_OBJECT_BLUEPRINT,
+                ArtistNativeToolKind.SET_SCENE_LIGHTING,
                 ArtistNativeToolKind.CREATE_MODEL_SHEET,
                 ArtistNativeToolKind.CREATE_PRODUCTION,
                 ArtistNativeToolKind.FLOOD_FILL,
@@ -433,24 +435,73 @@ object AiArtistNativeToolExecutor {
                         ctx.errors.add("Cannot draw on locked layer \"${targetLayer.name}\" (id=${targetLayer.id})")
                         continue
                     }
-                    val converted = call.elements.mapNotNull { spec ->
+                    val canvasW = (ctx.project.aspectRatio * 1000f).toInt().coerceAtLeast(100)
+                    val canvasH = 1000
+                    val converted = mutableListOf<StrokeElement>()
+                    call.elements.forEach { spec ->
                         val inheritToolCenter = spec.centerX == null && spec.centerY == null
-                        val merged = spec.copy(
+                        val mergedBase = spec.copy(
                             regionCells = spec.regionCells.ifEmpty { call.regionCells },
                             gridResolution = spec.gridResolution.ifBlank { call.gridResolution },
                             centerX = if (inheritToolCenter) call.centerX else spec.centerX,
                             centerY = if (inheritToolCenter) call.centerY else spec.centerY,
                             radius = spec.radius ?: call.radius,
+                            attachTo = spec.attachTo.ifBlank { call.attachTo },
+                            anchor = spec.anchor.ifBlank { call.anchor },
+                            mirrorX = spec.mirrorX || call.mirrorX,
+                            snapToSurface = spec.snapToSurface || call.snapToSurface,
                         )
+                        // Re-collect landmarks sequentially so parts in the same batch can attach to earlier parts!
+                        val liveLandmarks = if (mergedBase.attachTo.isNotBlank() || mergedBase.snapToSurface || mergedBase.mirrorX || mergedBase.anchor.equals("ON_SURFACE", true)) {
+                            AiArtistAnchorEngine.collectLandmarks(ctx.project, fi, converted, targetLayer.name, targetLayer.id)
+                        } else emptyList()
+                        val (merged, _) = if (mergedBase.attachTo.isNotBlank()) {
+                            AiArtistAnchorEngine.applyAnchorToSpecIfPointless(mergedBase, liveLandmarks)
+                        } else mergedBase to null
+
                         val base = toNativeStrokeElement(
                             spec = merged,
-                            canvasWidth = (ctx.project.aspectRatio * 1000f).toInt().coerceAtLeast(100),
-                            canvasHeight = 1000,
-                        ) ?: return@mapNotNull null
+                            canvasWidth = canvasW,
+                            canvasHeight = canvasH,
+                        ) ?: return@forEach
+                        val (attached, mirrorAxis) = if (liveLandmarks.isNotEmpty()) {
+                            AiArtistAnchorEngine.applyAttachmentAndSnap(base, merged, liveLandmarks)
+                        } else base to null
                         val tagId = ctx.ensureTrackerTag(spec.trackerTagName)
-                        if (tagId != null) base.copy(trackerTagId = tagId) else base
+                        val finalEl = if (tagId != null) attached.copy(trackerTagId = tagId) else attached
+                        converted.add(finalEl)
+                        if (merged.mirrorX) {
+                            val axisX = mirrorAxis ?: liveLandmarks.firstOrNull {
+                                it.layerId == targetLayer.id && (it.key.contains("body", true) || it.key.contains("head", true) || it.key.contains("walls", true))
+                            }?.centerX ?: 0.50f
+                            AiArtistAnchorEngine.buildMirroredTwin(finalEl, axisX)?.let { twin ->
+                                converted.add(twin)
+                            }
+                        }
                     }
                     if (converted.isNotEmpty()) {
+                        val wantsStage = call.attachTo.isBlank() && (
+                            call.placeRelation.isNotBlank() ||
+                                call.relativeTo.isNotBlank() ||
+                                call.depthPlane.isNotBlank()
+                            )
+                        val staged = if (wantsStage) {
+                            AiArtistSceneLayoutEngine.stageElements(
+                                elements = converted,
+                                project = ctx.project,
+                                frameIndex = fi,
+                                layerName = targetLayer.name,
+                                existingLayerId = targetLayer.id,
+                                placeRelation = call.placeRelation,
+                                relativeTo = call.relativeTo,
+                                depthPlaneRaw = call.depthPlane,
+                                spacingRaw = call.spacing,
+                                snapToSurface = call.snapToSurface,
+                                avoidOverlap = call.avoidOverlap,
+                                allowOverlap = call.allowOverlap,
+                            )
+                        } else null
+                        val finalBatch = staged?.elements ?: converted
                         val frames = targetLayer.frames.toMutableList()
                         while (frames.size < ctx.project.frameCount) frames.add(FrameData())
                         val spanAll = call.applyToAllFrames || targetIsStaticLayer
@@ -459,13 +510,23 @@ object AiArtistNativeToolExecutor {
                         targetFrames.forEach { tIdx ->
                             while (frames.size <= tIdx) frames.add(FrameData())
                             val cur = frames[tIdx]
-                            val els = if (targetFrames.size == 1) converted else converted.map { it.copy(id = UUID.randomUUID().toString()) }
+                            val els = if (targetFrames.size == 1) finalBatch else finalBatch.map { it.copy(id = UUID.randomUUID().toString()) }
                             addedIds.addAll(els.map { it.id })
                             frames[tIdx] = cur.copy(elements = cur.elements + els)
                         }
                         val updatedLayer = targetLayer.copy(frames = frames)
                         ctx.replaceLayer(ctx.activeLayerIdx, updatedLayer)
-                        ctx.elementsAdded += converted.size
+                        staged?.zOrderRefLayerId?.let { refId ->
+                            val reordered = AiArtistSceneLayoutEngine.reorderLayerRelative(
+                                layers = ctx.project.layers,
+                                movingLayerId = updatedLayer.id,
+                                refLayerId = refId,
+                                insertBelow = staged.insertBelowRef,
+                            )
+                            ctx.project = ctx.project.copy(layers = reordered)
+                            ctx.activeLayerIdx = reordered.indexOfFirst { it.id == updatedLayer.id }.takeIf { it >= 0 } ?: ctx.activeLayerIdx
+                        }
+                        ctx.elementsAdded += finalBatch.size
                         ctx.createdElementIds.addAll(addedIds)
                         ctx.affectedLayerIds.add(targetLayer.id)
                         ctx.affectedFrameIndices.addAll(targetFrames)
@@ -480,7 +541,8 @@ object AiArtistNativeToolExecutor {
                             taskId = call.taskId,
                         )
                         val spanNote = if (spanAll) "all ${frames.size}F" else "F${fi + 1}"
-                        ctx.applied.add("Drew ${converted.size} element(s) on \"${targetLayer.name}\" (id=${targetLayer.id}, $spanNote)")
+                        val stageNote = staged?.summaryNote?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+                        ctx.applied.add("Drew ${finalBatch.size} element(s) on \"${targetLayer.name}\" (id=${targetLayer.id}, $spanNote$stageNote)")
                     }
                 }
 
@@ -949,19 +1011,17 @@ object AiArtistNativeToolExecutor {
         @Suppress("NAME_SHADOWING")
         val spec = resolvedSpec
         val isEraser = spec.shape.uppercase() == "ERASER_PATH"
-        val colorArgb = parseHexColor(spec.colorHex) ?: 0xFF16161DL
-        val fillArgb = parseHexColor(spec.fillHex)
-        val gradEnd = parseHexColor(spec.gradientEndHex)
+        val colorArgb = parseNamedOrHexColor(spec.colorHex) ?: 0xFF16161DL
+        val fillArgb = parseNamedOrHexColor(spec.fillHex)
+        val gradEnd = parseNamedOrHexColor(spec.gradientEndHex)
         // Normalize the coordinate space. The model is told to use [0..1], but it
-        // sometimes answers in percentages (0..100) or in pixels. Previously every such
-        // answer was clamped into [0..1], which collapsed the whole drawing into a dot
-        // in the bottom-right corner with no feedback. We now detect the space and
-        // rescale so the artwork actually lands on the canvas.
-        val coordScale = detectCoordinateScale(spec.points)
+        // sometimes answers in percentages (0..100) or in pixels. We detect the space
+        // using the project's actual aspect ratio so drawings land accurately on canvas.
+        val coordScale = detectCoordinateScale(spec.points, canvasWidth, canvasHeight)
         val rawPts = spec.points.map { p ->
             NormalizedPoint(
-                x = (p.x * coordScale.first).coerceIn(0.01f, 0.99f),
-                y = (p.y * coordScale.second).coerceIn(0.01f, 0.99f),
+                x = (p.x * coordScale.first).coerceIn(0.0f, 1.0f),
+                y = (p.y * coordScale.second).coerceIn(0.0f, 1.0f),
                 pressure = p.pressure.takeIf { it.isFinite() }?.coerceIn(0.05f, 1.5f) ?: 1f,
                 inHandleX = p.inHandleX?.takeIf { it.isFinite() }?.let { (it * coordScale.first).coerceIn(-0.5f, 1.5f) },
                 inHandleY = p.inHandleY?.takeIf { it.isFinite() }?.let { (it * coordScale.second).coerceIn(-0.5f, 1.5f) },
@@ -1012,27 +1072,42 @@ object AiArtistNativeToolExecutor {
         }
         val hasCubic = rawPts.any { it.hasCubicHandles }
 
+        val effectivelyFilled = spec.filled || (fillArgb != null && shapeKind == null && rawPts.size >= 3)
+        val isClosed = spec.isClosedPath || (shapeKind == null && effectivelyFilled && rawPts.size >= 3)
+
+        val isFullBleedQuad = shapeKind == null &&
+            rawPts.size == 4 &&
+            isClosed &&
+            run {
+                val minX = rawPts.minOf { it.x }
+                val maxX = rawPts.maxOf { it.x }
+                val minY = rawPts.minOf { it.y }
+                val maxY = rawPts.maxOf { it.y }
+                (maxX - minX) >= 0.85f && (maxY - minY) >= 0.85f
+            }
+
         val finalPts = when {
             shapeKind != null && rawPts.size == 1 -> {
                 val c = rawPts.first()
                 listOf(
-                    NormalizedPoint((c.x - 0.06f).coerceIn(0.01f, 0.99f), (c.y - 0.06f).coerceIn(0.01f, 0.99f), c.pressure),
-                    NormalizedPoint((c.x + 0.06f).coerceIn(0.01f, 0.99f), (c.y + 0.06f).coerceIn(0.01f, 0.99f), c.pressure),
+                    NormalizedPoint((c.x - 0.06f).coerceIn(0.0f, 1.0f), (c.y - 0.06f).coerceIn(0.0f, 1.0f), c.pressure),
+                    NormalizedPoint((c.x + 0.06f).coerceIn(0.0f, 1.0f), (c.y + 0.06f).coerceIn(0.0f, 1.0f), c.pressure),
                 )
             }
             shapeKind != null -> listOf(rawPts.first(), rawPts.last())
             hasCubic -> rawPts // preserve exact cubic Bézier control handles!
-            spec.smoothCurve && rawPts.size >= 3 -> catmullRomSmooth(rawPts, subdivisions = 4)
+            isFullBleedQuad -> rawPts // keep full-bleed backdrop quads sharp edge-to-edge
+            spec.smoothCurve && rawPts.size >= 3 -> catmullRomSmooth(rawPts, subdivisions = 4, closed = isClosed)
             else -> rawPts
         }
 
-        val fallbackBrush = if (spec.filled) BrushStyle.GOUACHE else BrushStyle.PEN
+        val fallbackBrush = if (effectivelyFilled) BrushStyle.GOUACHE else BrushStyle.PEN
         val brush = AiArtistInteractiveToolOps.resolveBrushStyle(spec.brushStyle, fallbackBrush)
         val gradStyle = when {
             gradEnd == null -> GradientStyle.NONE
             spec.gradientStyle.equals("RADIAL", ignoreCase = true) -> GradientStyle.RADIAL
             spec.gradientStyle.equals("LINEAR", ignoreCase = true) -> GradientStyle.LINEAR
-            spec.filled -> GradientStyle.LINEAR
+            effectivelyFilled -> GradientStyle.LINEAR
             else -> GradientStyle.NONE
         }
         val hasCustomTuning = spec.brushSpacing != null || spec.brushJitter != null ||
@@ -1046,20 +1121,18 @@ object AiArtistNativeToolExecutor {
                 flow = spec.brushFlow ?: 1.0f,
             ).clamped()
         } else null
-        val hasVariablePressure = finalPts.any { kotlin.math.abs(it.pressure - 1f) > 0.02f }
-        val isClosed = spec.isClosedPath || (shapeKind == null && spec.filled && finalPts.size >= 3)
         val isInkBrush = brush == BrushStyle.INK || brush == BrushStyle.G_PEN || brush == BrushStyle.BRUSH_PEN || brush == BrushStyle.MAPPING_PEN || brush == BrushStyle.DIP_PEN_HARD
 
         return StrokeElement(
             points = finalPts,
             colorArgb = colorArgb,
-            strokeWidthNorm = spec.strokeWidth.coerceIn(0.002f, 0.09f),
+            strokeWidthNorm = spec.strokeWidth.coerceIn(0.0012f, 0.09f),
             opacity = spec.opacity.coerceIn(0.05f, 1f),
             brushStyle = brush,
             isEraser = isEraser,
             shapeKind = shapeKind,
-            shapeFilled = spec.filled && (shapeKind != null || finalPts.size >= 3),
-            fillColorArgb = if (shapeKind == null && spec.filled) (fillArgb ?: colorArgb) else fillArgb,
+            shapeFilled = effectivelyFilled && (shapeKind != null || finalPts.size >= 3),
+            fillColorArgb = if (shapeKind == null && effectivelyFilled) (fillArgb ?: colorArgb) else fillArgb,
             gradientStyle = gradStyle,
             gradientEndColorArgb = if (gradStyle != GradientStyle.NONE) gradEnd else null,
             // Only an explicit request or an ink brush uses the tapered ribbon renderer.
@@ -1091,32 +1164,42 @@ object AiArtistNativeToolExecutor {
      * - [0..100] -> percentage space, divided by 100
      * - larger   -> pixel space, divided by the assumed pixel canvas size
      */
-    internal fun detectCoordinateScale(points: List<ArtistPoint>): Pair<Float, Float> {
+    internal fun detectCoordinateScale(
+        points: List<ArtistPoint>,
+        canvasWidth: Int = ASSUMED_PIXEL_CANVAS_SIZE.toInt(),
+        canvasHeight: Int = ASSUMED_PIXEL_CANVAS_SIZE.toInt(),
+    ): Pair<Float, Float> {
         if (points.isEmpty()) return 1f to 1f
         val maxAbsX = points.maxOf { kotlin.math.abs(it.x) }
         val maxAbsY = points.maxOf { kotlin.math.abs(it.y) }
         val maxAbs = maxOf(maxAbsX, maxAbsY)
         if (!maxAbs.isFinite() || maxAbs <= 1.02f) return 1f to 1f
         if (maxAbs <= 100.5f) return 0.01f to 0.01f
-        val inv = 1f / ASSUMED_PIXEL_CANVAS_SIZE
-        return inv to inv
+        val refW = if (maxAbsX > canvasWidth * 1.05f) maxAbsX else canvasWidth.toFloat().coerceAtLeast(100f)
+        val refH = if (maxAbsY > canvasHeight * 1.05f) maxAbsY else canvasHeight.toFloat().coerceAtLeast(100f)
+        return (1f / refW) to (1f / refH)
     }
 
     /**
      * Smoothly subdivides control points using Catmull-Rom interpolation while smoothly
      * interpolating per-point pressure so organic strokes preserve stylus dynamics.
+     * When [closed] is true, wraps neighbor indices and subdivides the closing edge so
+     * closed silhouettes (heads, hair clumps, eyes, clouds) never show a flat pinched seam.
      */
     internal fun catmullRomSmooth(
         pts: List<NormalizedPoint>,
         subdivisions: Int = 4,
+        closed: Boolean = false,
     ): List<NormalizedPoint> {
         if (pts.size < 3 || subdivisions <= 1) return pts
-        val out = ArrayList<NormalizedPoint>((pts.size - 1) * subdivisions + 1)
-        for (i in 0 until pts.size - 1) {
-            val p0 = pts[(i - 1).coerceAtLeast(0)]
+        val n = pts.size
+        val segCount = if (closed) n else n - 1
+        val out = ArrayList<NormalizedPoint>(segCount * subdivisions + if (closed) 0 else 1)
+        for (i in 0 until segCount) {
+            val p0 = if (closed) pts[(i - 1 + n) % n] else pts[(i - 1).coerceAtLeast(0)]
             val p1 = pts[i]
-            val p2 = pts[i + 1]
-            val p3 = pts[(i + 2).coerceAtMost(pts.lastIndex)]
+            val p2 = if (closed) pts[(i + 1) % n] else pts[i + 1]
+            val p3 = if (closed) pts[(i + 2) % n] else pts[(i + 2).coerceAtMost(n - 1)]
             for (s in 0 until subdivisions) {
                 val t = s.toFloat() / subdivisions.toFloat()
                 val t2 = t * t
@@ -1134,10 +1217,12 @@ object AiArtistNativeToolExecutor {
                         (-p0.y + 3f * p1.y - 3f * p2.y + p3.y) * t3
                     )
                 val pressure = (p1.pressure + (p2.pressure - p1.pressure) * t).coerceIn(0.05f, 1.5f)
-                out.add(NormalizedPoint(x.coerceIn(0.01f, 0.99f), y.coerceIn(0.01f, 0.99f), pressure))
+                out.add(NormalizedPoint(x.coerceIn(0.0f, 1.0f), y.coerceIn(0.0f, 1.0f), pressure))
             }
         }
-        out.add(pts.last())
+        if (!closed) {
+            out.add(pts.last())
+        }
         return out
     }
 
@@ -1258,6 +1343,14 @@ object AiArtistNativeToolExecutor {
         if (hex.isNullOrBlank()) return null
         val clean = hex.trim().removePrefix("#")
         return when (clean.length) {
+            3 -> {
+                val r = clean[0]; val g = clean[1]; val b = clean[2]
+                "$r$r$g$g$b$b".toLongOrNull(16)?.let { 0xFF000000L or it }
+            }
+            4 -> {
+                val a = clean[0]; val r = clean[1]; val g = clean[2]; val b = clean[3]
+                "$a$a$r$r$g$g$b$b".toLongOrNull(16)
+            }
             6 -> clean.toLongOrNull(16)?.let { 0xFF000000L or it }
             8 -> clean.toLongOrNull(16)
             else -> null

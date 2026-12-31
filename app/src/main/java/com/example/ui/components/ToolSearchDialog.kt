@@ -350,6 +350,7 @@ fun buildStudioToolCatalog(): List<ToolSearchEntry> = listOf(
     // Studio & Workspace
     ToolSearchEntry("rail_drawing_controller", "Drawing Controller", "Studio", "On-screen mouse, joystick, touchpad or D-pad", listOf("gamepad", "joystick", "mouse", "touchpad", "dpad", "cursor"), null, Icons.Rounded.Gamepad, accent = BrandPink),
     ToolSearchEntry("cat_ai", "AI Studio", "Studio", "Chat coach, tween ideas & smart edits", listOf("assistant", "gemini", "coach", "chat"), null, Icons.Rounded.AutoAwesome, accent = BrandPink),
+    ToolSearchEntry("smart_studio", "Smart Studio", "Studio", "Editable blueprints, part animation & unified scene lighting", listOf("blueprint", "object", "car", "house", "tree", "animate", "blink", "drive", "lighting", "sunset", "shadow"), null, Icons.Rounded.AutoAwesome, accent = BrandPink),
     ToolSearchEntry("top_grid", "Grid Toggle", "Studio", "Show or hide canvas alignment grid", listOf("grid", "align", "graph"), null, Icons.Rounded.GridOn),
     ToolSearchEntry("spatial_grid", "AI Spatial Grid", "Studio", "Configure numbered adaptive grid overlay (editor-only)", listOf("spatial", "grid", "cells", "ai", "numbers", "occupancy", "bounds"), null, Icons.Rounded.GridOn, accent = BrandPink),
     ToolSearchEntry("top_flip", "Flip Canvas", "Studio", "Mirror canvas horizontally to check proportions", listOf("mirror", "horizontal"), null, Icons.Rounded.Flip),

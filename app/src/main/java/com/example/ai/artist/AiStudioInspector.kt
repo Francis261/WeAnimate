@@ -1,8 +1,11 @@
 package com.example.ai.artist
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Typeface
 import com.example.data.model.DrawingTool
 import com.example.data.model.ProjectData
 import com.example.data.model.SymbolItem
@@ -82,8 +85,8 @@ data class StudioStateSnapshot(
  */
 object AiStudioInspector {
 
-    private const val FULL_MAX_DIM = 512
-    private const val REGION_MAX_DIM = 448
+    private const val FULL_MAX_DIM = 640
+    private const val REGION_MAX_DIM = 512
 
     fun buildStudioSnapshot(
         project: ProjectData,
@@ -541,6 +544,157 @@ object AiStudioInspector {
             }
         }
         return changed.toFloat() / total.toFloat()
+    }
+
+    /**
+     * Returns a **disposable copy** of [source] stamped with a subtle, contrast-safe normalized
+     * [0.0..1.0] 10x10 coordinate ruler (`0.2`, `0.4`, `0.6`, `0.8` edge ticks and faint hairlines).
+     *
+     * Used exclusively on bitmaps sent to vision models so they can anchor strokes, eyes, props,
+     * and ground contacts to accurate coordinates without guessing blind. Never mutates [source]
+     * and is never rendered into the user canvas, preview thumbnails, or exported videos.
+     */
+    fun drawVisionCoordinateRuler(
+        source: Bitmap,
+        showProportionGuide: Boolean = false,
+        headUnits: Float = 5.5f,
+    ): Bitmap {
+        val copy = source.copy(Bitmap.Config.ARGB_8888, true) ?: return source
+        val w = copy.width.toFloat()
+        val h = copy.height.toFloat()
+        if (w < 64f || h < 64f) return copy
+
+        val canvas = Canvas(copy)
+        val darkLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(42, 0, 0, 0)
+            strokeWidth = 1f
+            style = Paint.Style.STROKE
+        }
+        val lightLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(38, 255, 255, 255)
+            strokeWidth = 1f
+            style = Paint.Style.STROKE
+        }
+        val centerDarkLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(66, 0, 0, 0)
+            strokeWidth = 1.2f
+            style = Paint.Style.STROKE
+        }
+        val centerLightLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(58, 255, 255, 255)
+            strokeWidth = 1.2f
+            style = Paint.Style.STROKE
+        }
+
+        // Subtle dual-tone hairlines every 0.1 so marks stay visible on both dark and bright art.
+        for (i in 1..9) {
+            val frac = i / 10f
+            val isCenter = i == 5
+            val dPaint = if (isCenter) centerDarkLine else darkLine
+            val lPaint = if (isCenter) centerLightLine else lightLine
+            val x = (frac * w).roundToInt().toFloat()
+            val y = (frac * h).roundToInt().toFloat()
+            canvas.drawLine(x, 0f, x, h, dPaint)
+            canvas.drawLine(x + 1f, 0f, x + 1f, h, lPaint)
+            canvas.drawLine(0f, y, w, y, dPaint)
+            canvas.drawLine(0f, y + 1f, w, y + 1f, lPaint)
+        }
+
+        val labelSize = (min(w, h) * 0.024f).coerceIn(10f, 15f)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(148, 12, 14, 22)
+            style = Paint.Style.FILL
+        }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(235, 240, 246, 255)
+            textSize = labelSize
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+        val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(200, 255, 255, 255)
+            strokeWidth = 1.5f
+        }
+        val padH = 3f
+        val padV = 2f
+        val fm = textPaint.fontMetrics
+        val textH = fm.descent - fm.ascent
+
+        val majorSteps = floatArrayOf(0.2f, 0.4f, 0.6f, 0.8f)
+        for (v in majorSteps) {
+            val lbl = "%.1f".format(v)
+            val tw = textPaint.measureText(lbl)
+
+            // Top edge X coordinate label
+            val x = v * w
+            canvas.drawLine(x, 0f, x, 6f, tickPaint)
+            val topLeft = (x - tw / 2f - padH).coerceIn(2f, (w - tw - padH * 2f - 2f).coerceAtLeast(2f))
+            canvas.drawRoundRect(
+                topLeft,
+                2f,
+                topLeft + tw + padH * 2f,
+                2f + textH + padV,
+                3f,
+                3f,
+                bgPaint,
+            )
+            canvas.drawText(lbl, topLeft + padH, 2f - fm.ascent, textPaint)
+
+            // Left edge Y coordinate label
+            val y = v * h
+            canvas.drawLine(0f, y, 6f, y, tickPaint)
+            val boxTop = (y - textH / 2f - padV / 2f).coerceIn(2f, (h - textH - padV - 2f).coerceAtLeast(2f))
+            canvas.drawRoundRect(
+                2f,
+                boxTop,
+                2f + tw + padH * 2f,
+                boxTop + textH + padV,
+                3f,
+                3f,
+                bgPaint,
+            )
+            canvas.drawText(lbl, 2f + padH, boxTop - fm.ascent, textPaint)
+        }
+
+        // Optional anime character proportion & symmetry guide (right-edge head units + x=0.50 axis)
+        if (showProportionGuide) {
+            val safeHeads = headUnits.takeIf { it.isFinite() }?.coerceIn(2.5f, 9f) ?: 5.5f
+            val symPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(120, 56, 189, 248) // subtle cyan centerline
+                strokeWidth = 1.4f
+                style = Paint.Style.STROKE
+                pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f, 5f), 0f)
+            }
+            val cx = w * 0.5f
+            canvas.drawLine(cx, 0f, cx, h, symPaint)
+
+            val propPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(95, 250, 204, 21) // soft amber head-ratio tick
+                strokeWidth = 1.1f
+            }
+            val propTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(235, 254, 240, 138)
+                textSize = (labelSize * 0.88f).coerceIn(9f, 13f)
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            }
+            val propFm = propTextPaint.fontMetrics
+            val propH = propFm.descent - propFm.ascent
+            val topY = h * 0.12f
+            val botY = h * 0.88f
+            val span = botY - topY
+            val totalTicks = kotlin.math.floor(safeHeads.toDouble()).toInt().coerceAtLeast(2)
+            for (u in 0..totalTicks) {
+                val fy = topY + span * (u.toFloat() / safeHeads)
+                if (fy > h - 4f) break
+                canvas.drawLine(w - 28f, fy, w - 2f, fy, propPaint)
+                val tag = "${u}H"
+                val tw = propTextPaint.measureText(tag)
+                val bx = (w - tw - padH * 2f - 4f).coerceAtLeast(2f)
+                val by = (fy - propH / 2f).coerceIn(2f, (h - propH - padV - 2f).coerceAtLeast(2f))
+                canvas.drawRoundRect(bx, by, bx + tw + padH * 2f, by + propH + padV, 3f, 3f, bgPaint)
+                canvas.drawText(tag, bx + padH, by - propFm.ascent, propTextPaint)
+            }
+        }
+        return copy
     }
 
     private fun computeDims(ratio: Float, maxDim: Int): Pair<Int, Int> {

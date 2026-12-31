@@ -36,7 +36,13 @@ data class AiArtworkIssue(
     val layerId: String = "",
     /** "DETERMINISTIC_GEOMETRY" or "VISION_MODEL" - never claim a vision review that did not happen. */
     val source: String = SOURCE_DETERMINISTIC,
+    /** Exact normalized [0..1] region of the defective element so fixes target only the flaw. */
+    val bounds: NormalizedBounds? = null,
 ) {
+    fun formattedBounds(): String = bounds?.let {
+        "[x=${"%.2f".format(it.minX)}..${"%.2f".format(it.maxX)}, y=${"%.2f".format(it.minY)}..${"%.2f".format(it.maxY)}]"
+    }.orEmpty()
+
     companion object {
         const val SOURCE_DETERMINISTIC = "DETERMINISTIC_GEOMETRY"
         const val SOURCE_VISION = "VISION_MODEL"
@@ -211,14 +217,20 @@ object AiArtistDefectDetector {
                 val b = boundsOf(limb)
                 val touches = boundsOverlap(b, merged, CONNECTIVITY_TOLERANCE)
                 if (!touches) {
+                    val limbBounds = NormalizedBounds(b[0], b[1], b[2], b[3])
+                    val torsoCenter = NormalizedBounds(merged[0], merged[1], merged[2], merged[3])
+                    val dx = torsoCenter.centerX - limbBounds.centerX
+                    val dy = torsoCenter.centerY - limbBounds.centerY
+                    val dirHint = "Shift or extend by about (dx=${"%.2f".format(dx)}, dy=${"%.2f".format(dy)}) toward torso core [x=${"%.2f".format(merged[0])}..${"%.2f".format(merged[2])}, y=${"%.2f".format(merged[1])}..${"%.2f".format(merged[3])}]."
                     issues.add(
                         AiArtworkIssue(
                             component = limb.partId ?: limb.label ?: "limb",
                             severity = AiDefectSeverity.HIGH,
-                            problem = "Limb is disconnected from the torso.",
-                            suggestedCorrection = "Extend the limb so it overlaps the torso joint, or reposition the joint.",
+                            problem = "Limb at ${limbBounds.let { "[x=${"%.2f".format(it.minX)}..${"%.2f".format(it.maxX)}, y=${"%.2f".format(it.minY)}..${"%.2f".format(it.maxY)}]" }} is disconnected from the torso.",
+                            suggestedCorrection = "Use TRANSFORM_ELEMENTS or EDIT_PATH_POINTS on '${limb.label ?: limb.partId ?: "limb"}'. $dirHint",
                             frameIndex = frameIndex,
                             layerId = layer.id,
+                            bounds = limbBounds,
                         ),
                     )
                 }
@@ -243,14 +255,17 @@ object AiArtistDefectDetector {
                 val b = boundsOf(el)
                 val area = (b[2] - b[0]) * (b[3] - b[1])
                 if (area >= MIN_UNFILLED_AREA) {
+                    val nb = NormalizedBounds(b[0], b[1], b[2], b[3])
+                    val target = el.label ?: el.partId ?: "unfilled_region"
                     issues.add(
                         AiArtworkIssue(
-                            component = el.label ?: el.partId ?: "unfilled_region",
+                            component = target,
                             severity = AiDefectSeverity.MEDIUM,
-                            problem = "Closed contour was left unfilled (unfinished region).",
-                            suggestedCorrection = "Fill the region with its base colour, or remove the contour if it was only construction.",
+                            problem = "Closed contour '$target' at [x=${"%.2f".format(nb.minX)}..${"%.2f".format(nb.maxX)}, y=${"%.2f".format(nb.minY)}..${"%.2f".format(nb.maxY)}] was left unfilled.",
+                            suggestedCorrection = "Fill '$target' via FLOOD_FILL at (${"%.2f".format(nb.centerX)}, ${"%.2f".format(nb.centerY)}) or replace it with fillHex+filled=true.",
                             frameIndex = frameIndex,
                             layerId = layer.id,
+                            bounds = nb,
                         ),
                     )
                 }
@@ -274,14 +289,18 @@ object AiArtistDefectDetector {
                             (el.partId ?: "").lowercase().contains(tok)
                     }
                 if (isGuide) {
+                    val b = boundsOf(el)
+                    val nb = NormalizedBounds(b[0], b[1], b[2], b[3])
+                    val target = el.label ?: el.partId ?: "construction_guide"
                     issues.add(
                         AiArtworkIssue(
-                            component = el.label ?: el.partId ?: "construction_guide",
+                            component = target,
                             severity = AiDefectSeverity.MEDIUM,
-                            problem = "Construction guide is still visible in the finished artwork.",
-                            suggestedCorrection = "Move the guide to a hidden construction layer or delete it before finishing.",
+                            problem = "Construction guide '$target' at [x=${"%.2f".format(nb.minX)}..${"%.2f".format(nb.maxX)}, y=${"%.2f".format(nb.minY)}..${"%.2f".format(nb.maxY)}] is still visible.",
+                            suggestedCorrection = "Hide the guide layer or call DELETE_ELEMENTS for targetLabel='$target' on layerId='${layer.id}'.",
                             frameIndex = frameIndex,
                             layerId = layer.id,
+                            bounds = nb,
                         ),
                     )
                 }
@@ -303,14 +322,18 @@ object AiArtistDefectDetector {
                 .groupBy { el -> (el.characterId ?: "") + "|" + (el.partId ?: el.label ?: "") }
             byKey.forEach { (key, group) ->
                 if (group.size > 1) {
+                    val u = mergeBounds(group.map { boundsOf(it) })
+                    val nb = NormalizedBounds(u[0], u[1], u[2], u[3])
+                    val comp = key.substringAfter('|')
                     issues.add(
                         AiArtworkIssue(
-                            component = key.substringAfter('|'),
+                            component = comp,
                             severity = AiDefectSeverity.MEDIUM,
-                            problem = "Duplicate artwork for '$key' (${group.size} copies in one frame).",
-                            suggestedCorrection = "Delete the duplicate elements and keep a single instance.",
+                            problem = "Duplicate artwork for '$key' (${group.size} copies in one frame at [x=${"%.2f".format(nb.minX)}..${"%.2f".format(nb.maxX)}, y=${"%.2f".format(nb.minY)}..${"%.2f".format(nb.maxY)}]).",
+                            suggestedCorrection = "Call DELETE_ELEMENTS for duplicate '$comp' in that region on layerId='${layer.id}' and keep one clean instance.",
                             frameIndex = frameIndex,
                             layerId = layer.id,
+                            bounds = nb,
                         ),
                     )
                 }

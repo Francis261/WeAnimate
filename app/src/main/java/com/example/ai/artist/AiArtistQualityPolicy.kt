@@ -34,6 +34,7 @@ object AiArtistQualityPolicy {
 
     private val BACKDROP_TOKENS = listOf(
         "background", "backdrop", "sky", "horizon", "sunset", "night sky", "starfield",
+        "meadow", "landscape", "scenery", "forest", "ocean", "beach", "desert", "cityscape",
     )
 
     private val STATIC_PROP_TOKENS = listOf(
@@ -248,5 +249,65 @@ object AiArtistQualityPolicy {
             }
         }
         return if (found) NormalizedBounds(minX, minY, maxX, maxY) else null
+    }
+
+    private val CHARACTER_STAGE_TOKENS = listOf(
+        "character", "hero", "portrait", "face", "head", "pose", "anatomy", "figure",
+        "silhouette", "proportion", "construction", "turnaround", "sheet", "knight",
+        "samurai", "girl", "boy", "person", "warrior", "wizard", "line art", "lineart",
+    )
+
+    /**
+     * Returns the target head-to-body ratio (e.g. 5.5f cartoon, 7.5f heroic) when [stageTitle]
+     * or [objective] involves character construction/pose/line-art, or `null` for pure scenery/props.
+     */
+    fun inferCharacterProportionRatio(
+        project: ProjectData,
+        stageTitle: String,
+        objective: String = "",
+    ): Float? {
+        val text = "$stageTitle $objective".lowercase()
+        val isCharStage = CHARACTER_STAGE_TOKENS.any { it in text } || project.characters.isNotEmpty()
+        if (!isCharStage) return null
+        project.characters.firstOrNull()?.proportions?.headToBodyRatio?.let { r ->
+            if (r.isFinite() && r in 2.5f..9.0f) return r
+        }
+        return when {
+            "chibi" in text -> 3.0f
+            "heroic" in text || "shonen" in text || "seinen" in text || "knight" in text || "samurai" in text -> 7.5f
+            "anime" in text || "manga" in text -> 6.5f
+            else -> 5.5f
+        }
+    }
+
+    /**
+     * Non-blocking polish nudges when a character/hero draw batch looks flat (missing gradients,
+     * highlights, or using harsh pure-black ink). Guides the next turn toward studio-grade
+     * cel shading without wasting retry budget.
+     */
+    fun buildCelPolishHints(calls: List<ArtistNativeToolCall>): List<String> {
+        val hints = mutableListOf<String>()
+        calls.filter { it.tool == ArtistNativeToolKind.DRAW_ELEMENTS && it.elements.size >= 4 }.forEach { call ->
+            val lower = call.layerName.trim().lowercase()
+            val isCharLayer = !isBackdropLayerName(lower) &&
+                !SPARSE_EXEMPT_TOKENS.any { it in lower } &&
+                (CHARACTER_STAGE_TOKENS.any { it in lower } ||
+                    call.elements.any { !it.characterId.isNullOrBlank() || !it.partId.isNullOrBlank() })
+            if (!isCharLayer) return@forEach
+
+            val hasGradient = call.elements.any { it.gradientEndHex.isNotBlank() && !it.gradientStyle.equals("NONE", true) }
+            val hasPureBlackOnly = call.elements.all {
+                it.colorHex.equals("#000000", true) || it.colorHex.equals("#000", true) || it.colorHex.equals("black", true)
+            }
+            val filledCount = call.elements.count { it.filled || it.fillHex.isNotBlank() }
+
+            if (filledCount >= 3 && !hasGradient) {
+                hints += "POLISH HINT ('${call.layerName}'): Solid flats detected with no gradients — add ADD_CEL_SHADE (clipped MULTIPLY shadow + warm SCREEN rim light) or LINEAR/RADIAL gradientEndHex on hair/eyes/cloth."
+            }
+            if (hasPureBlackOnly) {
+                hints += "POLISH HINT ('${call.layerName}'): Avoid flat #000000 ink — tint line art slightly toward the scene shadow hue (e.g. #1E1B2E indigo or #3B2828 warm brown) for authentic anime integration."
+            }
+        }
+        return hints.distinct().take(2)
     }
 }

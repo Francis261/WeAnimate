@@ -277,6 +277,9 @@ class FirebaseAiArtistProvider(
                     appendLine("OBJECTIVE: $objective")
                     appendLine("FRAMES_SHOWN: ${frameIndices.sorted().joinToString(",") { "F${it + 1}" }}")
                     appendLine("COMPONENTS: ${componentIds.joinToString(",")}")
+                    if (frameIndices.size == 1) {
+                        appendLine("NOTE: Subtle 0.2/0.4/0.6/0.8 edge ticks and 0.1 hairlines are an AI-only coordinate ruler; cite exact normalized [0..1] positions for suggested fixes.")
+                    }
                     if (geometrySummary.isNotBlank()) appendLine("GEOMETRY_SUMMARY: $geometrySummary")
                     appendLine("Return ONLY raw JSON (no markdown fences):")
                     appendLine("""{"passed":true,"summary":"...","findings":[{"frameIndex":0,"componentId":"","severity":"BLOCKER|WARNING|INFO","message":"...","suggestedFix":"..."}]}""")
@@ -333,6 +336,9 @@ class FirebaseAiArtistProvider(
                 "WATCH_VIDEO" -> ArtistNativeToolKind.REVIEW_VIDEO
                 "ALIGN_LAYER" -> ArtistNativeToolKind.TRANSFORM_LAYER_FRAMES
                 "ADD_TABLE", "ADD_PROP" -> ArtistNativeToolKind.PLACE_STUDIO_PROP
+                "ADD_OBJECT", "BLUEPRINT", "PLACE_BLUEPRINT", "DRAW_BLUEPRINT", "ADD_CHARACTER", "PLACE_CHARACTER" -> ArtistNativeToolKind.PLACE_OBJECT_BLUEPRINT
+                "ANIMATE_OBJECT", "ANIMATE_LAYER", "SMART_ANIMATE", "PART_MOTION" -> ArtistNativeToolKind.ANIMATE_PARTS
+                "SCENE_LIGHTING", "SET_LIGHTING", "UNIFIED_LIGHT", "LIGHT_SCENE" -> ArtistNativeToolKind.SET_SCENE_LIGHTING
                 "CREATE_SYMBOL_ASSET", "SAVE_ASSET" -> ArtistNativeToolKind.SAVE_TO_ASSET_LIBRARY
                 "REUSE_ASSET", "PLACE_ASSET" -> ArtistNativeToolKind.PLACE_ASSET_SYMBOL
                 "CLEANUP_LAYER", "CLEANUP" -> ArtistNativeToolKind.APPLY_CLEANUP
@@ -654,6 +660,19 @@ class FirebaseAiArtistProvider(
                     clothingDescription = t.optString("clothingDescription", "").trim(),
                     features = parseStringList(t.optJSONArray("features")),
                     accessories = parseStringList(t.optJSONArray("accessories")),
+                    attachTo = t.optString("attachTo", t.optString("attach_to", "")).trim(),
+                    anchor = t.optString("anchor", "").trim().uppercase(),
+                    mirrorX = t.optBoolean("mirrorX", t.optBoolean("mirror_x", false)),
+                    snapToSurface = t.optBoolean("snapToSurface", t.optBoolean("snap_to_surface", false)),
+                    placeRelation = t.optString("placeRelation", t.optString("place_relation", t.optString("relation", ""))).trim().uppercase(),
+                    relativeTo = t.optString("relativeTo", t.optString("relative_to", "")).trim(),
+                    depthPlane = t.optString("depthPlane", t.optString("depth_plane", t.optString("depth", ""))).trim().uppercase(),
+                    spacing = t.optDouble("spacing", 0.035).toFloat().takeIf { it.isFinite() && it >= 0f }?.coerceIn(0f, 0.25f) ?: 0.035f,
+                    avoidOverlap = t.optBoolean("avoidOverlap", t.optBoolean("avoid_overlap", true)),
+                    allowOverlap = t.optBoolean("allowOverlap", t.optBoolean("allow_overlap", false)),
+                    motionCycles = t.optDouble("motionCycles", t.optDouble("cycles", 1.0)).toFloat().takeIf { it.isFinite() }?.coerceIn(0.5f, 6f) ?: 1.0f,
+                    motionTravelX = t.optDouble("motionTravelX", t.optDouble("travelX", t.optDouble("travel_x", 0.0))).toFloat().takeIf { it.isFinite() }?.coerceIn(-0.9f, 0.9f) ?: 0f,
+                    lightAngleDeg = if (t.has("lightAngleDeg") || t.has("angleDeg")) t.optDouble("lightAngleDeg", t.optDouble("angleDeg", 0.0)).toFloat().takeIf { it.isFinite() } else null,
                 )
                 if (kind == ArtistNativeToolKind.INSPECT_CANVAS) {
                     val mode = runCatching { ArtistViewportMode.valueOf(call.inspectionMode) }.getOrDefault(ArtistViewportMode.FULL_CANVAS)
@@ -874,47 +893,76 @@ class FirebaseAiArtistProvider(
                 val pts = mutableListOf<ArtistPoint>()
                 if (ptsArr != null) {
                     for (j in 0 until ptsArr.length()) {
-                        val p = ptsArr.optJSONObject(j) ?: continue
-                        val rawX = p.optDouble("x", Double.NaN).toFloat()
-                        val rawY = p.optDouble("y", Double.NaN).toFloat()
-                        if (!rawX.isFinite() || !rawY.isFinite()) continue
-                        pts.add(
-                            ArtistPoint(
-                                // NOT clamped to [0..1] here. Clamping at parse time silently turned a
-                                // pixel-space or percentage-space answer into a dot in the bottom-right
-                                // corner and made the out-of-bounds validator warning unreachable.
-                                // The executor normalizes the coordinate space using project context.
-                                x = rawX.coerceIn(-4096f, 4096f),
-                                y = rawY.coerceIn(-4096f, 4096f),
-                                pressure = p.optDouble("pressure", 1.0).toFloat().coerceIn(0.05f, 1.5f),
-                                inHandleX = if (p.has("inHandleX") && !p.isNull("inHandleX")) p.optDouble("inHandleX").toFloat().takeIf { it.isFinite() } else null,
-                                inHandleY = if (p.has("inHandleY") && !p.isNull("inHandleY")) p.optDouble("inHandleY").toFloat().takeIf { it.isFinite() } else null,
-                                outHandleX = if (p.has("outHandleX") && !p.isNull("outHandleX")) p.optDouble("outHandleX").toFloat().takeIf { it.isFinite() } else null,
-                                outHandleY = if (p.has("outHandleY") && !p.isNull("outHandleY")) p.optDouble("outHandleY").toFloat().takeIf { it.isFinite() } else null,
+                        val pObj = ptsArr.optJSONObject(j)
+                        val pArr = if (pObj == null) ptsArr.optJSONArray(j) else null
+                        if (pObj != null) {
+                            val rawX = pObj.optDouble("x", Double.NaN).toFloat()
+                            val rawY = pObj.optDouble("y", Double.NaN).toFloat()
+                            if (!rawX.isFinite() || !rawY.isFinite()) continue
+                            pts.add(
+                                ArtistPoint(
+                                    // NOT clamped to [0..1] here. Clamping at parse time silently turned a
+                                    // pixel-space or percentage-space answer into a dot in the bottom-right
+                                    // corner and made the out-of-bounds validator warning unreachable.
+                                    // The executor normalizes the coordinate space using project context.
+                                    x = rawX.coerceIn(-4096f, 4096f),
+                                    y = rawY.coerceIn(-4096f, 4096f),
+                                    pressure = pObj.optDouble("pressure", 1.0).toFloat().coerceIn(0.05f, 1.5f),
+                                    inHandleX = if (pObj.has("inHandleX") && !pObj.isNull("inHandleX")) pObj.optDouble("inHandleX").toFloat().takeIf { it.isFinite() } else null,
+                                    inHandleY = if (pObj.has("inHandleY") && !pObj.isNull("inHandleY")) pObj.optDouble("inHandleY").toFloat().takeIf { it.isFinite() } else null,
+                                    outHandleX = if (pObj.has("outHandleX") && !pObj.isNull("outHandleX")) pObj.optDouble("outHandleX").toFloat().takeIf { it.isFinite() } else null,
+                                    outHandleY = if (pObj.has("outHandleY") && !pObj.isNull("outHandleY")) pObj.optDouble("outHandleY").toFloat().takeIf { it.isFinite() } else null,
+                                )
                             )
-                        )
+                        } else if (pArr != null && pArr.length() >= 2) {
+                            val rawX = pArr.optDouble(0, Double.NaN).toFloat()
+                            val rawY = pArr.optDouble(1, Double.NaN).toFloat()
+                            if (!rawX.isFinite() || !rawY.isFinite()) continue
+                            val rawPressure = if (pArr.length() >= 3) pArr.optDouble(2, 1.0).toFloat() else 1f
+                            pts.add(
+                                ArtistPoint(
+                                    x = rawX.coerceIn(-4096f, 4096f),
+                                    y = rawY.coerceIn(-4096f, 4096f),
+                                    pressure = rawPressure.takeIf { it.isFinite() }?.coerceIn(0.05f, 1.5f) ?: 1f,
+                                )
+                            )
+                        }
                     }
                 }
                 val elRegionCells = parseIntList(e.optJSONArray("regionCells") ?: e.optJSONArray("region_cells"))
                 val elCenterX = parseSpatialCenterCoord(e, isX = true)
                 val elCenterY = parseSpatialCenterCoord(e, isX = false)
                 val elRadius = if (e.has("radius") && !e.isNull("radius")) e.optDouble("radius").toFloat().takeIf { it.isFinite() } else null
-                if (pts.isEmpty() && elRegionCells.isEmpty() && (elCenterX == null || elCenterY == null)) continue
+                val elAttachTo = e.optString("attachTo", e.optString("attach_to", "")).trim()
+                val elAnchor = e.optString("anchor", "").trim().uppercase()
+                val elAnchorOffsetX = e.optDouble("anchorOffsetX", 0.0).toFloat().takeIf { it.isFinite() } ?: 0f
+                val elAnchorOffsetY = e.optDouble("anchorOffsetY", 0.0).toFloat().takeIf { it.isFinite() } ?: 0f
+                val elMirrorX = e.optBoolean("mirrorX", e.optBoolean("mirror_x", false))
+                val elSnapToSurface = e.optBoolean("snapToSurface", e.optBoolean("snap_to_surface", false))
+                if (pts.isEmpty() && elRegionCells.isEmpty() && (elCenterX == null || elCenterY == null) && elAttachTo.isBlank()) continue
+                val shapeVal = e.optString("shape", "").ifBlank { e.optString("type", "PATH") }.trim().uppercase()
+                val colorVal = e.optString("colorHex", "").ifBlank {
+                    e.optString("strokeColor", "").ifBlank { e.optString("color", "#16161D") }
+                }.trim()
+                val closedVal = e.optBoolean("isClosedPath", e.optBoolean("closedPath", e.optBoolean("closed", false)))
+                val labelVal = e.optString("label", "").ifBlank {
+                    e.optString("id", "").ifBlank { e.optString("name", "") }
+                }.trim()
                 out.add(
                     ArtistElementSpec(
-                        shape = e.optString("shape", "PATH").trim().uppercase(),
-                        colorHex = e.optString("colorHex", "#16161D").trim(),
+                        shape = shapeVal,
+                        colorHex = colorVal,
                         fillHex = if (e.isNull("fillHex")) "" else e.optString("fillHex", "").trim(),
                         gradientEndHex = if (e.isNull("gradientEndHex")) "" else e.optString("gradientEndHex", "").trim(),
                         gradientStyle = e.optString("gradientStyle", "NONE").trim().uppercase(),
                         brushStyle = e.optString("brushStyle", "PEN").trim().uppercase(),
                         filled = e.optBoolean("filled", false),
                         smoothCurve = e.optBoolean("smoothCurve", true),
-                        isClosedPath = e.optBoolean("isClosedPath", false),
+                        isClosedPath = closedVal,
                         tapered = e.optBoolean("tapered", false),
                         alphaClipped = e.optBoolean("alphaClipped", false),
                         blurStrength = e.optDouble("blurStrength", 0.0).toFloat().coerceIn(0f, 1f),
-                        strokeWidth = e.optDouble("strokeWidth", 0.012).toFloat().coerceIn(0.002f, 0.09f),
+                        strokeWidth = e.optDouble("strokeWidth", 0.005).toFloat().coerceIn(0.0012f, 0.09f),
                         opacity = e.optDouble("opacity", 1.0).toFloat().coerceIn(0.05f, 1f),
                         brushSpacing = if (e.has("brushSpacing") && !e.isNull("brushSpacing")) e.optDouble("brushSpacing").toFloat().takeIf { it.isFinite() } else null,
                         brushJitter = if (e.has("brushJitter") && !e.isNull("brushJitter")) e.optDouble("brushJitter").toFloat().takeIf { it.isFinite() } else null,
@@ -931,7 +979,7 @@ class FirebaseAiArtistProvider(
                         textAnimation = e.optString("textAnimation", "NONE").trim().uppercase(),
                         textLetterSpacing = e.optDouble("textLetterSpacing", 0.0).toFloat().coerceIn(-0.05f, 0.3f),
                         textRotationDeg = e.optDouble("textRotationDeg", 0.0).toFloat().coerceIn(-180f, 180f),
-                        label = e.optString("label", "").trim(),
+                        label = labelVal,
                         groupTag = e.optString("groupTag", "").trim(),
                         trackerTagName = if (e.isNull("trackerTagName")) "" else e.optString("trackerTagName", "").trim(),
                         characterId = if (e.isNull("characterId")) "" else e.optString("characterId", "").trim(),
@@ -943,6 +991,12 @@ class FirebaseAiArtistProvider(
                         centerX = elCenterX,
                         centerY = elCenterY,
                         radius = elRadius,
+                        attachTo = elAttachTo,
+                        anchor = elAnchor,
+                        anchorOffsetX = elAnchorOffsetX,
+                        anchorOffsetY = elAnchorOffsetY,
+                        mirrorX = elMirrorX,
+                        snapToSurface = elSnapToSurface,
                     )
                 )
             }

@@ -101,9 +101,11 @@ class ExternalToolCallingArtistProvider(
             appendLine("CURRENT_STEP_GOAL: $stageInstruction")
             if (!effectiveSupportsVision) {
                 appendLine("NOTE: Vision is disabled for this model; rely strictly on STUDIO_STATE coordinates and structured feedback.")
+            } else if (canvasBitmap != null) {
+                appendLine("VISION_RULER: Single-frame views show subtle 0.2/0.4/0.6/0.8 edge ticks and faint 0.1 hairlines (AI-only overlay). Read coordinates directly off the ruler for exact placement.")
             }
             appendLine("Return ONLY a valid JSON object matching this exact schema (no markdown fences). Put ALL tool invocations in the \"tools\" array:")
-            appendLine("""{"observation":"...","critique":"...","detectedIssues":[],"correctionsNote":"","decisionNote":"","stageComplete":false,"taskFinished":false,"tools":[{"tool":"DRAW_ELEMENTS","layerName":"Hero","elements":[{"shape":"PATH","colorHex":"#16161D","brushStyle":"G_PEN","filled":false,"strokeWidth":0.012,"points":[{"x":0.3,"y":0.4},{"x":0.5,"y":0.6}]}]}]}""")
+            appendLine("""{"observation":"...","critique":"...","detectedIssues":[],"correctionsNote":"","decisionNote":"","stageComplete":false,"taskFinished":false,"tools":[{"tool":"DRAW_ELEMENTS","layerName":"Hero","elements":[{"shape":"PATH","label":"hair_clump","partId":"hair_front","colorHex":"#1E1B2E","fillHex":"#3E4C8A","gradientEndHex":"#1E2547","gradientStyle":"LINEAR","brushStyle":"G_PEN","filled":true,"isClosedPath":true,"smoothCurve":true,"tapered":true,"strokeWidth":0.005,"points":[{"x":0.42,"y":0.18,"pressure":0.55},{"x":0.50,"y":0.14,"pressure":0.9},{"x":0.58,"y":0.20,"pressure":1.0},{"x":0.55,"y":0.30,"pressure":0.75},{"x":0.48,"y":0.27,"pressure":0.5},{"x":0.43,"y":0.29,"pressure":0.35}]}]}]}""")
         }
         val vision = if (effectiveSupportsVision) canvasBitmap else null
         val raw = try {
@@ -136,6 +138,9 @@ class ExternalToolCallingArtistProvider(
             appendLine("OBJECTIVE: $objective")
             appendLine("FRAMES_SHOWN: ${frameIndices.sorted().joinToString(",") { "F${it + 1}" }}")
             appendLine("COMPONENTS: ${componentIds.joinToString(",")}")
+            if (frameIndices.size == 1) {
+                appendLine("NOTE: Subtle 0.2/0.4/0.6/0.8 edge ticks and 0.1 hairlines are an AI-only coordinate ruler; cite exact normalized [0..1] positions in suggestedFix.")
+            }
             if (geometrySummary.isNotBlank()) appendLine("GEOMETRY_SUMMARY: $geometrySummary")
             appendLine("""Return ONLY raw JSON: {"passed":true,"summary":"...","findings":[{"frameIndex":0,"componentId":"","severity":"BLOCKER|WARNING|INFO","message":"...","suggestedFix":"..."}]}""")
         }

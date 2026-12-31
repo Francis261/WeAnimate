@@ -427,6 +427,7 @@ internal fun EditorTopBar(
     onCloudSyncClick: () -> Unit = {},
     spatialGridEnabled: Boolean = false,
     onOpenSpatialGrid: (() -> Unit)? = null,
+    onOpenSmartStudio: (() -> Unit)? = null,
 ) {
     val isWide = sceneTitle != null
     var moreExpanded by remember { mutableStateOf(false) }
@@ -617,6 +618,13 @@ internal fun EditorTopBar(
                             leadingIcon = { Icon(Icons.Rounded.GridOn, contentDescription = null, tint = if (gridEnabled) BrandPink else TextSecondary) },
                             onClick = { onToggleGrid(); moreExpanded = false },
                         )
+                        if (onOpenSmartStudio != null) {
+                            DropdownMenuItem(
+                                text = { Text("Smart Studio (Objects · Animate · Light)", color = BrandPink) },
+                                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = BrandPink) },
+                                onClick = { onOpenSmartStudio(); moreExpanded = false },
+                            )
+                        }
                         if (onOpenSpatialGrid != null) {
                             DropdownMenuItem(
                                 text = { Text(if (spatialGridEnabled) "AI Spatial Grid (On)" else "AI Spatial Grid", color = if (spatialGridEnabled) BrandPink else TextPrimary) },

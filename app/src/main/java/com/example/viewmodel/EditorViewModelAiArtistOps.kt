@@ -47,6 +47,7 @@ import com.example.ai.artist.AnimationTaskManager
 import com.example.ai.artist.AnimationTaskStatus
 import com.example.ai.artist.ArtistInspectionRequest
 import com.example.ai.artist.ArtistNativeToolCall
+import com.example.ai.artist.ArtistNativeToolKind
 import com.example.ai.artist.ArtistPendingConfirmation
 import com.example.ai.artist.ArtistRoutingDecision
 import com.example.ai.artist.ArtistStage
@@ -1573,25 +1574,34 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
     val deterministicIssues = deterministicCritiques.flatMap { it.issues }
     val deterministicBlocking = deterministicIssues.filter { it.severity.isBlocking }
 
-    // Normal multi-step authoring (adding real artwork with zero errors and passing QC
-    // before claiming stageComplete=true) is forward progress, NOT a failed retry.
-    // Counting productive steps against maxAttempts=3 caused stages to halt at step 3-5!
+    // Normal multi-step authoring (adding real artwork or applying real non-destructive project
+    // mutations such as SET_BACKGROUND, CREATE_LAYER, SET_LAYER_PROPS, transforms, or tweens with
+    // zero errors and passing QC before claiming stageComplete=true) is forward progress, NOT a
+    // failed retry. Counting productive steps against maxAttempts=3 caused stages to halt at step 3-5!
+    val hasProductiveMutation = hasProductiveNonDestructiveMutation(
+        mutated = mutated,
+        toolCalls = stepResp.toolCalls,
+    )
+    val effectiveStageCompleteRequested =
+        !directorBlockedConflict && stepResp.stageComplete && !forceQualityUpgrade && !hasPendingReviewBmp
     val productiveInProgress = isProductiveInProgressStageStep(
         directorBlockedConflict = directorBlockedConflict,
-        stageCompleteRequested = stepResp.stageComplete,
+        stageCompleteRequested = stepResp.stageComplete && !hasPendingReviewBmp,
         forceQualityUpgrade = forceQualityUpgrade,
         elementsAddedCount = exec.elementsAddedCount,
         hasGeneratedMedia = hasGeneratedMedia,
         execErrorCount = exec.errors.size,
         qcPassedGate = qcReport.passedGate,
         deterministicBlockingCount = deterministicBlocking.size,
+        hasProductiveProjectMutation = hasProductiveMutation,
+        hasPendingReview = hasPendingReviewBmp,
     )
     val effectiveNextAttempts = if (productiveInProgress) curStage.attempts else nextAttempts
 
     val gate = AiQcGatePolicy.evaluateStageGate(
         stage = curStage,
         nextAttempts = effectiveNextAttempts,
-        stageCompleteRequested = !directorBlockedConflict && stepResp.stageComplete && !forceQualityUpgrade && !hasPendingReviewBmp,
+        stageCompleteRequested = effectiveStageCompleteRequested,
         mutated = mutated || hasGeneratedMedia,
         qcReport = qcReport,
         qcDocumentRevision = currentDocRevision,
@@ -1626,6 +1636,15 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
                     targetLayerId = targetLayerIdForReview,
                 )
             }
+            val reviewPropRatio = AiArtistQualityPolicy.inferCharacterProportionRatio(projectForInspect, curStage.title, nextTask.mainObjective)
+            val rulerPostBmp = if (framesForReview.size == 1) {
+                AiStudioInspector.drawVisionCoordinateRuler(
+                    source = postBmp,
+                    showProportionGuide = reviewPropRatio != null,
+                    headUnits = reviewPropRatio ?: 5.5f,
+                )
+            } else null
+            val reviewBmp = rulerPostBmp ?: postBmp
             try {
                 val geomSummary = "stage=\"${curStage.title}\" frames=${framesForReview.joinToString(",") { "F${it + 1}" }} rev=$currentDocRevision qc=${qcReport.score}"
                 visionReviewCallMade = true
@@ -1634,7 +1653,7 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
                         objective = nextTask.mainObjective,
                         frameIndices = framesForReview,
                         componentIds = listOf(curStage.id),
-                        renderedBitmap = postBmp,
+                        renderedBitmap = reviewBmp,
                         projectRevision = currentDocRevision,
                         geometrySummary = geomSummary,
                     )
@@ -1657,6 +1676,9 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
                     )
                 }
             } finally {
+                if (rulerPostBmp != null && rulerPostBmp !== postBmp) {
+                    rulerPostBmp.recycle()
+                }
                 postBmp.recycle()
             }
         } else {
@@ -1714,13 +1736,16 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
     if (deterministicBlocking.isNotEmpty()) {
         reviewApproved = false
         reviewDefectSummary = (reviewDefectSummary + deterministicBlocking.map { issue ->
-            "[${issue.severity.label}] ${issue.component}: ${issue.problem} -> ${issue.suggestedCorrection}"
+            val box = issue.formattedBounds().let { if (it.isNotEmpty()) " $it" else "" }
+            "[${issue.severity.label}] ${issue.component}$box: ${issue.problem} -> ${issue.suggestedCorrection}"
         }).distinct()
         extraObs = "Deterministic artwork gate rejected the stage:\n" +
             deterministicBlocking.joinToString("\n") { issue ->
-                "- ${issue.component} (F${issue.frameIndex + 1}): ${issue.problem} Fix: ${issue.suggestedCorrection}"
+                val box = issue.formattedBounds().let { if (it.isNotEmpty()) " $it" else "" }
+                val layerHint = if (issue.layerId.isNotBlank()) " layerId=${issue.layerId}" else ""
+                "- ${issue.component} (F${issue.frameIndex + 1}$layerHint$box): ${issue.problem} Fix: ${issue.suggestedCorrection}"
             } +
-            "\nFix ONLY the affected components; do not redraw unrelated artwork."
+            "\nFix ONLY the affected components at those exact normalized coordinates; do not redraw unrelated artwork."
     }
 
     val canAdvanceStage = canAdvanceCandidate && reviewApproved
@@ -1826,7 +1851,7 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
     }
     val opSummary = when {
         directorBlockedConflict -> "Blocked: ${directorBlockReason.ifBlank { gate.reason }}"
-        pauseForManualReview -> "Manual review required: ${extraObs.ifBlank { gate.reason }}"
+        pauseForManualReview -> formatManualReviewSummary(extraObs.ifBlank { gate.reason })
         requestedConfirm != null && pendingConfirm == null ->
             "Auto-approved (full permission): ${requestedConfirm.title}"
         pendingConfirm != null -> "Awaiting approval: ${pendingConfirm.title}"
@@ -2141,11 +2166,33 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                 )
             }
 
-            val visionBmpToSend: Bitmap? = when {
+            val rawVisionBmpToSend: Bitmap? = when {
                 pendingReviewContactBmp != null -> pendingReviewContactBmp
                 visualCtx.wasImageAttached -> visualCtx.bitmap
                 else -> null
             }
+            val shouldOverlayVisionRuler = rawVisionBmpToSend != null &&
+                pendingReviewContactBmp == null &&
+                effectiveInspect.mode in setOf(
+                    ArtistViewportMode.FULL_CANVAS,
+                    ArtistViewportMode.SINGLE_LAYER,
+                    ArtistViewportMode.ONION_SKIN,
+                    ArtistViewportMode.LINE_ART,
+                    ArtistViewportMode.COLOR_PASS,
+                    ArtistViewportMode.CHARACTER_ONLY,
+                )
+            val stepPropRatio = AiArtistQualityPolicy.inferCharacterProportionRatio(projBefore, stage.title, task.mainObjective)
+            val disposableRulerBmp: Bitmap? = if (shouldOverlayVisionRuler) {
+                rawVisionBmpToSend?.let { src ->
+                    val stamped = AiStudioInspector.drawVisionCoordinateRuler(
+                        source = src,
+                        showProportionGuide = stepPropRatio != null,
+                        headUnits = stepPropRatio ?: 5.5f,
+                    )
+                    if (stamped !== src) stamped else null
+                }
+            } else null
+            val visionBmpToSend: Bitmap? = disposableRulerBmp ?: rawVisionBmpToSend
             if (visionBmpToSend != null) {
                 AiArtistRuntime.visualImagesAttachedCount++
                 lastSentVisualSignature = visualCtx.visualSignature
@@ -2154,9 +2201,14 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             } else if (!provider.capabilities.supportsVision) {
                 AiArtistRuntime.nonVisionFallbacksCount++
             }
-            val enrichedStageGoal = if (visualCtx.structuredGeometrySummary.isNotBlank()) {
-                "${prepared.stageGoal}\n${visualCtx.structuredGeometrySummary}"
-            } else prepared.stageGoal
+            val landmarkSummary = com.example.ai.artist.AiArtistAnchorEngine.buildLandmarkPromptSummary(projBefore, frameIdx)
+            val layoutSummary = com.example.ai.artist.AiArtistSceneLayoutEngine.buildLayoutPromptSummary(projBefore, frameIdx)
+            val enrichedStageGoal = listOf(
+                prepared.stageGoal,
+                visualCtx.structuredGeometrySummary,
+                layoutSummary,
+                landmarkSummary,
+            ).filter { it.isNotBlank() }.joinToString("\n")
             pendingReviewObservation = ""
             pendingFallbackObservation = ""
 
@@ -2309,6 +2361,7 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                 delay(1500L)
                 continue
             } finally {
+                disposableRulerBmp?.recycle()
                 if (pendingReviewContactBmp != null) {
                     pendingReviewContactBmp.recycle()
                     pendingReviewContactBmp = null
@@ -2566,7 +2619,9 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             // Renewable execution accounting (Part 9).
             // The call counters were already incremented before the tools ran, so the executor
             // result - and therefore the task published below - carries them.
-            if (exec.elementsAddedCount > 0) batchProducedArtwork = true
+            if (exec.elementsAddedCount > 0 || generatedImagePath != null || generatedFramePaths.isNotEmpty()) {
+                batchProducedArtwork = true
+            }
 
             val sparseWarnings = AiArtistQualityPolicy.buildSparseDrawWarnings(
                 AiArtistQualityPolicy.detectSparseDrawCalls(stepResp.toolCalls)
@@ -2580,6 +2635,12 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
             if (forceQualityUpgrade) {
                 forcedQualityRetries++
                 pendingFallbackObservation = listOf(pendingFallbackObservation, sparseWarnings.joinToString(" ")).filter { it.isNotBlank() }.joinToString(" ")
+            }
+            val celPolishHints = AiArtistQualityPolicy.buildCelPolishHints(stepResp.toolCalls)
+            if (celPolishHints.isNotEmpty()) {
+                pendingFallbackObservation = listOf(pendingFallbackObservation, celPolishHints.joinToString(" "))
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
             }
 
             val outcome = evaluateAndRecordArtistStepOutcome(
@@ -2660,10 +2721,44 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
     }
 }
 
+private val NON_PRODUCTIVE_OR_DESTRUCTIVE_TOOLS = setOf(
+    ArtistNativeToolKind.CLEAR_LAYER,
+    ArtistNativeToolKind.DELETE_LAYER,
+    ArtistNativeToolKind.DELETE_ELEMENTS,
+    ArtistNativeToolKind.UNDO_LAST_STEP,
+    ArtistNativeToolKind.SELECT_LAYER,
+    ArtistNativeToolKind.INSPECT_CANVAS,
+    ArtistNativeToolKind.UPDATE_STAGE,
+)
+
 /**
- * Pure classification helper: a multi-step drawing turn that adds real artwork with zero errors,
- * passes QC, and has zero blocking defects before requesting `stageComplete` is forward progress
- * rather than a failed retry — so it must NOT consume the stage's `maxAttempts` retry budget.
+ * True when a step mutated the project via at least one constructive tool (e.g. SET_BACKGROUND,
+ * CREATE_LAYER, SET_LAYER_PROPS, transforms, tweens, FX, keyframes) rather than a no-op or delete.
+ */
+internal fun hasProductiveNonDestructiveMutation(
+    mutated: Boolean,
+    toolCalls: List<ArtistNativeToolCall>,
+): Boolean = mutated && toolCalls.any { it.tool !in NON_PRODUCTIVE_OR_DESTRUCTIVE_TOOLS }
+
+/**
+ * Avoids duplicating the "Manual review required:" prefix when a gate reason already includes it.
+ */
+internal fun formatManualReviewSummary(rawReason: String): String {
+    val trimmed = rawReason.trim()
+    val prefix = "Manual review required:"
+    return if (trimmed.startsWith(prefix, ignoreCase = true)) {
+        trimmed
+    } else {
+        "$prefix $trimmed"
+    }
+}
+
+/**
+ * Pure classification helper: a multi-step drawing turn that adds real artwork, applies a real
+ * non-destructive project mutation (e.g. SET_BACKGROUND, CREATE_LAYER, SET_LAYER_PROPS), generates
+ * media, or completes a bounded video review with zero errors, passing QC, and zero blocking
+ * defects before requesting `stageComplete` is forward progress rather than a failed retry — so it
+ * must NOT consume the stage's `maxAttempts` retry budget.
  */
 internal fun isProductiveInProgressStageStep(
     directorBlockedConflict: Boolean,
@@ -2674,11 +2769,13 @@ internal fun isProductiveInProgressStageStep(
     execErrorCount: Int,
     qcPassedGate: Boolean,
     deterministicBlockingCount: Int,
+    hasProductiveProjectMutation: Boolean = false,
+    hasPendingReview: Boolean = false,
 ): Boolean =
     !directorBlockedConflict &&
         !stageCompleteRequested &&
         !forceQualityUpgrade &&
-        (elementsAddedCount > 0 || hasGeneratedMedia) &&
+        (elementsAddedCount > 0 || hasGeneratedMedia || hasProductiveProjectMutation || hasPendingReview) &&
         execErrorCount == 0 &&
         qcPassedGate &&
         deterministicBlockingCount == 0

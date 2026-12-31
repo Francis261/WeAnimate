@@ -225,6 +225,7 @@ data class EditorUiState(
     val showRigOverlay: Boolean = false,
     val spatialGridOverlay: com.example.ai.artist.spatial.SpatialGridOverlayConfig = com.example.ai.artist.spatial.SpatialGridOverlayConfig(),
     val showSpatialGridSheet: Boolean = false,
+    val showSmartStudioSheet: Boolean = false,
     val paletteSets: List<PaletteSet> = emptyList(),
     // Wave 8 fields
     val showFinishingDialog: Boolean = false,
@@ -5835,6 +5836,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(spatialGridOverlay = it.spatialGridOverlay.copy(enabled = !it.spatialGridOverlay.enabled)) }
     fun setShowSpatialGridSheet(show: Boolean) =
         _uiState.update { it.copy(showSpatialGridSheet = show) }
+    fun setShowSmartStudioSheet(show: Boolean) =
+        _uiState.update { it.copy(showSmartStudioSheet = show) }
     fun toggleMiniPreview() = _uiState.update { it.copy(showMiniPreview = !it.showMiniPreview) }
     fun toggleLiveMirror() = _uiState.update { it.copy(showLiveMirror = !it.showLiveMirror) }
     fun toggleRadialMenu() = _uiState.update { it.copy(showRadialMenu = !it.showRadialMenu) }

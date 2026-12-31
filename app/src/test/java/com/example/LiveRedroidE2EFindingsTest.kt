@@ -13,6 +13,8 @@ import com.example.ai.artist.AiArtistExecutionPolicy
 import com.example.ai.artist.AiArtistWorkingMemory
 import com.example.ai.artist.AiQcGatePolicy
 import com.example.ai.artist.AnimationTaskManager
+import com.example.ai.artist.ArtistNativeToolCall
+import com.example.ai.artist.ArtistNativeToolKind
 import com.example.ai.artist.ArtistStage
 import com.example.ai.artist.ArtistStageStatus
 import com.example.ai.artist.ArtistTaskState
@@ -214,6 +216,144 @@ class LiveRedroidE2EFindingsTest {
                 qcPassedGate = true,
                 deterministicBlockingCount = 0,
             ),
+        )
+    }
+
+    @Test
+    fun stageSetupSequenceWithBackgroundAndLayerPropsDoesNotHaltAtStepFour() {
+        val st = stage(maxAttempts = 3)
+        val highQc = AnimationQcReport(
+            score = 96,
+            passedGate = true,
+            findings = emptyList(),
+            activeAnnotationCount = 0,
+            motionIssueCount = 0,
+            rigErrorCount = 0,
+        )
+        data class StepSpec(
+            val tool: ArtistNativeToolKind,
+            val mutated: Boolean,
+            val elementsAdded: Int = 0,
+            val hasPendingReview: Boolean = false,
+            val stageComplete: Boolean = false,
+        )
+        val steps = listOf(
+            StepSpec(ArtistNativeToolKind.CREATE_LAYER, mutated = true),
+            StepSpec(ArtistNativeToolKind.SET_LAYER_PROPS, mutated = true),
+            StepSpec(ArtistNativeToolKind.SET_BACKGROUND, mutated = true),
+            StepSpec(ArtistNativeToolKind.DRAW_ELEMENTS, mutated = true, elementsAdded = 4),
+            StepSpec(ArtistNativeToolKind.DRAW_ELEMENTS, mutated = true, elementsAdded = 4),
+            StepSpec(ArtistNativeToolKind.INSPECT_CANVAS, mutated = false, hasPendingReview = true, stageComplete = true),
+        )
+        var attempts = 0
+        steps.forEachIndexed { idx, spec ->
+            val productiveMutation = com.example.viewmodel.hasProductiveNonDestructiveMutation(
+                mutated = spec.mutated,
+                toolCalls = listOf(ArtistNativeToolCall(tool = spec.tool)),
+            )
+            val productive = com.example.viewmodel.isProductiveInProgressStageStep(
+                directorBlockedConflict = false,
+                stageCompleteRequested = spec.stageComplete && !spec.hasPendingReview,
+                forceQualityUpgrade = false,
+                elementsAddedCount = spec.elementsAdded,
+                hasGeneratedMedia = false,
+                execErrorCount = 0,
+                qcPassedGate = highQc.passedGate,
+                deterministicBlockingCount = 0,
+                hasProductiveProjectMutation = productiveMutation,
+                hasPendingReview = spec.hasPendingReview,
+            )
+            assertTrue("Step ${idx + 1} (${spec.tool}) must count as forward progress", productive)
+            val nextAttempts = if (productive) attempts else attempts + 1
+            val decision = AiQcGatePolicy.evaluateStageGate(
+                stage = st,
+                nextAttempts = nextAttempts,
+                stageCompleteRequested = spec.stageComplete && !spec.hasPendingReview,
+                mutated = spec.mutated,
+                qcReport = highQc,
+                qcDocumentRevision = idx.toLong() + 1L,
+                currentDocumentRevision = idx.toLong() + 1L,
+            )
+            assertFalse("Step ${idx + 1} must not pause for manual review", decision.requireManualReview)
+            assertEquals(ArtistStageStatus.IN_PROGRESS, decision.nextStatus)
+            attempts = nextAttempts
+        }
+        assertEquals(0, attempts)
+
+        val finish = AiQcGatePolicy.evaluateStageGate(
+            stage = st,
+            nextAttempts = attempts + 1,
+            stageCompleteRequested = true,
+            mutated = true,
+            qcReport = highQc,
+            qcDocumentRevision = 7L,
+            currentDocumentRevision = 7L,
+        )
+        assertTrue("Final stage completion must advance cleanly", finish.canAdvance)
+        assertEquals(ArtistStageStatus.COMPLETED, finish.nextStatus)
+    }
+
+    @Test
+    fun nonConstructiveMutationsAndRepeatedNoOpsStillConsumeRetryBudget() {
+        val nonConstructive = listOf(
+            ArtistNativeToolKind.CLEAR_LAYER,
+            ArtistNativeToolKind.DELETE_LAYER,
+            ArtistNativeToolKind.DELETE_ELEMENTS,
+            ArtistNativeToolKind.UNDO_LAST_STEP,
+            ArtistNativeToolKind.SELECT_LAYER,
+            ArtistNativeToolKind.INSPECT_CANVAS,
+            ArtistNativeToolKind.UPDATE_STAGE,
+        )
+        nonConstructive.forEach { kind ->
+            assertFalse(
+                "$kind must not bypass retry budget even when project changed",
+                com.example.viewmodel.hasProductiveNonDestructiveMutation(
+                    mutated = true,
+                    toolCalls = listOf(ArtistNativeToolCall(tool = kind)),
+                ),
+            )
+        }
+        // Repeated identical SET_BACKGROUND is a no-op (mutated == false) and must consume retry budget.
+        assertFalse(
+            com.example.viewmodel.hasProductiveNonDestructiveMutation(
+                mutated = false,
+                toolCalls = listOf(ArtistNativeToolCall(tool = ArtistNativeToolKind.SET_BACKGROUND)),
+            ),
+        )
+        val st = stage(maxAttempts = 3)
+        var attempts = 0
+        var lastDecision = AiQcGatePolicy.evaluateStageGate(st, 0, false, false, cleanQc, 1L, 1L)
+        repeat(3) {
+            val productive = com.example.viewmodel.isProductiveInProgressStageStep(
+                directorBlockedConflict = false,
+                stageCompleteRequested = false,
+                forceQualityUpgrade = false,
+                elementsAddedCount = 0,
+                hasGeneratedMedia = false,
+                execErrorCount = 0,
+                qcPassedGate = true,
+                deterministicBlockingCount = 0,
+                hasProductiveProjectMutation = false,
+            )
+            assertFalse(productive)
+            attempts += 1
+            lastDecision = AiQcGatePolicy.evaluateStageGate(st, attempts, false, false, cleanQc, 1L, 1L)
+        }
+        assertTrue("3 repeated no-ops must still stop for manual review", lastDecision.requireManualReview)
+        assertEquals(ArtistStageStatus.NEEDS_MANUAL_REVIEW, lastDecision.nextStatus)
+    }
+
+    @Test
+    fun formatManualReviewSummary_doesNotDuplicatePrefix() {
+        val alreadyPrefixed =
+            "Manual review required: retry limit (3) reached while the stage was still incomplete (QC 96/100)."
+        assertEquals(
+            alreadyPrefixed,
+            com.example.viewmodel.formatManualReviewSummary(alreadyPrefixed),
+        )
+        assertEquals(
+            "Manual review required: Target layer missing.",
+            com.example.viewmodel.formatManualReviewSummary("Target layer missing."),
         )
     }
 

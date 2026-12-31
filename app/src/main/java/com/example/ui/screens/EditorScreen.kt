@@ -358,6 +358,10 @@ import com.example.ui.components.WideInspectorTab
 import com.example.ui.components.WideLeftToolSidebar
 import com.example.ui.components.WideRightInspectorSidebar
 import com.example.ui.components.classifyFormFactor
+import com.example.viewmodel.applySmartMotionToLayer
+import com.example.viewmodel.applyUnifiedSceneLighting
+import com.example.viewmodel.clearUnifiedSceneLighting
+import com.example.viewmodel.insertSmartBlueprint
 import com.example.ui.components.findActivity
 import com.example.ui.components.loadQuickToolDockEdge
 import com.example.ui.components.saveQuickToolDockEdge
@@ -969,6 +973,7 @@ fun EditorScreen(
                     onCloudSyncClick = { viewModel.setShowCloudBackupSheet(true) },
                     spatialGridEnabled = state.spatialGridOverlay.enabled,
                     onOpenSpatialGrid = { viewModel.setShowSpatialGridSheet(true) },
+                    onOpenSmartStudio = { viewModel.setShowSmartStudioSheet(true) },
                 )
             }
 
@@ -3214,6 +3219,7 @@ fun EditorScreen(
                     )
                     "rail_drawing_controller" -> vdcManager.showSelectorSheet = true
                     "cat_ai" -> viewModel.setShowAiStudioDialog(true)
+                    "smart_studio" -> viewModel.setShowSmartStudioSheet(true)
                     "top_grid" -> viewModel.toggleGrid()
                     "spatial_grid" -> viewModel.setShowSpatialGridSheet(true)
                     "top_flip" -> viewModel.toggleFlipHorizontal()
@@ -3323,6 +3329,39 @@ private fun EditorSpatialAndRigDialogs(
             config = state.spatialGridOverlay,
             onUpdate = viewModel::updateSpatialGridOverlay,
             onDismiss = { viewModel.setShowSpatialGridSheet(false) },
+        )
+    }
+    if (state.showSmartStudioSheet && project != null) {
+        com.example.ui.components.SmartStudioSheet(
+            layers = project.layers,
+            activeLayerIndex = state.activeLayerIndex,
+            frameCount = project.frameCount,
+            onInsertBlueprint = { preset, hex, rel, relTo, depth, snap, avoid, scale ->
+                viewModel.insertSmartBlueprint(
+                    preset = preset,
+                    primaryHex = hex,
+                    placeRelation = rel,
+                    relativeTo = relTo,
+                    depthPlane = depth,
+                    snapToSurface = snap,
+                    avoidOverlap = avoid,
+                    scale = scale,
+                )
+            },
+            onAnimateLayer = { layerId, preset, intensity, cycles, allFrames ->
+                viewModel.applySmartMotionToLayer(
+                    layerId = layerId,
+                    preset = preset,
+                    intensity = intensity,
+                    cycles = cycles,
+                    allFrames = allFrames,
+                )
+            },
+            onApplyLighting = { preset, intensity, angleDeg ->
+                viewModel.applyUnifiedSceneLighting(preset, intensity, angleDeg)
+            },
+            onClearLighting = { viewModel.clearUnifiedSceneLighting() },
+            onDismiss = { viewModel.setShowSmartStudioSheet(false) },
         )
     }
     if (state.showBeatSyncDialog && project != null) {

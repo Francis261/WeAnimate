@@ -172,8 +172,14 @@ object BrushEngine {
     ) {
         val style = el.brushStyle
         val flowMul = el.brushTuning?.clamped()?.flow ?: 1f
+        val colorAlpha = ((el.colorArgb ushr 24) and 0xFFL).toInt()
         paint.color = el.colorArgb.toInt()
-        paint.alpha = (el.opacity.coerceIn(0f, 1f) * styleAlpha(style) * flowMul * 255f).toInt().coerceIn(8, 255)
+        paint.alpha = if (colorAlpha == 0) {
+            0
+        } else {
+            ((colorAlpha / 255f) * el.opacity.coerceIn(0f, 1f) * styleAlpha(style) * flowMul * 255f)
+                .toInt().coerceIn(8, 255)
+        }
         paint.strokeWidth = (strokePx * styleWidthMultiplier(style)).coerceAtLeast(1.1f)
         paint.strokeCap = when (style) {
             BrushStyle.MARKER, BrushStyle.FLAT_MARKER, BrushStyle.HIGHLIGHTER,

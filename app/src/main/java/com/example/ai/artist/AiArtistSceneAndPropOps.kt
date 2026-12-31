@@ -195,6 +195,173 @@ internal object AiArtistSceneAndPropOps {
             true
         }
 
+        ArtistNativeToolKind.PLACE_OBJECT_BLUEPRINT -> {
+            val rawPreset = call.preset.ifBlank { call.assetName.ifBlank { call.layerName.ifBlank { "ANIME_BUST" } } }
+            val landmarks = AiArtistAnchorEngine.collectLandmarks(ctx.project, fi)
+            var cx = call.centerX ?: if (call.cameraCenterX != 0.5f) call.cameraCenterX else 0.50f
+            var cy = call.centerY ?: if (call.cameraCenterY != 0.5f) call.cameraCenterY else 0.54f
+            if (call.attachTo.isNotBlank()) {
+                AiArtistAnchorEngine.findLandmark(call.attachTo, landmarks)?.let { parent ->
+                    val target = AiArtistAnchorEngine.resolveAnchorPoint(call.anchor, parent.bounds)
+                    cx = target.x
+                    cy = target.y
+                }
+            }
+            val bpScale = if (call.scaleX != 1f) call.scaleX else 1.0f
+            val bp = AiStudioBlueprintEngine.generateBlueprint(
+                presetRaw = rawPreset,
+                centerX = cx,
+                centerY = cy,
+                scale = bpScale,
+                aspectRatio = ctx.project.aspectRatio,
+                primaryHex = call.colorHex,
+                secondaryHex = call.secondaryHex,
+                accentHex = call.gradientBottomHex,
+                skinHex = call.skinHex,
+                hairHex = call.hairHex,
+                eyeHex = call.eyeHex,
+                outfitHex = call.outfitHex,
+                features = (call.features + listOfNotNull(call.hairstyle.takeIf { it.isNotBlank() }, call.reason.takeIf { it.isNotBlank() })).joinToString(" "),
+            )
+            val layerName = call.layerName.ifBlank { bp.displayName }.take(28)
+            val staged = if (call.attachTo.isBlank()) {
+                AiArtistSceneLayoutEngine.stageElements(
+                    elements = bp.elements,
+                    project = ctx.project,
+                    frameIndex = fi,
+                    layerName = layerName,
+                    existingLayerId = call.layerId,
+                    placeRelation = call.placeRelation,
+                    relativeTo = call.relativeTo,
+                    depthPlaneRaw = call.depthPlane,
+                    spacingRaw = call.spacing,
+                    snapToSurface = call.snapToSurface || call.anchor.equals("ON_SURFACE", true) || call.anchor.equals("GROUND", true),
+                    avoidOverlap = call.avoidOverlap,
+                    allowOverlap = call.allowOverlap,
+                    isSkyHint = bp.preset == "CLOUD" || bp.preset == "BIRD",
+                )
+            } else {
+                // Attached blueprints (e.g., lantern mounted on house edge) stay locked to their anchor
+                var attachedEls = bp.elements
+                if (call.snapToSurface || call.anchor.equals("ON_SURFACE", true) || call.anchor.equals("GROUND", true)) {
+                    AiArtistSceneLayoutEngine.unionBounds(attachedEls)?.let { uBox ->
+                        AiArtistAnchorEngine.findNearestSurfaceY(uBox, landmarks)?.let { surfY ->
+                            attachedEls = AiArtistSceneLayoutEngine.translateElements(attachedEls, 0f, surfY - uBox.maxY)
+                        }
+                    }
+                }
+                AiArtistSceneLayoutEngine.StagedResult(attachedEls, AiArtistSceneLayoutEngine.unionBounds(attachedEls), 1f, false, false)
+            }
+            val finalEls = staged.elements
+            val targetIdx = ctx.findOrCreateLayer(
+                name = layerName,
+                role = call.layerRole.ifBlank { if (bp.isStatic) "DETAILS" else "CHARACTER" },
+                layerId = call.layerId,
+                purpose = call.layerPurpose.ifBlank { if (bp.isStatic) "PROP" else "CHARACTER" },
+                characterOrObject = call.characterId.ifBlank { layerName },
+                taskId = call.taskId,
+                allowIndependentCreate = call.layerName.isNotBlank(),
+            )
+            val targetLayer = ctx.project.layers[targetIdx]
+            if (targetLayer.isLocked) {
+                ctx.errors.add("PLACE_OBJECT_BLUEPRINT skipped — \"${targetLayer.name}\" is locked")
+            } else {
+                val frames = targetLayer.frames.toMutableList()
+                while (frames.size < ctx.project.frameCount) frames.add(FrameData())
+                val spanAll = call.applyToAllFrames || bp.isStatic
+                val targetFrames = if (spanAll) frames.indices.toList() else listOf(fi)
+                val addedIds = mutableListOf<String>()
+                targetFrames.forEach { tIdx ->
+                    val els = if (targetFrames.size == 1) finalEls else finalEls.map { it.copy(id = UUID.randomUUID().toString()) }
+                    addedIds.addAll(els.map { it.id })
+                    frames[tIdx] = frames[tIdx].copy(elements = frames[tIdx].elements + els)
+                }
+                val updated = targetLayer.copy(frames = frames)
+                ctx.replaceLayer(targetIdx, updated)
+                val finalIdx = staged.zOrderRefLayerId?.let { refId ->
+                    val reordered = AiArtistSceneLayoutEngine.reorderLayerRelative(
+                        layers = ctx.project.layers,
+                        movingLayerId = updated.id,
+                        refLayerId = refId,
+                        insertBelow = staged.insertBelowRef,
+                    )
+                    ctx.project = ctx.project.copy(layers = reordered)
+                    reordered.indexOfFirst { it.id == updated.id }.takeIf { it >= 0 } ?: targetIdx
+                } ?: targetIdx
+                ctx.activeLayerIdx = finalIdx
+                ctx.elementsAdded += finalEls.size
+                ctx.createdElementIds.addAll(addedIds)
+                ctx.affectedLayerIds.add(updated.id)
+                ctx.affectedFrameIndices.addAll(targetFrames)
+                ctx.task = ctx.task.copy(aiAuthoredElementIds = ctx.task.aiAuthoredElementIds + addedIds)
+                ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, updated, targetFrames, ctx.project.frameCount, call.taskId)
+                val stageTag = staged.summaryNote.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+                ctx.applied.add("Placed blueprint \"$layerName\" (${bp.preset}, ${finalEls.size} editable parts × ${targetFrames.size}F$stageTag)")
+            }
+            true
+        }
+
+        ArtistNativeToolKind.ANIMATE_PARTS -> {
+            val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
+            val targetLayer = ctx.project.layers.getOrNull(idx)
+            if (targetLayer == null) {
+                ctx.errors.add("ANIMATE_PARTS skipped — no matching layer \"${call.layerName}\"")
+            } else if (targetLayer.isLocked) {
+                ctx.errors.add("ANIMATE_PARTS skipped — \"${targetLayer.name}\" is locked")
+            } else {
+                val presetRaw = call.motion.ifBlank { call.preset }
+                val preset = com.example.engine.SmartMotionPreset.fromToken(presetRaw)
+                    ?: com.example.engine.SmartPartMotionEngine.suggestPresetsForLayer(targetLayer, fi).first()
+                val maxF = (ctx.project.frameCount - 1).coerceAtLeast(0)
+                val fromF = if (call.frameIndex >= 0) call.frameIndex.coerceIn(0, maxF) else 0
+                val toF = if (call.endFrameIndex >= 0) call.endFrameIndex.coerceIn(fromF, maxF) else maxF
+                val animated = com.example.engine.SmartPartMotionEngine.animateLayer(
+                    layer = targetLayer,
+                    preset = preset,
+                    startFrame = fromF,
+                    endFrame = toF,
+                    totalFrames = ctx.project.frameCount,
+                    aspectRatio = ctx.project.aspectRatio,
+                    intensity = if (call.intensity > 0f) call.intensity else 1.0f,
+                    cycles = call.motionCycles,
+                    travelX = call.motionTravelX,
+                    sourceFrame = fi.coerceIn(0, maxF),
+                )
+                ctx.replaceLayer(idx, animated)
+                ctx.activeLayerIdx = idx
+                ctx.affectedLayerIds.add(animated.id)
+                ctx.affectedFrameIndices.addAll(fromF..toF)
+                ctx.task = AnimationTaskManager.recordFrameWork(ctx.task, animated, fromF..toF, ctx.project.frameCount, call.taskId)
+                ctx.applied.add("Animated \"${animated.name}\" with ${preset.displayName} (F${fromF + 1}..F${toF + 1})")
+            }
+            true
+        }
+
+        ArtistNativeToolKind.SET_SCENE_LIGHTING -> {
+            val presetToken = call.preset.ifBlank { call.motion.ifBlank { "GOLDEN_SUNSET" } }
+            val preset = com.example.engine.SceneLightingPreset.fromToken(presetToken)
+                ?: com.example.engine.SceneLightingPreset.GOLDEN_SUNSET
+            val maxF = (ctx.project.frameCount - 1).coerceAtLeast(0)
+            val targetFrames = if (call.applyToAllFrames || (call.frameIndex < 0 && call.endFrameIndex < 0)) {
+                (0..maxF).toList()
+            } else {
+                val fromF = if (call.frameIndex >= 0) call.frameIndex.coerceIn(0, maxF) else fi
+                val toF = if (call.endFrameIndex >= 0) call.endFrameIndex.coerceIn(fromF, maxF) else fromF
+                (fromF..toF).toList()
+            }
+            ctx.project = com.example.engine.SceneLightingEngine.applySceneLighting(
+                project = ctx.project,
+                preset = preset,
+                intensity = if (call.intensity > 0f) call.intensity else preset.defaultIntensity,
+                customAngleDeg = call.lightAngleDeg,
+                targetFrames = targetFrames,
+                onlyLayerName = call.layerName,
+            )
+            ctx.affectedFrameIndices.addAll(targetFrames)
+            ctx.applied.add("Applied unified ${preset.displayName} lighting across ${targetFrames.size} frame(s)")
+            true
+        }
+
         ArtistNativeToolKind.TRANSFORM_LAYER_FRAMES -> {
             val idx = ctx.resolveLayerIndex(call.layerName, call.layerId, call.layerPurpose, call.layerRole, call.characterId)
             val targetLayer = ctx.project.layers.getOrNull(idx)

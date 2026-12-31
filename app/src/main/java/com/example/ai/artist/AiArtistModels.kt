@@ -262,6 +262,9 @@ enum class ArtistNativeToolKind {
     // Scene, Backdrop, Prop, Production, Review & Media
     PAINT_ANIME_BACKDROP,
     PLACE_STUDIO_PROP,
+    PLACE_OBJECT_BLUEPRINT,
+    ANIMATE_PARTS,
+    SET_SCENE_LIGHTING,
     TRANSFORM_LAYER_FRAMES,
     CREATE_PRODUCTION,
     RENAME_LAYER,
@@ -348,6 +351,13 @@ data class ArtistElementSpec(
     val centerX: Float? = null,
     val centerY: Float? = null,
     val radius: Float? = null,
+    // General-purpose landmark attachment, mirror symmetry & surface snapping (characters & objects!)
+    val attachTo: String = "",
+    val anchor: String = "",
+    val anchorOffsetX: Float = 0f,
+    val anchorOffsetY: Float = 0f,
+    val mirrorX: Boolean = false,
+    val snapToSurface: Boolean = false,
 )
 
 data class ArtistFxSpec(
@@ -554,6 +564,22 @@ data class ArtistNativeToolCall(
     val centerX: Float? = null,
     val centerY: Float? = null,
     val radius: Float? = null,
+    // Tool-level defaults inherited by child DRAW_ELEMENTS specs
+    val attachTo: String = "",
+    val anchor: String = "",
+    val mirrorX: Boolean = false,
+    val snapToSurface: Boolean = false,
+    // Relative scene composition, depth scaling, and collision-free overlap avoidance
+    val placeRelation: String = "",
+    val relativeTo: String = "",
+    val depthPlane: String = "",
+    val spacing: Float = 0.035f,
+    val avoidOverlap: Boolean = true,
+    val allowOverlap: Boolean = false,
+    // Smart part motion & unified scene lighting parameters
+    val motionCycles: Float = 1.0f,
+    val motionTravelX: Float = 0f,
+    val lightAngleDeg: Float? = null,
 )
 
 data class ArtistPlanResponse(

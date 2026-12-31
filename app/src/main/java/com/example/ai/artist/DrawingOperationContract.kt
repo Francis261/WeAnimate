@@ -142,6 +142,7 @@ object DrawingOpValidator {
                     fallbackRegionCells = call.regionCells,
                     fallbackCenterX = call.centerX,
                     fallbackCenterY = call.centerY,
+                    fallbackAttachTo = call.attachTo,
                 )
                 errors.addAll(elCheck.errors)
                 warnings.addAll(elCheck.warnings)
@@ -166,6 +167,7 @@ object DrawingOpValidator {
         fallbackRegionCells: List<Int> = emptyList(),
         fallbackCenterX: Float? = null,
         fallbackCenterY: Float? = null,
+        fallbackAttachTo: String = "",
     ): ValidationOutcome {
         val errors = mutableListOf<String>()
         val warnings = mutableListOf<String>()
@@ -184,7 +186,8 @@ object DrawingOpValidator {
         val effCells = spec.regionCells.ifEmpty { fallbackRegionCells }
         val effCenterX = if (spec.centerX == null && spec.centerY == null) fallbackCenterX else spec.centerX
         val effCenterY = if (spec.centerX == null && spec.centerY == null) fallbackCenterY else spec.centerY
-        val hasSpatialAnchor = effCells.isNotEmpty() || (effCenterX != null && effCenterY != null)
+        val effAttachTo = spec.attachTo.ifBlank { fallbackAttachTo }
+        val hasSpatialAnchor = effCells.isNotEmpty() || (effCenterX != null && effCenterY != null) || effAttachTo.isNotBlank()
         if (hasElPartialCenter) {
             errors.add("Element[$index] must provide both centerX and centerY together.")
         } else if (spec.regionCells.isNotEmpty() || spec.centerX != null || spec.centerY != null) {
@@ -202,7 +205,7 @@ object DrawingOpValidator {
         }
 
         if (spec.points.isEmpty() && !hasSpatialAnchor) {
-            errors.add("Element[$index] has no points (or spatial regionCells/center).")
+            errors.add("Element[$index] has no points (or spatial regionCells/center/attachTo).")
             return ValidationOutcome(false, errors, warnings)
         }
         if (spec.points.size > MAX_POINTS_PER_ELEMENT) {
