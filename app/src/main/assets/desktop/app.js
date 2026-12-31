@@ -247,6 +247,13 @@
 
       if (msg.type === "event") {
         if (msg.event === "state.updated" && msg.data) {
+          const prevProjId = runtime.editorState?.project?.id;
+          const nextProjId = msg.data?.project?.id;
+          const prevRev = typeof runtime.editorState?.revision === "number" ? runtime.editorState.revision : -1;
+          const nextRev = typeof msg.data?.revision === "number" ? msg.data.revision : -1;
+          if (prevProjId && nextProjId && prevProjId === nextProjId && nextRev >= 0 && nextRev < prevRev) {
+            return; // Ignore stale out-of-order snapshot
+          }
           runtime.editorState = msg.data;
           renderAllUi();
         } else if (msg.event === "session.revoked") {
@@ -268,6 +275,10 @@
 
     ws.onclose = () => {
       if (runtime.ws === ws) runtime.ws = null;
+      for (const [id, entry] of runtime.pending.entries()) {
+        entry.reject(new Error("Connection closed before command completed."));
+        runtime.pending.delete(id);
+      }
       if (runtime.manualDisconnect) return;
       if (!runtime.token) {
         setConnState("pairing");

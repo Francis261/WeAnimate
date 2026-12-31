@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 /**
@@ -28,10 +30,13 @@ object DesktopConnectManager {
     private var attachedEditorVm: EditorViewModel? = null
     private var openProjectHandler: ((String) -> Unit)? = null
 
+    private val lifecycleMutex = Mutex()
     private var observeJob: Job? = null
     private var pushJob: Job? = null
+    private var lastPushedProjectId: String? = null
     private var lastPushedRevision: Int = -1
     private var lastPushedFrame: Int = -1
+    private var lastPushedLayer: Int = -1
     private var lastPushedPlaying: Boolean = false
     private var lastPushedAiRunning: Boolean = false
 
@@ -50,6 +55,7 @@ object DesktopConnectManager {
         )
     }
 
+    @Volatile
     private var server: DesktopConnectServer? = null
 
     private val _status = MutableStateFlow(DesktopServerStatus())
@@ -94,9 +100,11 @@ object DesktopConnectManager {
         val wasRunning = _status.value.state == DesktopServerState.RUNNING
         if (wasRunning) {
             scope.launch(Dispatchers.IO) {
-                server?.stop()
-                server = null
-                startServerInternal(DesktopProtocol.DEFAULT_PORT)
+                lifecycleMutex.withLock {
+                    server?.stop()
+                    server = null
+                    startServerInternal(DesktopProtocol.DEFAULT_PORT)
+                }
             }
         } else {
             refreshStatus()
@@ -116,7 +124,9 @@ object DesktopConnectManager {
         val ctx = appContext ?: return
         if (repository == null) repository = AnimationRepository(ctx)
         scope.launch(Dispatchers.IO) {
-            startServerInternal(preferredPort)
+            lifecycleMutex.withLock {
+                startServerInternal(preferredPort)
+            }
         }
     }
 
@@ -142,10 +152,12 @@ object DesktopConnectManager {
         pushJob?.cancel()
         val ctx = appContext
         scope.launch(Dispatchers.IO) {
-            server?.stop()
-            server = null
-            if (ctx != null) DesktopConnectService.stop(ctx)
-            refreshStatus()
+            lifecycleMutex.withLock {
+                server?.stop()
+                server = null
+                if (ctx != null) DesktopConnectService.stop(ctx)
+                refreshStatus()
+            }
         }
     }
 
@@ -193,13 +205,18 @@ object DesktopConnectManager {
             vm.uiState.collect { st ->
                 val srv = server ?: return@collect
                 if (!srv.hasAuthenticatedClients()) return@collect
+                val pid = st.project?.id
                 val needFrameRender =
-                    st.revision != lastPushedRevision ||
+                    pid != lastPushedProjectId ||
+                        st.revision != lastPushedRevision ||
                         st.currentFrameIndex != lastPushedFrame ||
+                        st.activeLayerIndex != lastPushedLayer ||
                         st.isPlaying != lastPushedPlaying
                 val aiChanged = st.aiArtistState.isRunning != lastPushedAiRunning
+                lastPushedProjectId = pid
                 lastPushedRevision = st.revision
                 lastPushedFrame = st.currentFrameIndex
+                lastPushedLayer = st.activeLayerIndex
                 lastPushedPlaying = st.isPlaying
                 lastPushedAiRunning = st.aiArtistState.isRunning
 

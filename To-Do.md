@@ -1265,3 +1265,23 @@ Implemented recommendations 2, 3, 4, and 5 following Desktop Connect v1 (zero ne
   - Desktop browser UX accepting the ephemeral self-signed HTTPS certificate over LAN Wi-Fi.
   - Physical Wi-Fi/hotspot reconnect flow and sustained FX/Rig/Audio editing latency in a real desktop browser.
   - Live cloud LLM requests triggered from the desktop AI Artist tab.
+
+### 2026-12-30 — Desktop Connect Final Bug Fixes, Security Hardening & CI Verification
+- **Root causes fixed:**
+  - `project.save` acknowledged success immediately before asynchronous persistence finished, and `EditorViewModel` lacked save serialization (risking stale overwrites across autosave, manual save, and close-and-save).
+  - `canvas.fill_tap` and `canvas.pick_color` were fire-and-forget (`viewModelScope.launch`), swallowing locked-layer/errors and returning the stale prior brush color.
+  - `DesktopConnectServer.stop()` did not force-close active sockets, allowing blocked WebSocket reader threads to stall shutdown.
+  - `DesktopSecurityManager` `opId` dedup cache was global instead of session-scoped, lacked concurrent in-flight dedup, lacked a `MAX_ACTIVE_SESSIONS` cap, allowed unbounded rate-bucket maps, and accepted non-HTTP origins (e.g. `ftp://`).
+  - `DesktopConnectManager.startObservingEditor` did not track `projectId` or `activeLayerIndex`, so switching between two projects at revision `0` skipped pushing a new frame render.
+  - `audio.set_volume` and `layer.set_opacity` needed `NaN`/`Infinity` checks before `.coerceIn(0f, 1f)`, and `audio.set_volume` now validates volume finiteness before checking whether an audio track exists.
+  - Both reported symbols (`EditorViewModel.saveCurrentProjectNow` and `EditorViewModel.addDesktopUploadedImageLayer`) exist and compile cleanly with public visibility.
+- **Files updated/added:** `AnimationRepository.kt`, `EditorViewModel.kt`, `DesktopProtocol.kt`, `DesktopSecurityManager.kt`, `DesktopConnectManager.kt`, `DesktopConnectServer.kt`, `DesktopEditorBridge.kt`, `assets/desktop/app.js`, `.github/workflows/android-ci.yml`, `DesktopConnectTest.kt`, `DesktopEditorBridgeRobolectricTest.kt`.
+- **Verification results:**
+  - Focused Desktop Connect tests (`./gradlew :app:testDebugUnitTest --tests "com.example.DesktopConnectTest" --tests "com.example.DesktopEditorBridgeRobolectricTest" --console=plain`): **PASSED** — `DesktopConnectTest` (`tests=11 failures=0 errors=0 skipped=0`), `DesktopEditorBridgeRobolectricTest` (`tests=7 failures=0 errors=0 skipped=0`).
+  - Full unit test suite (`./gradlew :app:testDebugUnitTest --console=plain`): **PASSED** — `FILES=64 TOTAL=484 PASSED=480 FAILED=0 ERRORS=0 SKIPPED=4`.
+  - Debug APK build (`./gradlew :app:assembleDebug --console=plain`): **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` (39 MB).
+  - Security grep across `desktop/`, `assets/desktop/`, `ui/desktop/`, and `.github/workflows/android-ci.yml`: **CLEAN**.
+- **Unverified (environment limits):**
+  - GitHub Actions workflow `.github/workflows/android-ci.yml` was not executed remotely (`gh` CLI unavailable and workspace is not a git repository).
+  - Physical Android device LAN Wi-Fi/hotspot reconnect, screen-off foreground service keep-alive, notification Stop action, real browser self-signed TLS acceptance, and live cloud AI Artist runs remain untested.
+

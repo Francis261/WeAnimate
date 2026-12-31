@@ -122,6 +122,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -358,6 +360,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     internal var copiedElements: List<StrokeElement> = emptyList()
     private var playbackJob: Job? = null
     private var autoSaveJob: Job? = null
+    private val projectSaveMutex = Mutex()
+    @Volatile
+    private var lastSavedProjectKey: String? = null
+    @Volatile
+    private var lastSavedRevision: Int = -1
+    internal var projectSaveExecutorOverride: (suspend (ProjectData, Boolean) -> Unit)? = null
     private var openProjectJob: Job? = null
     private var currentProjectId: String? = null
 
@@ -556,8 +564,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
-            val snapshot = if (project.scenes.isEmpty()) project else project.copy(scenes = project.normalizedScenes())
-            repository.saveProject(snapshot, generateThumbnail = true)
+            runCatching {
+                saveProjectSnapshotSerialized(
+                    targetProjectId = project.id,
+                    fallbackProject = project,
+                    generateThumbnail = true,
+                )
+            }
             currentProjectId = null
             onSaved()
         }
@@ -599,9 +612,70 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun scheduleAutoSave(project: ProjectData) {
         autoSaveJob?.cancel()
+        val targetId = project.id
         autoSaveJob = viewModelScope.launch {
             delay(750L)
-            repository.saveProject(project, generateThumbnail = true)
+            try {
+                val res = saveProjectSnapshotSerialized(
+                    targetProjectId = targetId,
+                    fallbackProject = null,
+                    generateThumbnail = true,
+                    skipIfAlreadySaved = true,
+                )
+                if (res.isFailure) {
+                    val err = res.exceptionOrNull()
+                    if (err !is IllegalStateException) {
+                        Log.w("EditorViewModel", "Autosave failed for $targetId: ${err?.message}")
+                    }
+                }
+            } catch (ce: CancellationException) {
+                // Re-throwing preserves cooperative cancellation; any newer mutation or manual save
+                // reads the latest snapshot inside projectSaveMutex so changes are not lost.
+                throw ce
+            }
+        }
+    }
+
+    private suspend fun saveProjectSnapshotSerialized(
+        targetProjectId: String,
+        fallbackProject: ProjectData? = null,
+        generateThumbnail: Boolean = true,
+        skipIfAlreadySaved: Boolean = false,
+    ): Result<Unit> = projectSaveMutex.withLock {
+        val currentState = _uiState.value
+        val activeProject = currentState.project
+        val snapshot = when {
+            activeProject != null && activeProject.id == targetProjectId -> activeProject
+            fallbackProject != null && fallbackProject.id == targetProjectId -> fallbackProject
+            else -> return@withLock Result.failure(
+                IllegalStateException("Active project changed before save completed.")
+            )
+        }
+        val rev = if (activeProject != null && activeProject.id == targetProjectId) currentState.revision else -1
+        if (skipIfAlreadySaved && lastSavedProjectKey == targetProjectId && rev >= 0 && rev == lastSavedRevision) {
+            return@withLock Result.success(Unit)
+        }
+        val normalized = if (snapshot.scenes.isEmpty()) {
+            snapshot
+        } else {
+            snapshot.copy(scenes = snapshot.normalizedScenes())
+        }
+        try {
+            val override = projectSaveExecutorOverride
+            if (override != null) {
+                override(normalized, generateThumbnail)
+            } else {
+                repository.saveProject(normalized, generateThumbnail = generateThumbnail)
+            }
+            lastSavedProjectKey = targetProjectId
+            if (rev >= 0) {
+                lastSavedRevision = rev
+            }
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -895,21 +969,35 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // True region flood fill & whole-layer fill
     fun handleFillTap(normX: Float, normY: Float) {
+        viewModelScope.launch {
+            fillTapSuspending(normX, normY)
+        }
+    }
+
+    suspend fun fillTapSuspending(normX: Float, normY: Float): Result<Unit> {
         val state = _uiState.value
         if (state.fillMode == FillMode.LAYER) {
+            val p = state.project ?: return Result.failure(IllegalStateException("No active project."))
+            val layer = p.layers.getOrNull(state.activeLayerIndex)
+                ?: return Result.failure(IllegalStateException("No active layer."))
+            if (layer.isLocked) {
+                showStatus("Layer \"${layer.name}\" is locked")
+                return Result.failure(IllegalStateException("Layer \"${layer.name}\" is locked."))
+            }
             fillCurrentLayerFrame()
-            return
+            return Result.success(Unit)
         }
-        val project = state.project ?: return
-        val layer = project.layers.getOrNull(state.activeLayerIndex) ?: return
+        val project = state.project ?: return Result.failure(IllegalStateException("No active project."))
+        val layer = project.layers.getOrNull(state.activeLayerIndex)
+            ?: return Result.failure(IllegalStateException("No active layer."))
         if (layer.isLocked) {
             showStatus("Layer \"${layer.name}\" is locked")
-            return
+            return Result.failure(IllegalStateException("Layer \"${layer.name}\" is locked."))
         }
-        if (state.isBusy) return
+        if (state.isBusy) return Result.failure(IllegalStateException("Canvas is busy. Try again."))
         _uiState.update { it.copy(isBusy = true) }
 
-        viewModelScope.launch {
+        return try {
             val fillPath = withContext(Dispatchers.Default) {
                 FloodFillEngine.floodFillRegionToPng(
                     project = project,
@@ -923,8 +1011,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     tolerance = state.fillTolerance,
                 )
             }
-            _uiState.update { it.copy(isBusy = false) }
-            if (fillPath != null) {
+            if (fillPath == null) {
+                Result.failure(IllegalStateException("Could not fill that region."))
+            } else {
                 val fillEl = StrokeElement(
                     colorArgb = state.brushColorArgb,
                     opacity = 1f,
@@ -933,10 +1022,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 commitMutation(recordUndo = true) { p ->
                     val updatedLayers = p.layers.toMutableList()
-                    val targetLayer = updatedLayers[state.activeLayerIndex]
+                    val targetLayer = updatedLayers.getOrNull(state.activeLayerIndex) ?: return@commitMutation p
                     val frames = ensureFrameListSize(targetLayer.frames, p.frameCount)
-                    val frame = frames[state.currentFrameIndex]
-                    // Insert bucket fill behind line art strokes so black outlines stay sharp
+                    val frame = frames.getOrNull(state.currentFrameIndex) ?: return@commitMutation p
                     val firstLineIdx = frame.elements.indexOfFirst { it.fillBitmapPath == null && it.fillColorArgb == null }
                     val newElements = if (firstLineIdx >= 0) {
                         frame.elements.toMutableList().apply { add(firstLineIdx, fillEl) }
@@ -947,7 +1035,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     updatedLayers[state.activeLayerIndex] = targetLayer.copy(frames = frames)
                     p.copy(layers = updatedLayers)
                 }
+                Result.success(Unit)
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            _uiState.update { it.copy(isBusy = false) }
         }
     }
 
@@ -993,14 +1088,25 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     // Eyedropper color picker from canvas
     fun pickColorFromCanvas(normX: Float, normY: Float) {
-        val state = _uiState.value
-        val project = state.project ?: return
         viewModelScope.launch {
+            pickColorSuspending(normX, normY)
+        }
+    }
+
+    suspend fun pickColorSuspending(normX: Float, normY: Float): Result<Long> {
+        val state = _uiState.value
+        val project = state.project ?: return Result.failure(IllegalStateException("No active project."))
+        return try {
             val picked = withContext(Dispatchers.Default) {
                 FloodFillEngine.pickColorAt(project, state.currentFrameIndex, normX, normY)
             }
             _uiState.update { it.copy(brushColorArgb = picked, activeTool = DrawingTool.DRAW) }
             showStatus("Picked #${"%06X".format(picked.toInt() and 0xFFFFFF)}")
+            Result.success(picked)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -7083,18 +7189,41 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         return list
     }
 
+    /**
+     * Serialized, suspendable project save that returns success ONLY after
+     * repository persistence completes. Propagates [CancellationException]
+     * and actual persistence failures cleanly.
+     */
+    suspend fun saveCurrentProjectSuspending(generateThumbnail: Boolean = true): Result<Unit> {
+        val project = _uiState.value.project
+            ?: return Result.failure(IllegalStateException("No active project to save."))
+        autoSaveJob?.cancel()
+        val result = saveProjectSnapshotSerialized(
+            targetProjectId = project.id,
+            fallbackProject = project,
+            generateThumbnail = generateThumbnail,
+            skipIfAlreadySaved = false,
+        )
+        if (result.isSuccess) {
+            showStatus("Project saved")
+        } else {
+            val msg = result.exceptionOrNull()?.message ?: "Save failed"
+            showStatus("Save failed: $msg")
+        }
+        return result
+    }
+
     fun saveCurrentProjectNow(onDone: ((Boolean) -> Unit)? = null) {
-        val project = _uiState.value.project ?: run {
+        if (_uiState.value.project == null) {
             onDone?.invoke(false)
             return
         }
-        autoSaveJob?.cancel()
         viewModelScope.launch {
-            val ok = runCatching {
-                val snapshot = if (project.scenes.isEmpty()) project else project.copy(scenes = project.normalizedScenes())
-                repository.saveProject(snapshot, generateThumbnail = true)
-            }.isSuccess
-            if (ok) showStatus("Project saved")
+            val ok = try {
+                saveCurrentProjectSuspending(generateThumbnail = true).isSuccess
+            } catch (ce: CancellationException) {
+                throw ce
+            }
             onDone?.invoke(ok)
         }
     }

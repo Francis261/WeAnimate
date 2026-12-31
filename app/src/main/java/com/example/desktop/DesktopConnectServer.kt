@@ -1,13 +1,17 @@
 package com.example.desktop
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -117,6 +121,7 @@ class DesktopConnectServer(
 
     private val clientSeq = AtomicInteger(1)
     private val clients = ConcurrentHashMap<String, WsClient>()
+    private val inFlightOps = ConcurrentHashMap<String, CompletableDeferred<String>>()
 
     inner class WsClient(
         val clientId: String,
@@ -289,7 +294,10 @@ class DesktopConnectServer(
             activeClients.forEach { c ->
                 c.session?.let { security.onSocketDisconnected(it.sessionId) }
                 runCatching { c.sendClose(1001, "Server stopped") }
+                c.closeSilently()
             }
+            inFlightOps.values.forEach { it.cancel() }
+            inFlightOps.clear()
             runCatching { serverSocket?.close() }
             serverSocket = null
             heartbeatJob?.cancel()
@@ -478,6 +486,16 @@ class DesktopConnectServer(
                 }
 
                 method == "POST" && path == "/api/pair" -> {
+                    if (headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true) {
+                        writeHttpJson(
+                            out,
+                            "411 Length Required",
+                            JSONObject().put("ok", false).put("errorCode", DesktopErrorCode.BAD_REQUEST.code)
+                                .put("message", "Content-Length required."),
+                        )
+                        socket.close()
+                        return
+                    }
                     val len = headers["content-length"]?.toIntOrNull() ?: 0
                     if (len !in 0..4096) {
                         writeHttpJson(
@@ -596,6 +614,18 @@ class DesktopConnectServer(
                     val auth = security.validateToken(extractBearerToken(headers["authorization"]))
                     if (auth !is DesktopSecurityManager.AuthResult.Valid) {
                         writeAuthFailure(out, auth as DesktopSecurityManager.AuthResult.Invalid)
+                        socket.close()
+                        return
+                    }
+                    if (headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true || !headers.containsKey("content-length")) {
+                        writeHttpJson(
+                            out,
+                            "411 Length Required",
+                            JSONObject()
+                                .put("ok", false)
+                                .put("errorCode", DesktopErrorCode.BAD_REQUEST.code)
+                                .put("message", "Content-Length header is required for uploads."),
+                        )
                         socket.close()
                         return
                     }
@@ -827,6 +857,7 @@ class DesktopConnectServer(
                         else -> 4401
                     }
                     client.sendClose(closeCode, auth.message)
+                    removeClient(client)
                 }
             }
             return
@@ -858,24 +889,26 @@ class DesktopConnectServer(
             return
         }
 
-        // Re-verify session hasn't expired or been revoked since WS connected
-        val freshList = security.listSessions().firstOrNull { it.sessionId == currentSession.sessionId }
-        if (freshList == null || freshList.revoked || System.currentTimeMillis() >= freshList.expiresAtMs) {
-            val code = if (freshList?.revoked == true) DesktopErrorCode.SESSION_REVOKED else DesktopErrorCode.SESSION_EXPIRED
-            client.sendText(
-                DesktopCommandResponse(
-                    id = obj.optString("id", "exp"),
-                    command = obj.optString("command", ""),
-                    ok = false,
-                    message = "Session is no longer active.",
-                    errorCode = code,
-                ).toJsonString()
-            )
-            client.sendClose(if (code == DesktopErrorCode.SESSION_REVOKED) 4403 else 4408, "Session ended")
-            return
+        // Re-verify session hasn't expired or been revoked since WS connected (O(1))
+        val freshSession = when (val active = security.getActiveSession(currentSession.sessionId)) {
+            is DesktopSecurityManager.AuthResult.Valid -> active.session
+            is DesktopSecurityManager.AuthResult.Invalid -> {
+                client.sendText(
+                    DesktopCommandResponse(
+                        id = obj.optString("id", "exp"),
+                        command = obj.optString("command", ""),
+                        ok = false,
+                        message = active.message,
+                        errorCode = active.errorCode,
+                    ).toJsonString()
+                )
+                client.sendClose(if (active.errorCode == DesktopErrorCode.SESSION_REVOKED) 4403 else 4408, "Session ended")
+                removeClient(client)
+                return
+            }
         }
 
-        if (!security.checkCommandRateLimit(currentSession.sessionId)) {
+        if (!security.checkCommandRateLimit(freshSession.sessionId)) {
             client.sendText(
                 DesktopCommandResponse(
                     id = obj.optString("id", "rl"),
@@ -903,9 +936,10 @@ class DesktopConnectServer(
         }
         val request = parsed.getOrThrow()
 
-        // Idempotent opId deduplication check (safe retries on reconnect)
-        if (request.opId.isNotBlank()) {
-            val cached = security.lookupCachedOpResponse(request.opId)
+        // Session-scoped idempotent opId deduplication (completed + concurrent in-flight)
+        val opKey = if (request.opId.isNotBlank()) "${freshSession.sessionId}:${request.opId}" else ""
+        if (opKey.isNotEmpty()) {
+            val cached = security.lookupCachedOpResponse(request.opId, freshSession.sessionId)
             if (cached != null) {
                 val dupJson = runCatching {
                     JSONObject(cached).put("id", request.id).put("deduplicated", true).toString()
@@ -913,26 +947,67 @@ class DesktopConnectServer(
                 client.sendText(dupJson)
                 return
             }
+            val newDeferred = CompletableDeferred<String>()
+            val existing = inFlightOps.putIfAbsent(opKey, newDeferred)
+            if (existing != null) {
+                val waitedJson = runCatching { existing.await() }.getOrNull()
+                if (waitedJson != null) {
+                    val dupJson = runCatching {
+                        JSONObject(waitedJson).put("id", request.id).put("deduplicated", true).toString()
+                    }.getOrDefault(waitedJson)
+                    client.sendText(dupJson)
+                    return
+                }
+            }
+            try {
+                val response = executeCommandWithTimeout(request, freshSession)
+                val responseJson = response.toJsonString()
+                if (response.ok) {
+                    security.cacheOpResponse(request.opId, responseJson, freshSession.sessionId)
+                }
+                newDeferred.complete(responseJson)
+                client.sendText(responseJson)
+            } catch (ce: CancellationException) {
+                newDeferred.cancel(ce)
+                throw ce
+            } finally {
+                inFlightOps.remove(opKey, newDeferred)
+            }
+            return
         }
 
-        val response = try {
-            backend.handleCommand(request, freshList)
-        } catch (t: Throwable) {
-            Log.e(tag, "Command failed: ${request.command}", t)
-            DesktopCommandResponse(
-                id = request.id,
-                opId = request.opId,
-                command = request.command,
-                ok = false,
-                message = t.message ?: "Command execution failed.",
-                errorCode = DesktopErrorCode.INTERNAL_ERROR,
-            )
+        val response = executeCommandWithTimeout(request, freshSession)
+        client.sendText(response.toJsonString())
+    }
+
+    private suspend fun executeCommandWithTimeout(
+        request: DesktopCommandRequest,
+        session: DesktopSessionInfo,
+    ): DesktopCommandResponse = try {
+        withTimeout(DesktopProtocol.COMMAND_TIMEOUT_MS) {
+            backend.handleCommand(request, session)
         }
-        val responseJson = response.toJsonString()
-        if (request.opId.isNotBlank() && response.ok) {
-            security.cacheOpResponse(request.opId, responseJson)
-        }
-        client.sendText(responseJson)
+    } catch (_: TimeoutCancellationException) {
+        DesktopCommandResponse(
+            id = request.id,
+            opId = request.opId,
+            command = request.command,
+            ok = false,
+            message = "Command timed out after ${DesktopProtocol.COMMAND_TIMEOUT_MS / 1000}s.",
+            errorCode = DesktopErrorCode.INTERNAL_ERROR,
+        )
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Log.e(tag, "Command failed: ${request.command}", t)
+        DesktopCommandResponse(
+            id = request.id,
+            opId = request.opId,
+            command = request.command,
+            ok = false,
+            message = t.message ?: "Command execution failed.",
+            errorCode = DesktopErrorCode.INTERNAL_ERROR,
+        )
     }
 
     private fun removeClient(client: WsClient) {

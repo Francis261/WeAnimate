@@ -30,9 +30,12 @@ import com.example.viewmodel.pauseResumeAiArtist
 import com.example.viewmodel.setAiArtistRunMode
 import com.example.viewmodel.startAutonomousAiArtist
 import com.example.viewmodel.stopAiArtist
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -139,8 +142,36 @@ class DesktopEditorBridge(
             FileOutputStream(destFile).use { it.write(bytes) }
         }
         val displayName = fileName.substringBeforeLast('.').replace('_', ' ').take(24).ifBlank { "Image" }
-        withContext(Dispatchers.Main) {
-            vm.addDesktopUploadedImageLayer(destFile.absolutePath, displayName)
+        var layerAdded = false
+        try {
+            withContext(Dispatchers.Main) {
+                if (vm.uiState.value.project != null) {
+                    vm.addDesktopUploadedImageLayer(destFile.absolutePath, displayName)
+                    layerAdded = vm.uiState.value.project?.layers?.any { it.staticImagePath == destFile.absolutePath } == true
+                }
+            }
+        } catch (ce: CancellationException) {
+            runCatching { destFile.delete() }
+            throw ce
+        } catch (t: Throwable) {
+            runCatching { destFile.delete() }
+            return DesktopCommandResponse(
+                id = "upload",
+                command = "asset.upload_image",
+                ok = false,
+                message = t.message ?: "Failed to add uploaded image layer.",
+                errorCode = DesktopErrorCode.INTERNAL_ERROR,
+            )
+        }
+        if (!layerAdded) {
+            runCatching { destFile.delete() }
+            return DesktopCommandResponse(
+                id = "upload",
+                command = "asset.upload_image",
+                ok = false,
+                message = "Active project closed before image layer could be added.",
+                errorCode = DesktopErrorCode.NO_PROJECT,
+            )
         }
         return DesktopCommandResponse(
             id = "upload",
@@ -189,11 +220,15 @@ class DesktopEditorBridge(
                     onOpenProjectRequested?.invoke(created.id)
                     vm?.openProject(created.id)
                 }
+                val loaded = if (vm != null) awaitProjectLoaded(vm, created.id) else true
                 return ok(
                     request,
                     vm,
-                    "Created project \"$title\".",
-                    JSONObject().put("projectId", created.id).put("projects", buildProjectsJsonArray(repo)),
+                    if (loaded) "Created project \"$title\"." else "Created project \"$title\" (loading on Android).",
+                    JSONObject()
+                        .put("projectId", created.id)
+                        .put("loaded", loaded)
+                        .put("projects", buildProjectsJsonArray(repo)),
                 )
             }
             "project.open" -> {
@@ -207,7 +242,13 @@ class DesktopEditorBridge(
                     onOpenProjectRequested?.invoke(projectId)
                     vm?.openProject(projectId)
                 }
-                return ok(request, vm, "Opening project.", JSONObject().put("projectId", projectId))
+                val loaded = if (vm != null) awaitProjectLoaded(vm, projectId) else true
+                return ok(
+                    request,
+                    vm,
+                    if (loaded) "Opened project." else "Opening project on Android.",
+                    JSONObject().put("projectId", projectId).put("loaded", loaded),
+                )
             }
             "export.list" -> {
                 return ok(request, vm, "Listed exports.", JSONObject().put("exports", buildMoviesJsonArray(repo)))
@@ -222,8 +263,15 @@ class DesktopEditorBridge(
 
         return when (cmd) {
             "project.save" -> {
-                withContext(Dispatchers.Main) { vm.saveCurrentProjectNow() }
-                ok(request, vm, "Project saved.")
+                val saveResult = withContext(Dispatchers.Main) {
+                    vm.saveCurrentProjectSuspending(generateThumbnail = true)
+                }
+                if (saveResult.isSuccess) {
+                    ok(request, vm, "Project saved.", JSONObject().put("savedAtMs", System.currentTimeMillis()))
+                } else {
+                    val reason = saveResult.exceptionOrNull()?.message ?: "Failed to persist project."
+                    err(request, DesktopErrorCode.INTERNAL_ERROR, reason)
+                }
             }
 
             "project.update_settings" -> {
@@ -254,45 +302,58 @@ class DesktopEditorBridge(
             }
 
             "brush.set" -> {
+                val style = if (p.has("style")) {
+                    val raw = p.optString("style").uppercase()
+                    runCatching { BrushStyle.valueOf(raw) }.getOrNull()
+                        ?: return err(request, DesktopErrorCode.INVALID_ARGUMENT, "Unsupported brush style \"$raw\".")
+                } else null
+                val shapeKind = if (p.has("shapeKind")) {
+                    val raw = p.optString("shapeKind").uppercase()
+                    runCatching { ShapeKind.valueOf(raw) }.getOrNull()
+                        ?: return err(request, DesktopErrorCode.INVALID_ARGUMENT, "Unsupported shape kind \"$raw\".")
+                } else null
+                val fillMode = if (p.has("fillMode")) {
+                    val raw = p.optString("fillMode").uppercase()
+                    runCatching { FillMode.valueOf(raw) }.getOrNull()
+                        ?: return err(request, DesktopErrorCode.INVALID_ARGUMENT, "Unsupported fill mode \"$raw\".")
+                } else null
+                val symmetry = if (p.has("symmetry")) {
+                    val raw = p.optString("symmetry").uppercase()
+                    runCatching { SymmetryMode.valueOf(raw) }.getOrNull()
+                        ?: return err(request, DesktopErrorCode.INVALID_ARGUMENT, "Unsupported symmetry mode \"$raw\".")
+                } else null
+                val sizeNorm = if (p.has("sizeNorm")) {
+                    val v = p.optDouble("sizeNorm", Double.NaN).toFloat()
+                    if (!v.isFinite()) return err(request, DesktopErrorCode.INVALID_ARGUMENT, "Invalid brush size.")
+                    v.coerceIn(0.002f, 0.25f)
+                } else null
+                val opacity = if (p.has("opacity")) {
+                    val v = p.optDouble("opacity", Double.NaN).toFloat()
+                    if (!v.isFinite()) return err(request, DesktopErrorCode.INVALID_ARGUMENT, "Invalid brush opacity.")
+                    v.coerceIn(0.05f, 1f)
+                } else null
+                val stabilizer = if (p.has("stabilizer")) {
+                    val v = p.optDouble("stabilizer", Double.NaN).toFloat()
+                    if (!v.isFinite()) return err(request, DesktopErrorCode.INVALID_ARGUMENT, "Invalid stabilizer value.")
+                    v.coerceIn(0f, 1f)
+                } else null
                 withContext(Dispatchers.Main) {
-                    if (p.has("style")) {
-                        runCatching { BrushStyle.valueOf(p.optString("style").uppercase()) }.getOrNull()?.let {
-                            vm.setBrushStyle(it)
-                        }
-                    }
+                    style?.let { vm.setBrushStyle(it) }
                     if (p.has("color")) {
                         vm.setBrushColor(parseColorArgb(p.optString("color"), state.brushColorArgb))
                     }
-                    if (p.has("sizeNorm")) {
-                        vm.setBrushSize(p.optDouble("sizeNorm", state.brushSizeNorm.toDouble()).toFloat())
-                    }
-                    if (p.has("opacity")) {
-                        vm.setBrushOpacity(p.optDouble("opacity", state.brushOpacity.toDouble()).toFloat())
-                    }
-                    if (p.has("stabilizer")) {
-                        vm.setBrushStabilizer(p.optDouble("stabilizer", state.brushStabilizer.toDouble()).toFloat())
-                    }
-                    if (p.has("shapeKind")) {
-                        runCatching { ShapeKind.valueOf(p.optString("shapeKind").uppercase()) }.getOrNull()?.let {
-                            vm.setShapeKind(it)
-                        }
-                    }
+                    sizeNorm?.let { vm.setBrushSize(it) }
+                    opacity?.let { vm.setBrushOpacity(it) }
+                    stabilizer?.let { vm.setBrushStabilizer(it) }
+                    shapeKind?.let { vm.setShapeKind(it) }
                     if (p.has("shapeFilled")) {
                         vm.setShapeFilled(p.optBoolean("shapeFilled", state.shapeFilled))
                     }
-                    if (p.has("fillMode")) {
-                        runCatching { FillMode.valueOf(p.optString("fillMode").uppercase()) }.getOrNull()?.let {
-                            vm.setFillMode(it)
-                        }
-                    }
+                    fillMode?.let { vm.setFillMode(it) }
                     if (p.has("fillTolerance")) {
                         vm.setFillTolerance(p.optInt("fillTolerance", state.fillTolerance))
                     }
-                    if (p.has("symmetry")) {
-                        runCatching { SymmetryMode.valueOf(p.optString("symmetry").uppercase()) }.getOrNull()?.let {
-                            vm.setSymmetryMode(it)
-                        }
-                    }
+                    symmetry?.let { vm.setSymmetryMode(it) }
                 }
                 ok(request, vm, "Updated brush settings.")
             }
@@ -415,16 +476,26 @@ class DesktopEditorBridge(
                 val x = p.optDouble("x", Double.NaN).toFloat()
                 val y = p.optDouble("y", Double.NaN).toFloat()
                 if (!x.isFinite() || !y.isFinite()) return err(request, DesktopErrorCode.INVALID_ARGUMENT, "Invalid fill coordinate.")
-                withContext(Dispatchers.Main) { vm.handleFillTap(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f)) }
-                ok(request, vm, "Applied fill.")
+                val fillRes = withContext(Dispatchers.Main) { vm.fillTapSuspending(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f)) }
+                if (fillRes.isSuccess) {
+                    ok(request, vm, "Applied fill.")
+                } else {
+                    val msg = fillRes.exceptionOrNull()?.message ?: "Fill failed."
+                    val code = if (msg.contains("locked", ignoreCase = true)) DesktopErrorCode.LOCKED_LAYER else DesktopErrorCode.INTERNAL_ERROR
+                    err(request, code, msg)
+                }
             }
 
             "canvas.pick_color" -> {
                 val x = p.optDouble("x", Double.NaN).toFloat()
                 val y = p.optDouble("y", Double.NaN).toFloat()
                 if (!x.isFinite() || !y.isFinite()) return err(request, DesktopErrorCode.INVALID_ARGUMENT, "Invalid coordinate.")
-                withContext(Dispatchers.Main) { vm.pickColorFromCanvas(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f)) }
-                ok(request, vm, "Picked color.", JSONObject().put("color", formatColorHex(vm.uiState.value.brushColorArgb)))
+                val pickRes = withContext(Dispatchers.Main) { vm.pickColorSuspending(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f)) }
+                if (pickRes.isSuccess) {
+                    ok(request, vm, "Picked color.", JSONObject().put("color", formatColorHex(pickRes.getOrThrow())))
+                } else {
+                    err(request, DesktopErrorCode.INTERNAL_ERROR, pickRes.exceptionOrNull()?.message ?: "Color pick failed.")
+                }
             }
 
             "canvas.add_text" -> {
@@ -535,7 +606,9 @@ class DesktopEditorBridge(
 
             "layer.set_opacity" -> {
                 val idx = p.optInt("index", state.activeLayerIndex)
-                val opacity = p.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f)
+                val rawOpacity = p.optDouble("opacity", 1.0).toFloat()
+                if (!rawOpacity.isFinite()) return err(request, DesktopErrorCode.INVALID_ARGUMENT, "Invalid layer opacity.")
+                val opacity = rawOpacity.coerceIn(0f, 1f)
                 if (idx !in project.layers.indices) return err(request, DesktopErrorCode.INVALID_ARGUMENT, "Invalid layer index.")
                 withContext(Dispatchers.Main) { vm.setLayerOpacity(idx, opacity) }
                 ok(request, vm, "Updated layer opacity.")
@@ -633,7 +706,7 @@ class DesktopEditorBridge(
                 withContext(Dispatchers.Main) {
                     vm.exportAnimation(format = fmt, resolution = res, fps = fps, loopCount = 0)
                 }
-                ok(request, vm, "Started ${fmt.label} export.")
+                ok(request, vm, "Started ${fmt.label} export (rendering in background).", JSONObject().put("status", "rendering"))
             }
 
             "export.svg_frame" -> {
@@ -651,7 +724,7 @@ class DesktopEditorBridge(
                     vm.setAiArtistRunMode(mode)
                     vm.startAutonomousAiArtist(userRequest = prompt, attachFrame = true)
                 }
-                ok(request, vm, "Started Native AI Artist.")
+                ok(request, vm, "Started Native AI Artist (running in background).", JSONObject().put("status", "running"))
             }
 
             "ai.pause_resume" -> {
@@ -827,8 +900,10 @@ class DesktopEditorBridge(
             }
 
             "audio.set_volume" -> {
+                val rawVol = p.optDouble("volume", Double.NaN).toFloat()
+                if (!rawVol.isFinite()) return err(request, DesktopErrorCode.INVALID_ARGUMENT, "Invalid audio volume.")
                 if (project.audioTrack == null) return err(request, DesktopErrorCode.NOT_FOUND, "No audio track loaded.")
-                val vol = p.optDouble("volume", 1.0).toFloat().coerceIn(0f, 1f)
+                val vol = rawVol.coerceIn(0f, 1f)
                 withContext(Dispatchers.Main) { vm.setAudioVolume(vol) }
                 ok(request, vm, "Updated audio volume.")
             }
@@ -1227,6 +1302,16 @@ class DesktopEditorBridge(
         message = message,
         errorCode = code,
     )
+
+    private suspend fun awaitProjectLoaded(vm: EditorViewModel, projectId: String, timeoutMs: Long = 4_000L): Boolean {
+        val loaded = withTimeoutOrNull(timeoutMs) {
+            while (vm.uiState.value.project?.id != projectId) {
+                delay(25L)
+            }
+            true
+        }
+        return loaded == true
+    }
 
     companion object {
         fun parseColorArgb(hex: String, fallback: Long): Long {

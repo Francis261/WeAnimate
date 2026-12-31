@@ -204,11 +204,28 @@ class AnimationRepository(private val context: Context) {
 
     suspend fun saveProject(project: ProjectData, generateThumbnail: Boolean = true): Unit =
         withContext(Dispatchers.IO) {
+            require(project.id.matches(Regex("^[a-zA-Z0-9_-]{1,120}$"))) {
+                "Invalid project ID for persistence."
+            }
             val dataFile = File(projectsDir, "${project.id}.json")
-            dataFile.writeText(AnimationJsonSerializer.toJson(project))
+            val dataTmp = File(projectsDir, "${project.id}.json.tmp")
+            try {
+                dataTmp.writeText(AnimationJsonSerializer.toJson(project))
+                if (!dataTmp.renameTo(dataFile)) {
+                    dataTmp.copyTo(dataFile, overwrite = true)
+                    dataTmp.delete()
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                runCatching { dataTmp.delete() }
+                throw ce
+            } catch (t: Throwable) {
+                runCatching { dataTmp.delete() }
+                throw t
+            }
 
             val thumbFile = File(thumbsDir, "${project.id}.png")
             if (generateThumbnail) {
+                val thumbTmp = File(thumbsDir, "${project.id}.png.tmp")
                 val thumbW = if (project.aspectRatio >= 1f) 360 else (360f * project.aspectRatio).toInt()
                 val thumbH = if (project.aspectRatio >= 1f) (360f / project.aspectRatio).toInt() else 360
                 val previewIdx = (project.frameCount / 3).coerceIn(0, (project.frameCount - 1).coerceAtLeast(0))
@@ -222,10 +239,23 @@ class AnimationRepository(private val context: Context) {
                         l.backgroundGradientTopArgb == null && l.staticImagePath == null
                     },
                 )
-                FileOutputStream(thumbFile).use { out ->
-                    bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
+                try {
+                    FileOutputStream(thumbTmp).use { out ->
+                        bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
+                    }
+                    if (!thumbTmp.renameTo(thumbFile)) {
+                        thumbTmp.copyTo(thumbFile, overwrite = true)
+                        thumbTmp.delete()
+                    }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    runCatching { thumbTmp.delete() }
+                    throw ce
+                } catch (t: Throwable) {
+                    runCatching { thumbTmp.delete() }
+                    throw t
+                } finally {
+                    bmp.recycle()
                 }
-                bmp.recycle()
             }
 
             projectDao.upsert(

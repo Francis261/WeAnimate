@@ -30,6 +30,8 @@ object DesktopProtocol {
 
     const val MAX_JSON_PAYLOAD_BYTES = 2 * 1024 * 1024 // 2 MB
     const val MAX_UPLOAD_BYTES = 12 * 1024 * 1024 // 12 MB
+    const val COMMAND_TIMEOUT_MS = 30_000L
+    const val MAX_ACTIVE_SESSIONS = 16
 }
 
 enum class DesktopServerState {

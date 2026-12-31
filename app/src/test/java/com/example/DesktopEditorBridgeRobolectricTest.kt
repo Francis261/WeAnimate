@@ -3,12 +3,22 @@ package com.example
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.DrawingTool
+import com.example.data.model.NormalizedPoint
+import com.example.data.model.ProjectData
+import com.example.data.model.StrokeElement
 import com.example.data.sample.StarterProjects
 import com.example.desktop.DesktopCommandRequest
+import com.example.desktop.DesktopCommandResponse
 import com.example.desktop.DesktopEditorBridge
 import com.example.desktop.DesktopErrorCode
 import com.example.desktop.DesktopSessionInfo
 import com.example.viewmodel.EditorViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -21,6 +31,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -222,5 +237,384 @@ class DesktopEditorBridgeRobolectricTest {
 
         // 10. Clean up test project file
         File(app.filesDir, "projects/${project.id}.json").delete()
+    }
+
+    private fun awaitCondition(timeoutMs: Long = 10_000L, predicate: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!predicate() && System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(15)
+        }
+        assertTrue("Timed out waiting for condition while pumping main looper", predicate())
+    }
+
+    private fun createLoadedEditor(title: String): Triple<Application, EditorViewModel, ProjectData> {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = EditorViewModel(app)
+        val project = StarterProjects.createBlankProject(
+            title = title,
+            fps = 12,
+            aspectRatio = 16f / 9f,
+            backgroundColorArgb = 0xFFFFFFFFL,
+            frameCount = 4,
+        )
+        runBridge { vm.repository.saveProject(project, generateThumbnail = false) }
+        vm.openProject(project.id)
+        awaitCondition { vm.uiState.value.project?.id == project.id }
+        return Triple(app, vm, project)
+    }
+
+    private fun newBridge(app: Application, vm: EditorViewModel) = DesktopEditorBridge(
+        context = app,
+        repositoryProvider = { vm.repository },
+        editorViewModelProvider = { vm },
+    )
+
+    @Test
+    fun projectSave_waitsForPersistenceBeforeAcknowledging_andPersistsSnapshot() {
+        val (app, vm, project) = createLoadedEditor("Async Save Gate")
+        val bridge = newBridge(app, vm)
+        val saveStarted = CompletableDeferred<Unit>()
+        val allowFinish = CompletableDeferred<Unit>()
+        val persistedTitles = Collections.synchronizedList(mutableListOf<String>())
+        val saveResponse = AtomicReference<DesktopCommandResponse?>(null)
+        val saveFailure = AtomicReference<Throwable?>(null)
+
+        vm.projectSaveExecutorOverride = { snapshot, _ ->
+            saveStarted.complete(Unit)
+            allowFinish.await()
+            persistedTitles.add(snapshot.title)
+        }
+        try {
+            val worker = Thread {
+                try {
+                    val res = runBlocking {
+                        bridge.handleCommand(
+                            DesktopCommandRequest(id = "sv1", opId = "op_save_wait", command = "project.save"),
+                            testSession(),
+                        )
+                    }
+                    saveResponse.set(res)
+                } catch (t: Throwable) {
+                    saveFailure.set(t)
+                }
+            }.apply { isDaemon = true; start() }
+
+            awaitCondition { saveStarted.isCompleted }
+            // Give the worker a brief window while persistence is still blocked
+            val holdUntil = System.currentTimeMillis() + 80L
+            while (System.currentTimeMillis() < holdUntil) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            assertTrue("project.save must NOT acknowledge before persistence completes", saveResponse.get() == null)
+            assertTrue("No save failure expected while blocked", saveFailure.get() == null)
+
+            allowFinish.complete(Unit)
+            awaitCondition { saveResponse.get() != null || saveFailure.get() != null }
+            worker.join(2_000)
+
+            assertTrue("Unexpected failure: ${saveFailure.get()}", saveFailure.get() == null)
+            val res = saveResponse.get()!!
+            assertTrue(res.ok)
+            assertTrue(res.data.has("savedAtMs"))
+            assertEquals(listOf("Async Save Gate"), persistedTitles.toList())
+        } finally {
+            allowFinish.complete(Unit)
+            vm.projectSaveExecutorOverride = null
+            File(app.filesDir, "projects/${project.id}.json").delete()
+        }
+    }
+
+    @Test
+    fun projectSave_propagatesPersistenceFailure() {
+        val (app, vm, project) = createLoadedEditor("Save Failure Test")
+        val bridge = newBridge(app, vm)
+        vm.projectSaveExecutorOverride = { _, _ ->
+            throw IOException("Disk full")
+        }
+        try {
+            val res = runBridge {
+                bridge.handleCommand(
+                    DesktopCommandRequest(id = "sv_fail", command = "project.save"),
+                    testSession(),
+                )
+            }
+            assertFalse(res.ok)
+            assertEquals(DesktopErrorCode.INTERNAL_ERROR, res.errorCode)
+            assertTrue("Expected failure reason to mention Disk full, got: ${res.message}", res.message.contains("Disk full"))
+        } finally {
+            vm.projectSaveExecutorOverride = null
+            File(app.filesDir, "projects/${project.id}.json").delete()
+        }
+    }
+
+    @Test
+    fun projectSave_failsCleanlyWhenNoActiveProject() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = EditorViewModel(app)
+        val bridge = newBridge(app, vm)
+
+        val directResult = runBridge { vm.saveCurrentProjectSuspending(generateThumbnail = false) }
+        assertTrue(directResult.isFailure)
+
+        val bridgeRes = runBridge {
+            bridge.handleCommand(
+                DesktopCommandRequest(id = "sv_none", command = "project.save"),
+                testSession(),
+            )
+        }
+        assertFalse(bridgeRes.ok)
+        assertEquals(DesktopErrorCode.NO_PROJECT, bridgeRes.errorCode)
+    }
+
+    @Test
+    fun projectSave_propagatesCancellationException() {
+        val (app, vm, project) = createLoadedEditor("Save Cancel Test")
+        val bridge = newBridge(app, vm)
+        val saveStarted = CompletableDeferred<Unit>()
+        val neverFinish = CompletableDeferred<Unit>()
+        val cancelled = AtomicBoolean(false)
+        val unexpectedSuccess = AtomicBoolean(false)
+        val done = AtomicBoolean(false)
+
+        vm.projectSaveExecutorOverride = { _, _ ->
+            saveStarted.complete(Unit)
+            neverFinish.await()
+        }
+        try {
+            val jobHolder = AtomicReference<kotlinx.coroutines.Job?>(null)
+            val worker = Thread {
+                try {
+                    runBlocking {
+                        val deferred = async(Dispatchers.Default, start = CoroutineStart.DEFAULT) {
+                            bridge.handleCommand(
+                                DesktopCommandRequest(id = "sv_cancel", command = "project.save"),
+                                testSession(),
+                            )
+                        }
+                        jobHolder.set(deferred)
+                        val res = deferred.await()
+                        if (res.ok) unexpectedSuccess.set(true)
+                    }
+                } catch (_: CancellationException) {
+                    cancelled.set(true)
+                } finally {
+                    done.set(true)
+                }
+            }.apply { isDaemon = true; start() }
+
+            awaitCondition { saveStarted.isCompleted && jobHolder.get() != null }
+            jobHolder.get()!!.cancel()
+            awaitCondition { done.get() }
+            worker.join(2_000)
+
+            assertFalse("Cancelled save must never acknowledge success", unexpectedSuccess.get())
+            assertTrue("CancellationException must propagate from project.save", cancelled.get())
+        } finally {
+            neverFinish.complete(Unit)
+            vm.projectSaveExecutorOverride = null
+            File(app.filesDir, "projects/${project.id}.json").delete()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun projectSave_serializesConcurrentRequests_andPersistsLatestSnapshot() {
+        val (app, vm, project) = createLoadedEditor("Concurrent v1")
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val activeCount = AtomicInteger(0)
+        val maxConcurrency = AtomicInteger(0)
+        val persistedTitles = Collections.synchronizedList(mutableListOf<String>())
+        val saveCallIndex = AtomicInteger(0)
+        val results = Collections.synchronizedList(mutableListOf<Result<Unit>>())
+        val done = AtomicBoolean(false)
+
+        vm.projectSaveExecutorOverride = { snapshot, _ ->
+            val current = activeCount.incrementAndGet()
+            maxConcurrency.updateAndGet { prev -> maxOf(prev, current) }
+            try {
+                if (saveCallIndex.incrementAndGet() == 1) {
+                    firstEntered.complete(Unit)
+                    releaseFirst.await()
+                }
+                persistedTitles.add(snapshot.title)
+            } finally {
+                activeCount.decrementAndGet()
+            }
+        }
+        try {
+            val worker = Thread {
+                try {
+                    runBlocking {
+                        val s1 = async(Dispatchers.Default) { vm.saveCurrentProjectSuspending(generateThumbnail = false) }
+                        firstEntered.await()
+                        val s2 = async(Dispatchers.Default) { vm.saveCurrentProjectSuspending(generateThumbnail = false) }
+                        results.add(s1.await())
+                        results.add(s2.await())
+                    }
+                } finally {
+                    done.set(true)
+                }
+            }.apply { isDaemon = true; start() }
+
+            awaitCondition { firstEntered.isCompleted }
+            // Mutate project while save #1 is suspended so save #2 must write the newer title
+            vm.updateProjectSettings(title = "Concurrent v2", fps = null, backgroundColorArgb = null, showGrid = null)
+            val pauseUntil = System.currentTimeMillis() + 60L
+            while (System.currentTimeMillis() < pauseUntil) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            assertEquals("Concurrent saves must wait on projectSaveMutex", 1, maxConcurrency.get())
+            releaseFirst.complete(Unit)
+
+            awaitCondition { done.get() }
+            worker.join(2_000)
+
+            assertEquals(1, maxConcurrency.get())
+            assertEquals(2, results.size)
+            assertTrue(results.all { it.isSuccess })
+            assertEquals(2, persistedTitles.size)
+            assertEquals("Concurrent v2", persistedTitles.last())
+        } finally {
+            releaseFirst.complete(Unit)
+            vm.projectSaveExecutorOverride = null
+            File(app.filesDir, "projects/${project.id}.json").delete()
+        }
+    }
+
+    @Test
+    fun bridge_validatesNumericAndEnumInputs_rejectsOrphanUpload_andSyncsAndroidChanges() {
+        val (app, vm, project) = createLoadedEditor("Validation & Sync")
+        val bridge = newBridge(app, vm)
+        val sess = testSession()
+        try {
+            // Invalid enum & NaN inputs must return INVALID_ARGUMENT
+            val badStyle = runBridge {
+                bridge.handleCommand(
+                    DesktopCommandRequest(id = "bs1", command = "brush.set", params = JSONObject().put("style", "LASER_PEN")),
+                    sess,
+                )
+            }
+            assertFalse(badStyle.ok)
+            assertEquals(DesktopErrorCode.INVALID_ARGUMENT, badStyle.errorCode)
+
+            val badShape = runBridge {
+                bridge.handleCommand(
+                    DesktopCommandRequest(id = "bs2", command = "brush.set", params = JSONObject().put("shapeKind", "DODECAHEDRON")),
+                    sess,
+                )
+            }
+            assertFalse(badShape.ok)
+            assertEquals(DesktopErrorCode.INVALID_ARGUMENT, badShape.errorCode)
+
+            val badSize = runBridge {
+                bridge.handleCommand(
+                    DesktopCommandRequest(id = "bs3", command = "brush.set", params = JSONObject().put("sizeNorm", "not_a_number")),
+                    sess,
+                )
+            }
+            assertFalse(badSize.ok)
+            assertEquals(DesktopErrorCode.INVALID_ARGUMENT, badSize.errorCode)
+
+            val badOpacity = runBridge {
+                bridge.handleCommand(
+                    DesktopCommandRequest(id = "op1", command = "layer.set_opacity", params = JSONObject().put("index", 0).put("opacity", "NaN")),
+                    sess,
+                )
+            }
+            assertFalse(badOpacity.ok)
+            assertEquals(DesktopErrorCode.INVALID_ARGUMENT, badOpacity.errorCode)
+
+            val badVolume = runBridge {
+                bridge.handleCommand(
+                    DesktopCommandRequest(id = "av1", command = "audio.set_volume", params = JSONObject().put("volume", "NaN")),
+                    sess,
+                )
+            }
+            assertFalse(badVolume.ok)
+            assertEquals(DesktopErrorCode.INVALID_ARGUMENT, badVolume.errorCode)
+
+            // Android-side stroke mutation is reflected immediately in serialized browser state
+            val activeIdx = vm.uiState.value.activeLayerIndex
+            val androidStroke = StrokeElement(
+                points = listOf(NormalizedPoint(0.1f, 0.2f), NormalizedPoint(0.4f, 0.6f)),
+                colorArgb = 0xFF00AAFFL,
+            )
+            val revBefore = vm.uiState.value.revision
+            vm.addStroke(androidStroke)
+            val serialized = bridge.serializeEditorState(vm.uiState.value)
+            assertTrue("Revision should advance after Android stroke", serialized.getLong("revision") > revBefore)
+            assertEquals(
+                1,
+                serialized.getJSONObject("project")
+                    .getJSONArray("layers")
+                    .getJSONObject(activeIdx)
+                    .getJSONArray("frameCounts")
+                    .getInt(0),
+            )
+
+            // canvas.fill_tap on a locked layer awaits and propagates LOCKED_LAYER
+            val layerCount = vm.uiState.value.project!!.layers.size
+            assertTrue(layerCount > 0)
+            assertTrue(
+                runBridge {
+                    bridge.handleCommand(
+                        DesktopCommandRequest(id = "lk1", command = "layer.toggle_lock", params = JSONObject().put("index", activeIdx)),
+                        sess,
+                    )
+                }.ok,
+            )
+            val fillLocked = runBridge {
+                bridge.handleCommand(
+                    DesktopCommandRequest(id = "fl1", command = "canvas.fill_tap", params = JSONObject().put("x", 0.5).put("y", 0.5)),
+                    sess,
+                )
+            }
+            assertFalse(fillLocked.ok)
+            assertEquals(DesktopErrorCode.LOCKED_LAYER, fillLocked.errorCode)
+
+            // canvas.pick_color awaits canvas sampling and returns the newly updated color instead of the stale brush color
+            assertTrue(
+                runBridge {
+                    bridge.handleCommand(
+                        DesktopCommandRequest(id = "bc_pre", command = "brush.set", params = JSONObject().put("color", "#123456")),
+                        sess,
+                    )
+                }.ok,
+            )
+            val pickRes = runBridge {
+                bridge.handleCommand(
+                    DesktopCommandRequest(id = "pk1", command = "canvas.pick_color", params = JSONObject().put("x", 0.9).put("y", 0.9)),
+                    sess,
+                )
+            }
+            assertTrue(pickRes.ok)
+            val pickedHex = pickRes.data.getString("color")
+            val expectedLiveHex = "#%06X".format(vm.uiState.value.brushColorArgb.toInt() and 0xFFFFFF)
+            assertEquals("Response must return the newly picked live brush color", expectedLiveHex, pickedHex)
+            assertFalse("Response must not return the stale prior brush color", pickedHex == "#123456")
+
+            // Upload with no active project must fail cleanly and leave no orphan file in mediaDir
+            val mediaFilesBefore = vm.repository.mediaDir.listFiles()?.map { it.name }?.toSet().orEmpty()
+            val emptyVm = EditorViewModel(app)
+            val emptyBridge = newBridge(app, emptyVm)
+            val uploadNoProject = runBridge {
+                emptyBridge.handleImageUpload(
+                    fileName = "orphan.png",
+                    mimeType = "image/png",
+                    bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A),
+                    session = sess,
+                )
+            }
+            assertFalse(uploadNoProject.ok)
+            assertEquals(DesktopErrorCode.NO_PROJECT, uploadNoProject.errorCode)
+            val mediaFilesAfter = vm.repository.mediaDir.listFiles()?.map { it.name }?.toSet().orEmpty()
+            assertEquals("No orphan file should be written when no project is open", mediaFilesBefore, mediaFilesAfter)
+        } finally {
+            File(app.filesDir, "projects/${project.id}.json").delete()
+        }
     }
 }

@@ -22,7 +22,9 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -42,6 +44,9 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class DesktopConnectTest {
+
+    @get:Rule
+    val testTimeout: Timeout = Timeout.seconds(30)
 
     @Test
     fun security_pairingRotatesCode_rejectsReplay_andValidatesSessionLifecycle() {
@@ -111,6 +116,7 @@ class DesktopConnectTest {
             assertTrue(sec.isAllowedOrigin("http://192.168.1.10:8765", "192.168.1.10:8765"))
             assertTrue(sec.isAllowedOrigin("http://localhost:8765", "127.0.0.1:8765"))
             assertFalse(sec.isAllowedOrigin("https://evil.example.com", "192.168.1.10:8765"))
+            assertFalse(sec.isAllowedOrigin("ftp://192.168.1.10:8765", "192.168.1.10:8765"))
             assertFalse(sec.isAllowedOrigin("null", "192.168.1.10:8765"))
         } finally {
             baseDir.deleteRecursively()
@@ -184,17 +190,22 @@ class DesktopConnectTest {
             val baseUrl = status.url!!
 
             // 1. Static asset works
-            val homeConn = (URL("$baseUrl/").openConnection() as HttpURLConnection)
+            val homeConn = (URL("$baseUrl/").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000; readTimeout = 3000
+            }
             assertEquals(200, homeConn.responseCode)
             assertTrue(homeConn.inputStream.bufferedReader().readText().contains("WeAnimate"))
             assertEquals("nosniff", homeConn.getHeaderField("X-Content-Type-Options"))
 
             // 2. Unauthenticated export download rejected
-            val unauthConn = (URL("$baseUrl/api/export/demo.gif").openConnection() as HttpURLConnection)
+            val unauthConn = (URL("$baseUrl/api/export/demo.gif").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000; readTimeout = 3000
+            }
             assertEquals(401, unauthConn.responseCode)
 
             // 3. Pair with valid code
             val pairConn = (URL("$baseUrl/api/pair").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000; readTimeout = 3000
                 requestMethod = "POST"
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
@@ -209,6 +220,7 @@ class DesktopConnectTest {
 
             // 4. Authenticated export download succeeds
             val dlConn = (URL("$baseUrl/api/export/demo.gif").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000; readTimeout = 3000
                 setRequestProperty("Authorization", "Bearer $token")
             }
             assertEquals(200, dlConn.responseCode)
@@ -216,12 +228,14 @@ class DesktopConnectTest {
 
             // 5. Path traversal on export route blocked
             val travConn = (URL("$baseUrl/api/export/%2e%2e%2foutside_secret.txt").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000; readTimeout = 3000
                 setRequestProperty("Authorization", "Bearer $token")
             }
             assertEquals(400, travConn.responseCode)
 
             // 6. Fake PNG upload rejected by magic-byte check
             val badUp = (URL("$baseUrl/api/upload").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000; readTimeout = 3000
                 requestMethod = "POST"
                 doOutput = true
                 setRequestProperty("Authorization", "Bearer $token")
@@ -236,6 +250,7 @@ class DesktopConnectTest {
                 0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
             )
             val goodUp = (URL("$baseUrl/api/upload").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000; readTimeout = 3000
                 requestMethod = "POST"
                 doOutput = true
                 setRequestProperty("Authorization", "Bearer $token")
@@ -489,6 +504,115 @@ class DesktopConnectTest {
                 assertEquals(0x8, opcode) // Close frame
                 val closeCode = ((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF)
                 assertEquals(4408, closeCode)
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun security_opIdScopedPerSession_maxSessionsEnforced_andChunkedUploadRejected() {
+        val sec = DesktopSecurityManager()
+        sec.cacheOpResponse("op_shared", "{\"ok\":true,\"data\":\"fromA\"}", sessionId = "sess_A")
+        assertNotNull(sec.lookupCachedOpResponse("op_shared", sessionId = "sess_A"))
+        assertNull("Session B must not read Session A cached opId response", sec.lookupCachedOpResponse("op_shared", sessionId = "sess_B"))
+
+        // Enforce MAX_ACTIVE_SESSIONS cap
+        repeat(DesktopProtocol.MAX_ACTIVE_SESSIONS) { i ->
+            val res = sec.exchangePairingCode(sec.pairingCode(), "PC $i", "192.168.1.$i")
+            assertTrue("Expected pairing $i to succeed", res.ok)
+        }
+        val overflow = sec.exchangePairingCode(sec.pairingCode(), "PC overflow", "192.168.1.99")
+        assertFalse("Expected pairing above MAX_ACTIVE_SESSIONS to fail", overflow.ok)
+        assertEquals(DesktopErrorCode.RATE_LIMITED, overflow.errorCode)
+
+        // Chunked upload without Content-Length rejected with 411
+        val srvSec = DesktopSecurityManager()
+        val backend = object : DesktopServerBackend {
+            override fun loadStaticAsset(relativePath: String) = null
+            override suspend fun handleCommand(request: DesktopCommandRequest, session: DesktopSessionInfo) =
+                DesktopCommandResponse(request.id, request.opId, request.command, true, "ok")
+            override suspend fun buildInitialState(session: DesktopSessionInfo) = JSONObject()
+        }
+        val server = DesktopConnectServer(srvSec, backend, preferredPort = 0, allowLoopbackFallback = true, bindHostOverride = "127.0.0.1")
+        try {
+            val status = server.start().getOrThrow()
+            val token = srvSec.exchangePairingCode(status.pairingCode, "PC", "127.0.0.1").sessionToken!!
+            val statusLine = Socket("127.0.0.1", status.port).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                val req = "POST /api/upload HTTP/1.1\r\n" +
+                    "Host: 127.0.0.1:${status.port}\r\n" +
+                    "Authorization: Bearer $token\r\n" +
+                    "Transfer-Encoding: chunked\r\n" +
+                    "Connection: close\r\n\r\n0\r\n\r\n"
+                out.write(req.toByteArray(Charsets.ISO_8859_1))
+                out.flush()
+                readUntilDoubleCrlf(BufferedInputStream(sock.getInputStream())).lineSequence().firstOrNull().orEmpty()
+            }
+            assertTrue("Expected 411 for chunked upload, got: $statusLine", statusLine.contains("411"))
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun server_multipleSessionsBroadcast_andStopClosesBlockedWebSocketsPromptly() {
+        val sec = DesktopSecurityManager()
+        val backend = object : DesktopServerBackend {
+            override fun loadStaticAsset(relativePath: String) = null
+            override suspend fun handleCommand(request: DesktopCommandRequest, session: DesktopSessionInfo) =
+                DesktopCommandResponse(request.id, request.opId, request.command, true, "ok")
+            override suspend fun buildInitialState(session: DesktopSessionInfo) = JSONObject().put("ok", true)
+        }
+        val server = DesktopConnectServer(sec, backend, preferredPort = 0, allowLoopbackFallback = true, bindHostOverride = "127.0.0.1")
+        try {
+            val status = server.start().getOrThrow()
+            val t1 = sec.exchangePairingCode(sec.pairingCode(), "PC 1", "127.0.0.1").sessionToken!!
+            val t2 = sec.exchangePairingCode(sec.pairingCode(), "PC 2", "127.0.0.2").sessionToken!!
+
+            fun openAuthedWs(token: String, keySeed: String): Triple<Socket, OutputStream, BufferedInputStream> {
+                val sock = Socket("127.0.0.1", status.port).apply { soTimeout = 3000 }
+                val out = sock.getOutputStream()
+                val inp = BufferedInputStream(sock.getInputStream())
+                val wsKey = Base64.getEncoder().encodeToString(keySeed.toByteArray())
+                val req = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${status.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $wsKey\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                out.write(req.toByteArray())
+                out.flush()
+                assertTrue(readUntilDoubleCrlf(inp).contains("101"))
+                sendMaskedWsText(out, JSONObject().put("type", "auth").put("token", token).toString())
+                assertEquals("auth_ok", JSONObject(readWsText(inp)).getString("type"))
+                return Triple(sock, out, inp)
+            }
+
+            fun readNextEvent(inp: BufferedInputStream, expectedEvent: String): JSONObject {
+                repeat(4) {
+                    val msg = JSONObject(readWsText(inp))
+                    if (msg.optString("event") == expectedEvent || msg.optString("type") == expectedEvent) return msg
+                }
+                throw AssertionError("Did not receive expected WS event: $expectedEvent")
+            }
+
+            val c1 = openAuthedWs(t1, "1111111111111111")
+            val c2 = openAuthedWs(t2, "2222222222222222")
+            try {
+                // Wait briefly for server socket registration
+                val waitDeadline = System.currentTimeMillis() + 1500L
+                while (server.currentStatus().activeSocketCount < 2 && System.currentTimeMillis() < waitDeadline) {
+                    Thread.sleep(15)
+                }
+                assertEquals(2, server.currentStatus().activeSocketCount)
+                server.broadcastEvent("state.updated", JSONObject().put("revision", 42), revision = 42)
+                assertEquals(42, readNextEvent(c1.third, "state.updated").getInt("revision"))
+                assertEquals(42, readNextEvent(c2.third, "state.updated").getInt("revision"))
+
+                val stopStart = System.currentTimeMillis()
+                server.stop()
+                val elapsed = System.currentTimeMillis() - stopStart
+                assertTrue("Server stop should complete promptly (< 2s), took ${elapsed}ms", elapsed < 2000L)
+            } finally {
+                runCatching { c1.first.close() }
+                runCatching { c2.first.close() }
             }
         } finally {
             server.stop()

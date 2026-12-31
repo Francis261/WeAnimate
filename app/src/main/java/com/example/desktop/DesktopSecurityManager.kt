@@ -137,6 +137,16 @@ class DesktopSecurityManager(
             )
         }
 
+        pruneExpiredSessionsLocked(now)
+        val activeCount = sessionsById.values.count { !it.revoked && now < it.expiresAtMs }
+        if (activeCount >= DesktopProtocol.MAX_ACTIVE_SESSIONS) {
+            return PairingResult(
+                ok = false,
+                errorCode = DesktopErrorCode.RATE_LIMITED,
+                message = "Maximum connected desktops reached. Disconnect an old session on Android.",
+            )
+        }
+
         val tokenBytes = ByteArray(32)
         rng.nextBytes(tokenBytes)
         val rawToken = tokenBytes.joinToString("") { "%02x".format(it) }
@@ -162,6 +172,16 @@ class DesktopSecurityManager(
             sessionInfo = session.toPublicInfo(),
             message = "Paired successfully.",
         )
+    }
+
+    private fun pruneExpiredSessionsLocked(nowMs: Long) {
+        val expired = sessionsById.values.filter { it.revoked || nowMs >= it.expiresAtMs }
+        if (expired.size > 32) {
+            expired.forEach { s ->
+                sessionsById.remove(s.sessionId)
+                sessionIdByTokenHash.remove(s.tokenHashHex)
+            }
+        }
     }
 
     sealed interface AuthResult {
@@ -228,30 +248,47 @@ class DesktopSecurityManager(
             .sortedByDescending { it.lastSeenAtMs }
             .map { it.toPublicInfo() }
 
+    fun getActiveSession(sessionId: String): AuthResult {
+        val session = sessionsById[sessionId]
+            ?: return AuthResult.Invalid(DesktopErrorCode.UNAUTHORIZED, "Session not found.")
+        val now = clock()
+        if (session.revoked) {
+            return AuthResult.Invalid(DesktopErrorCode.SESSION_REVOKED, "Session has been revoked on Android.")
+        }
+        if (now >= session.expiresAtMs) {
+            return AuthResult.Invalid(DesktopErrorCode.SESSION_EXPIRED, "Session expired. Please pair again.")
+        }
+        session.lastSeenAtMs = now
+        return AuthResult.Valid(session.toPublicInfo())
+    }
+
     fun checkHttpRateLimit(remoteAddress: String): Boolean =
         consumeRateToken(ipBuckets, remoteAddress, capacity = 60.0, refillPerSec = 25.0, nowMs = clock())
 
     fun checkCommandRateLimit(sessionId: String): Boolean =
         consumeRateToken(sessionBuckets, sessionId, capacity = 120.0, refillPerSec = 60.0, nowMs = clock())
 
-    fun lookupCachedOpResponse(opId: String): String? {
+    fun lookupCachedOpResponse(opId: String, sessionId: String = ""): String? {
         if (opId.isBlank()) return null
-        return synchronized(opIdCache) { opIdCache[opId] }
+        val key = if (sessionId.isBlank()) opId else "$sessionId:$opId"
+        return synchronized(opIdCache) { opIdCache[key] }
     }
 
-    fun cacheOpResponse(opId: String, responseJson: String) {
+    fun cacheOpResponse(opId: String, responseJson: String, sessionId: String = "") {
         if (opId.isBlank()) return
-        synchronized(opIdCache) { opIdCache[opId] = responseJson }
+        val key = if (sessionId.isBlank()) opId else "$sessionId:$opId"
+        synchronized(opIdCache) { opIdCache[key] = responseJson }
     }
 
     fun isAllowedOrigin(originHeader: String?, hostHeader: String?): Boolean {
         if (originHeader.isNullOrBlank()) return true // Same-origin or non-browser client
         val trimmedOrigin = originHeader.trim()
         if (trimmedOrigin == "null") return false
-        val originAuthority = trimmedOrigin
+        val lower = trimmedOrigin.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+        val originAuthority = lower
             .substringAfter("://", "")
             .substringBefore("/")
-            .lowercase()
         if (originAuthority.isEmpty()) return false
         val expectedHost = hostHeader?.trim()?.lowercase().orEmpty()
         if (expectedHost.isNotEmpty() && originAuthority == expectedHost) return true
@@ -271,6 +308,8 @@ class DesktopSecurityManager(
         const val DEFAULT_SESSION_TTL_MS = 12L * 60L * 60L * 1000L // 12 hours
         private const val PAIRING_CODE_LENGTH = 8
         private const val MAX_OP_ID_CACHE_ENTRIES = 512
+        private const val MAX_RATE_BUCKETS = 512
+        private const val RATE_BUCKET_STALE_MS = 60L * 60L * 1000L // 1 hour
         // Ambiguity-free alphabet (no 0/O, 1/I/L)
         private const val PAIRING_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 
@@ -336,6 +375,10 @@ class DesktopSecurityManager(
         refillPerSec: Double,
         nowMs: Long,
     ): Boolean {
+        if (map.size > MAX_RATE_BUCKETS) {
+            val cutoff = nowMs - RATE_BUCKET_STALE_MS
+            map.entries.removeIf { it.value.lastRefillMs < cutoff }
+        }
         val bucket = map.computeIfAbsent(key) { RateBucket(capacity, nowMs) }
         synchronized(bucket) {
             val elapsedSec = ((nowMs - bucket.lastRefillMs).coerceAtLeast(0L)) / 1000.0
