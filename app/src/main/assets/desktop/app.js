@@ -228,11 +228,21 @@
       if (msg.type === "auth_ok") {
         runtime.reconnectAttempt = 0;
         setConnState("connected");
+        clearInterval(runtime.pingTimer);
+        runtime.pingTimer = setInterval(() => {
+          if (runtime.ws && runtime.ws.readyState === WebSocket.OPEN) {
+            try { runtime.ws.send(JSON.stringify({ v: PROTOCOL_VERSION, type: "ping" })); } catch (_e) {}
+          }
+        }, 20000);
         if (msg.state) {
           applyInitialPayload(msg.state);
         }
         fireCommand("canvas.render_frame", { maxEdge: 1080 }, false);
         showToast("Connected to WeAnimate on Android");
+        return;
+      }
+
+      if (msg.type === "pong") {
         return;
       }
 
@@ -274,7 +284,10 @@
     };
 
     ws.onclose = () => {
-      if (runtime.ws === ws) runtime.ws = null;
+      if (runtime.ws !== ws) return; // Ignore close from a superseded socket
+      runtime.ws = null;
+      clearInterval(runtime.pingTimer);
+      runtime.pingTimer = null;
       for (const [id, entry] of runtime.pending.entries()) {
         entry.reject(new Error("Connection closed before command completed."));
         runtime.pending.delete(id);

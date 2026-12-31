@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
@@ -50,7 +51,7 @@ object DesktopConnectManager {
             onOpenProjectRequested = { pid -> openProjectHandler?.invoke(pid) },
             onStatusChangedCallback = { refreshStatus() },
             onClientAuthCallback = { clientId, _ ->
-                scope.launch { pushFrameToClient(clientId) }
+                scope.launch(Dispatchers.IO) { pushFrameToClient(clientId) }
             },
         )
     }
@@ -264,14 +265,20 @@ object DesktopConnectManager {
                 lastPushedPlaying = st.isPlaying
                 lastPushedAiRunning = st.aiArtistState.isRunning
 
-                // Throttle state & preview pushes to ~20 fps max while playing / drawing
+                // Throttle state & preview pushes to ~20 fps max while playing / drawing,
+                // and ALWAYS perform serialization/rendering on Default and socket I/O on IO
+                // (never on Android Main thread, which throws NetworkOnMainThreadException).
                 pushJob?.cancel()
-                pushJob = launch {
+                pushJob = scope.launch(Dispatchers.IO) {
                     delay(if (st.isPlaying) 45L else 30L)
-                    val editorJson = bridge.serializeEditorState(st)
+                    val editorJson = withContext(Dispatchers.Default) {
+                        bridge.serializeEditorState(st)
+                    }
                     srv.broadcastEvent("state.updated", editorJson, revision = st.revision)
                     if (needFrameRender || aiChanged) {
-                        val packet = bridge.renderPreviewPacket(st, maxEdge = if (st.isPlaying) 720 else 1080)
+                        val packet = withContext(Dispatchers.Default) {
+                            bridge.renderPreviewPacket(st, maxEdge = if (st.isPlaying) 720 else 1080)
+                        }
                         if (packet != null) {
                             srv.broadcastBinaryFrame(packet.bytes)
                         }
@@ -284,9 +291,14 @@ object DesktopConnectManager {
     private suspend fun pushFrameToClient(clientId: String) {
         val srv = server ?: return
         val vm = attachedEditorVm ?: return
-        val packet = bridge.renderPreviewPacket(vm.uiState.value, maxEdge = 1080)
+        val snapshot = vm.uiState.value
+        val packet = withContext(Dispatchers.Default) {
+            bridge.renderPreviewPacket(snapshot, maxEdge = 1080)
+        }
         if (packet != null) {
-            srv.sendBinaryToClient(clientId, packet.bytes)
+            withContext(Dispatchers.IO) {
+                srv.sendBinaryToClient(clientId, packet.bytes)
+            }
         }
     }
 }

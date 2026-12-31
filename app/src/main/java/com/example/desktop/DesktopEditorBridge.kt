@@ -217,8 +217,11 @@ class DesktopEditorBridge(
                 )
                 repo.saveProject(created, generateThumbnail = true)
                 withContext(Dispatchers.Main) {
-                    onOpenProjectRequested?.invoke(created.id)
-                    vm?.openProject(created.id)
+                    if (onOpenProjectRequested != null) {
+                        onOpenProjectRequested.invoke(created.id)
+                    } else {
+                        vm?.openProject(created.id)
+                    }
                 }
                 val loaded = if (vm != null) awaitProjectLoaded(vm, created.id) else true
                 return ok(
@@ -239,8 +242,11 @@ class DesktopEditorBridge(
                 val exists = repo?.loadProject(projectId) != null
                 if (!exists) return err(request, DesktopErrorCode.NOT_FOUND, "Project not found.")
                 withContext(Dispatchers.Main) {
-                    onOpenProjectRequested?.invoke(projectId)
-                    vm?.openProject(projectId)
+                    if (onOpenProjectRequested != null) {
+                        onOpenProjectRequested.invoke(projectId)
+                    } else {
+                        vm?.openProject(projectId)
+                    }
                 }
                 val loaded = if (vm != null) awaitProjectLoaded(vm, projectId) else true
                 return ok(

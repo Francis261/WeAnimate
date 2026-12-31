@@ -89,7 +89,7 @@ class DesktopConnectServer(
     private val bindHostOverride: String? = null,
     private val useTls: Boolean = false,
     private val unauthTimeoutMs: Long = 10_000L,
-    private val idleClientTimeoutMs: Long = 90_000L,
+    private val idleClientTimeoutMs: Long = 300_000L,
     private val heartbeatIntervalMs: Long = 20_000L,
     private val allowAnyInterface: Boolean = false,
     initialPublicBaseUrl: String? = null,
@@ -210,7 +210,10 @@ class DesktopConnectServer(
                     out.flush()
                 }
                 true
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                if (!closed && state == DesktopServerState.RUNNING) {
+                    Log.w(tag, "WS send failed for $clientId (opcode=$opcode): ${t.javaClass.simpleName}: ${t.message}")
+                }
                 closeSilently()
                 false
             }
