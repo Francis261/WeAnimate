@@ -32,7 +32,7 @@ object DesktopTlsGenerator {
         val certificate: X509Certificate,
     )
 
-    fun createSslBundle(lanIp: String): SslBundle {
+    fun createSslBundle(lanIp: String, extraIps: List<String> = emptyList()): SslBundle {
         val random = SecureRandom()
         val kpg = KeyPairGenerator.getInstance("EC")
         kpg.initialize(ECGenParameterSpec("secp256r1"), random)
@@ -49,6 +49,7 @@ object DesktopTlsGenerator {
             notAfter = notAfter,
             subjectPublicKeyInfoDer = keyPair.public.encoded,
             lanIp = lanIp,
+            extraIps = extraIps,
         )
 
         val signer = Signature.getInstance("SHA256withECDSA")
@@ -93,11 +94,12 @@ object DesktopTlsGenerator {
         notAfter: Date,
         subjectPublicKeyInfoDer: ByteArray,
         lanIp: String,
+        extraIps: List<String>,
     ): ByteArray {
         val version = derContextExplicit(0, derInteger(BigInteger.valueOf(2))) // v3
         val name = buildCommonName("WeAnimate Local Studio")
         val validity = derSequence(derUtcTime(notBefore), derUtcTime(notAfter))
-        val extensions = derContextExplicit(3, buildExtensions(lanIp))
+        val extensions = derContextExplicit(3, buildExtensions(lanIp, extraIps))
 
         return derSequence(
             version,
@@ -111,7 +113,7 @@ object DesktopTlsGenerator {
         )
     }
 
-    private fun buildExtensions(lanIp: String): ByteArray {
+    private fun buildExtensions(lanIp: String, extraIps: List<String>): ByteArray {
         // Basic Constraints: critical, CA=FALSE
         val basicConstraints = derSequence(
             derOid(intArrayOf(2, 5, 29, 19)),
@@ -129,17 +131,19 @@ object DesktopTlsGenerator {
             derOid(intArrayOf(2, 5, 29, 37)),
             derOctetString(derSequence(derOid(intArrayOf(1, 3, 6, 1, 5, 5, 7, 3, 1)))),
         )
-        // Subject Alternative Name (DNS:localhost, IP:127.0.0.1, IP:<lanIp>)
+        // Subject Alternative Name (DNS:localhost, IP:127.0.0.1, plus all active non-wildcard IPs)
         val sanItems = mutableListOf<ByteArray>()
         sanItems += derContextPrimitive(2, "localhost".toByteArray(Charsets.US_ASCII))
         sanItems += derContextPrimitive(7, byteArrayOf(127, 0, 0, 1))
-        val parsedIp = runCatching { InetAddress.getByName(lanIp).address }.getOrNull()
-        if (parsedIp != null && (parsedIp.size == 4 || parsedIp.size == 16)) {
-            val isLoopback4 = parsedIp.size == 4 &&
-                parsedIp[0].toInt() == 127 && parsedIp[1].toInt() == 0 &&
-                parsedIp[2].toInt() == 0 && parsedIp[3].toInt() == 1
-            if (!isLoopback4) {
-                sanItems += derContextPrimitive(7, parsedIp)
+        val seenIpKeys = mutableSetOf("127.0.0.1")
+        (listOf(lanIp) + extraIps).forEach { rawIp ->
+            val clean = rawIp.trim()
+            if (clean.isEmpty() || clean == "0.0.0.0" || clean == "::" || !seenIpKeys.add(clean)) return@forEach
+            val parsedAddr = runCatching { InetAddress.getByName(clean) }.getOrNull() ?: return@forEach
+            if (parsedAddr.isAnyLocalAddress || parsedAddr.isLoopbackAddress) return@forEach
+            val bytes = parsedAddr.address
+            if (bytes.size == 4 || bytes.size == 16) {
+                sanItems += derContextPrimitive(7, bytes)
             }
         }
         val san = derSequence(

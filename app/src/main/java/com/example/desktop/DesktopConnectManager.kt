@@ -73,6 +73,12 @@ object DesktopConnectManager {
     private val _keepAliveInBackground = MutableStateFlow(true)
     val keepAliveInBackground: StateFlow<Boolean> = _keepAliveInBackground.asStateFlow()
 
+    private val _publicBaseUrl = MutableStateFlow<String?>(null)
+    val publicBaseUrl: StateFlow<String?> = _publicBaseUrl.asStateFlow()
+
+    private const val PREFS_NAME = "desktop_connect_prefs"
+    private const val KEY_PUBLIC_URL = "public_base_url"
+
     fun init(
         context: Context,
         editorViewModel: EditorViewModel,
@@ -82,12 +88,42 @@ object DesktopConnectManager {
         if (appContext == null) {
             appContext = ctx
             repository = AnimationRepository(ctx)
+            val savedUrl = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_PUBLIC_URL, null)
+                ?.let { DesktopSecurityManager.normalizePublicBaseUrl(it) }
+            _publicBaseUrl.value = savedUrl
+            security.setAllowedPublicOrigin(savedUrl)
+            refreshStatus()
         }
         openProjectHandler = onOpenProject
         if (attachedEditorVm !== editorViewModel) {
             attachedEditorVm = editorViewModel
             startObservingEditor(editorViewModel)
         }
+    }
+
+    fun setPublicBaseUrl(rawUrl: String?): Result<Unit> {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) {
+            _publicBaseUrl.value = null
+            security.setAllowedPublicOrigin(null)
+            server?.setPublicBaseUrl(null)
+            appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                ?.edit()?.remove(KEY_PUBLIC_URL)?.apply()
+            refreshStatus()
+            return Result.success(Unit)
+        }
+        val normalized = DesktopSecurityManager.normalizePublicBaseUrl(trimmed)
+            ?: return Result.failure(
+                IllegalArgumentException("Enter a root http:// or https:// URL without paths, query strings, or spaces (e.g., https://studio.trycloudflare.com)."),
+            )
+        _publicBaseUrl.value = normalized
+        security.setAllowedPublicOrigin(normalized)
+        server?.setPublicBaseUrl(normalized)
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()?.putString(KEY_PUBLIC_URL, normalized)?.apply()
+        refreshStatus()
+        return Result.success(Unit)
     }
 
     fun setShowSheet(show: Boolean) {
@@ -137,8 +173,10 @@ object DesktopConnectManager {
                 security = security,
                 backend = bridge,
                 preferredPort = preferredPort,
-                allowLoopbackFallback = false,
+                allowLoopbackFallback = true,
                 useTls = _tlsEnabled.value,
+                allowAnyInterface = true,
+                initialPublicBaseUrl = _publicBaseUrl.value,
             )
         }
         val res = server?.start()
@@ -185,8 +223,14 @@ object DesktopConnectManager {
     }
 
     private fun refreshStatus() {
-        val base = server?.currentStatus() ?: DesktopServerStatus(tlsEnabled = _tlsEnabled.value)
-        val next = base.copy(keepAliveInBackground = _keepAliveInBackground.value)
+        val base = server?.currentStatus() ?: DesktopServerStatus(
+            tlsEnabled = _tlsEnabled.value,
+            publicBaseUrl = _publicBaseUrl.value,
+        )
+        val next = base.copy(
+            keepAliveInBackground = _keepAliveInBackground.value,
+            publicBaseUrl = base.publicBaseUrl ?: _publicBaseUrl.value,
+        )
         _status.value = next
         val urlForQr = next.pairingUrl ?: next.url
         if (next.state == DesktopServerState.RUNNING && !urlForQr.isNullOrBlank()) {

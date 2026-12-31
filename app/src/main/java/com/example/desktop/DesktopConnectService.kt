@@ -99,7 +99,7 @@ class DesktopConnectService : Service() {
                 "Desktop Connect Hosting",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Shows when WeAnimate Desktop Connect is hosting on your local network."
+                description = "Shows when WeAnimate Desktop Connect is hosting for browser connections."
                 setShowBadge(false)
             }
             nm.createNotificationChannel(channel)
@@ -138,14 +138,19 @@ class DesktopConnectService : Service() {
             val clientLabel = if (clients == 1) "1 desktop connected" else "$clients desktops connected"
             "${status.url} · $clientLabel"
         } else {
-            "Preparing local workspace…"
+            "Preparing workspace host…"
+        }
+        val subText = when {
+            !status.publicBaseUrl.isNullOrBlank() -> "Public / Tunnel"
+            status.bindAllInterfaces -> "All interfaces"
+            else -> "Local Network"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(text)
-            .setSubText("Local Wi-Fi")
+            .setSubText(subText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)

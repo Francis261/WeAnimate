@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
@@ -38,7 +39,9 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
@@ -47,11 +50,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,9 +104,12 @@ fun DesktopConnectDialog(
     onDisconnectAll: () -> Unit,
     onToggleBackgroundHosting: (Boolean) -> Unit,
     onToggleTls: (Boolean) -> Unit,
+    onSetPublicUrl: (String?) -> Result<Unit> = { Result.success(Unit) },
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    var publicUrlDraft by remember(status.publicBaseUrl) { mutableStateOf(status.publicBaseUrl.orEmpty()) }
+    var publicUrlError by remember { mutableStateOf<String?>(null) }
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { /* Hosting continues regardless of notification permission */ }
@@ -240,13 +251,13 @@ fun DesktopConnectDialog(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Icon(
-                                    Icons.Rounded.Wifi,
+                                    if (!status.publicBaseUrl.isNullOrBlank()) Icons.Rounded.Public else Icons.Rounded.Wifi,
                                     contentDescription = null,
                                     tint = OnionPrevBlue,
                                     modifier = Modifier.size(15.dp),
                                 )
                                 Text(
-                                    text = status.interfaceName,
+                                    text = if (!status.publicBaseUrl.isNullOrBlank()) "Public / Tunnel" else status.interfaceName,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextSecondary,
                                     fontFamily = MonoFontFamily,
@@ -334,7 +345,11 @@ fun DesktopConnectDialog(
                             }
 
                             Text(
-                                text = "Open on any desktop browser on the same Wi-Fi:",
+                                text = when {
+                                    !status.publicBaseUrl.isNullOrBlank() -> "Share this public/tunnel link with anyone to open & pair:"
+                                    status.bindAllInterfaces -> "Open via Wi-Fi, Hotspot, VPN, Mobile Data, or forward port ${status.port}:"
+                                    else -> "Open in any browser that can reach this device:"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary,
                             )
@@ -375,6 +390,76 @@ fun DesktopConnectDialog(
                                             tint = TextPrimary,
                                             modifier = Modifier.size(18.dp),
                                         )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val shareUrl = status.pairingUrl ?: status.url
+                                            shareTextLink(context, "Open my WeAnimate Desktop session:\n$shareUrl")
+                                        },
+                                        modifier = Modifier.testTag("desktop_connect_share_url"),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Share,
+                                            contentDescription = stringResource(R.string.desktop_connect_share_url),
+                                            tint = BrandPinkSoft,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (status.reachableUrls.size > 1) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = "ALL REACHABLE ADDRESSES",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextTertiary,
+                                        letterSpacing = 0.7.sp,
+                                    )
+                                    status.reachableUrls.forEachIndexed { idx, ep ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(StudioSurface)
+                                                .padding(start = 10.dp, end = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).padding(vertical = 4.dp)) {
+                                                Text(
+                                                    text = ep.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (ep.isPublic) StudioSuccess else TextSecondary,
+                                                )
+                                                Text(
+                                                    text = ep.url,
+                                                    fontFamily = MonoFontFamily,
+                                                    fontSize = 11.sp,
+                                                    color = TextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    copyToClipboard(context, ep.label, ep.url)
+                                                    Toast.makeText(context, "Copied ${ep.label} URL", Toast.LENGTH_SHORT).show()
+                                                },
+                                                modifier = Modifier.testTag("desktop_connect_copy_endpoint_$idx"),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.ContentCopy,
+                                                    contentDescription = "Copy ${ep.label} URL",
+                                                    tint = TextSecondary,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -460,6 +545,122 @@ fun DesktopConnectDialog(
                                 session = sess,
                                 onRevoke = { onRevokeSession(sess.sessionId) },
                             )
+                        }
+                    }
+                }
+
+                // Optional Public / Tunnel URL Configuration (no Wi-Fi required)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = StudioSurfaceHigh,
+                    border = BorderStroke(1.dp, StudioOutlineSubtle),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Public,
+                                contentDescription = null,
+                                tint = OnionPrevBlue,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Public / Tunnel URL (optional)",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimary,
+                            )
+                        }
+                        Text(
+                            text = "No Wi-Fi needed: forward port ${status.port} or point Cloudflare Tunnel, ngrok, Tailscale, or SSH -R to 127.0.0.1:${status.port}, then paste the public link here so QR & Share use it.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextTertiary,
+                            lineHeight = 15.sp,
+                        )
+                        OutlinedTextField(
+                            value = publicUrlDraft,
+                            onValueChange = {
+                                publicUrlDraft = it
+                                publicUrlError = null
+                            },
+                            singleLine = true,
+                            placeholder = {
+                                Text(
+                                    text = "https://your-studio.trycloudflare.com",
+                                    fontSize = 12.sp,
+                                    color = TextTertiary,
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("desktop_connect_public_url_input"),
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = MonoFontFamily,
+                                color = TextPrimary,
+                            ),
+                        )
+                        if (publicUrlDraft.trim().lowercase().startsWith("http://")) {
+                            Text(
+                                text = "Warning: prefer https:// for public links so pairing codes and drawings stay encrypted in transit.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioWarning,
+                            )
+                        }
+                        if (!publicUrlError.isNullOrBlank()) {
+                            Text(
+                                text = publicUrlError.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioError,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (!status.publicBaseUrl.isNullOrBlank() || publicUrlDraft.isNotBlank()) {
+                                TextButton(
+                                    onClick = {
+                                        publicUrlDraft = ""
+                                        publicUrlError = null
+                                        onSetPublicUrl(null)
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("desktop_connect_public_url_clear"),
+                                ) {
+                                    Text("Clear", color = TextSecondary)
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    val res = onSetPublicUrl(publicUrlDraft.ifBlank { null })
+                                    if (res.isSuccess) {
+                                        publicUrlError = null
+                                        Toast.makeText(
+                                            context,
+                                            if (publicUrlDraft.isBlank()) "Cleared public URL" else "Saved public link",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    } else {
+                                        publicUrlError = res.exceptionOrNull()?.message ?: "Invalid URL"
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, StudioOutline),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("desktop_connect_public_url_save"),
+                            ) {
+                                Text("Apply URL", color = TextPrimary)
+                            }
                         }
                     }
                 }
@@ -555,7 +756,7 @@ fun DesktopConnectDialog(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Local Wi-Fi only with one-time rotating pairing codes, revocable session tokens, idle timeouts, and rate limiting. Your API keys never leave this device.",
+                            text = "Listens on all active interfaces (Wi-Fi, Hotspot, VPN, Mobile Data, and localhost tunnels). Protected by one-time rotating pairing codes, revocable session tokens, idle timeouts, and rate limiting. Prefer HTTPS or an HTTPS tunnel when sharing outside a private network. Your API keys never leave this device.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                             lineHeight = 16.sp,
@@ -620,4 +821,14 @@ private fun ConnectedSessionRow(
 private fun copyToClipboard(context: Context, label: String, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     cm.setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
+private fun shareTextLink(context: Context, text: String) {
+    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(sendIntent, "Share WeAnimate Desktop Link"))
+    }
 }

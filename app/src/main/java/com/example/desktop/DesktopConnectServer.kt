@@ -91,6 +91,8 @@ class DesktopConnectServer(
     private val unauthTimeoutMs: Long = 10_000L,
     private val idleClientTimeoutMs: Long = 90_000L,
     private val heartbeatIntervalMs: Long = 20_000L,
+    private val allowAnyInterface: Boolean = false,
+    initialPublicBaseUrl: String? = null,
 ) {
     private val tag = "WeAnimateDesktopSrv"
     private var scope: CoroutineScope? = null
@@ -103,6 +105,12 @@ class DesktopConnectServer(
 
     @Volatile
     private var hostIp: String? = null
+
+    @Volatile
+    private var boundAllInterfaces: Boolean = false
+
+    @Volatile
+    private var publicBaseUrl: String? = initialPublicBaseUrl?.let { DesktopSecurityManager.normalizePublicBaseUrl(it) }
 
     @Volatile
     private var interfaceName: String? = null
@@ -118,6 +126,24 @@ class DesktopConnectServer(
 
     @Volatile
     private var tlsFingerprint: String? = null
+
+    init {
+        security.setAllowedPublicOrigin(publicBaseUrl)
+    }
+
+    fun setPublicBaseUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) {
+            publicBaseUrl = null
+            security.setAllowedPublicOrigin(null)
+            backend.onStatusChanged()
+            return true
+        }
+        val normalized = DesktopSecurityManager.normalizePublicBaseUrl(rawUrl) ?: return false
+        publicBaseUrl = normalized
+        security.setAllowedPublicOrigin(normalized)
+        backend.onStatusChanged()
+        return true
+    }
 
     private val clientSeq = AtomicInteger(1)
     private val clients = ConcurrentHashMap<String, WsClient>()
@@ -203,27 +229,57 @@ class DesktopConnectServer(
         }
         state = DesktopServerState.STARTING
         errorMessage = null
-        val endpoint = if (!bindHostOverride.isNullOrBlank()) {
-            LocalNetworkDiscovery.LanEndpoint(
-                ipAddress = bindHostOverride,
-                interfaceName = if (bindHostOverride == "127.0.0.1") "loopback" else "custom",
-                isPrivateLan = bindHostOverride.startsWith("10.") || bindHostOverride.startsWith("192.168.") || bindHostOverride.startsWith("172."),
-                isLoopback = bindHostOverride == "127.0.0.1",
+        val allEndpoints = LocalNetworkDiscovery.discoverAllReachableAddresses(includeLoopback = true)
+        val bindAddress: String
+        val displayEndpoint: LocalNetworkDiscovery.LanEndpoint?
+        val bindAll: Boolean
+
+        if (!bindHostOverride.isNullOrBlank()) {
+            bindAddress = bindHostOverride
+            bindAll = bindHostOverride == LocalNetworkDiscovery.WILDCARD_IPV4
+            displayEndpoint = if (bindAll) {
+                allEndpoints.firstOrNull { !it.isLoopback } ?: allEndpoints.firstOrNull()
+            } else {
+                LocalNetworkDiscovery.LanEndpoint(
+                    ipAddress = bindHostOverride,
+                    interfaceName = if (bindHostOverride == "127.0.0.1") "loopback" else "custom",
+                    isPrivateLan = bindHostOverride.startsWith("10.") || bindHostOverride.startsWith("192.168.") || bindHostOverride.startsWith("172."),
+                    isLoopback = bindHostOverride == "127.0.0.1",
+                )
+            }
+        } else if (allowAnyInterface) {
+            bindAddress = LocalNetworkDiscovery.WILDCARD_IPV4
+            bindAll = true
+            displayEndpoint = allEndpoints.firstOrNull { !it.isLoopback } ?: LocalNetworkDiscovery.LanEndpoint(
+                ipAddress = "127.0.0.1",
+                interfaceName = "loopback",
+                isPrivateLan = false,
+                isLoopback = true,
+                kindLabel = "Localhost (Tunnel)",
             )
         } else {
-            LocalNetworkDiscovery.discoverBestLanAddress(allowLoopbackFallback = allowLoopbackFallback)
+            val best = LocalNetworkDiscovery.discoverBestLanAddress(allowLoopbackFallback = allowLoopbackFallback)
+            bindAddress = best?.ipAddress.orEmpty()
+            bindAll = false
+            displayEndpoint = best
         }
-        if (endpoint == null) {
+
+        if (displayEndpoint == null || bindAddress.isEmpty()) {
             state = DesktopServerState.ERROR
-            errorMessage = "No active Wi-Fi or local network detected. Connect both devices to the same Wi-Fi network or hotspot."
+            errorMessage = "No active network interface detected. Enable Wi-Fi, Hotspot, Mobile Data, VPN, or allow all-interface tunnel hosting."
             backend.onStatusChanged()
             return Result.failure(IllegalStateException(errorMessage))
         }
 
         return try {
-            val sslBundle = if (useTls) DesktopTlsGenerator.createSslBundle(endpoint.ipAddress) else null
+            val extraSanIps = allEndpoints.map { it.ipAddress }.filter { !LocalNetworkDiscovery.isLoopbackAddress(it) }
+            val sslBundle = if (useTls) {
+                DesktopTlsGenerator.createSslBundle(displayEndpoint.ipAddress, extraIps = extraSanIps)
+            } else {
+                null
+            }
             val ss = LocalNetworkDiscovery.bindAvailableSocket(
-                bindHost = endpoint.ipAddress,
+                bindHost = bindAddress,
                 preferredPort = preferredPort,
                 serverSocketFactory = sslBundle?.let { bundle ->
                     { port, addr ->
@@ -238,8 +294,15 @@ class DesktopConnectServer(
                 },
             )
             serverSocket = ss
-            hostIp = endpoint.ipAddress
-            interfaceName = endpoint.interfaceName
+            hostIp = displayEndpoint.ipAddress
+            boundAllInterfaces = bindAll
+            interfaceName = if (bindAll && displayEndpoint.isLoopback) {
+                "All Interfaces (Tunnel Ready)"
+            } else if (bindAll) {
+                "${displayEndpoint.kindLabel} + All"
+            } else {
+                displayEndpoint.interfaceName
+            }
             boundPort = ss.localPort
             tlsFingerprint = sslBundle?.certSha256Fingerprint
             security.regeneratePairingCode()
@@ -354,10 +417,45 @@ class DesktopConnectServer(
 
     fun currentStatus(): DesktopServerStatus {
         val scheme = if (useTls) "https" else "http"
-        val activeUrl = if (state == DesktopServerState.RUNNING && hostIp != null) {
-            "$scheme://$hostIp:$boundPort"
+        val isRunning = state == DesktopServerState.RUNNING
+        val configuredPublic = publicBaseUrl
+        val reachable = mutableListOf<DesktopReachableEndpoint>()
+        if (isRunning) {
+            if (!configuredPublic.isNullOrBlank()) {
+                reachable += DesktopReachableEndpoint(
+                    label = "Public / Tunnel",
+                    interfaceName = "public",
+                    url = configuredPublic,
+                    isLocalOnly = false,
+                    isPublic = true,
+                )
+            }
+            if (boundAllInterfaces) {
+                LocalNetworkDiscovery.discoverAllReachableAddresses(includeLoopback = true).forEach { ep ->
+                    reachable += DesktopReachableEndpoint(
+                        label = ep.kindLabel,
+                        interfaceName = ep.interfaceName,
+                        url = "$scheme://${ep.ipAddress}:$boundPort",
+                        isLocalOnly = ep.isLoopback,
+                        isPublic = !ep.isPrivateLan && !ep.isLoopback,
+                    )
+                }
+            } else if (hostIp != null) {
+                val isLoop = LocalNetworkDiscovery.isLoopbackAddress(hostIp)
+                reachable += DesktopReachableEndpoint(
+                    label = if (isLoop) "Localhost (Tunnel)" else "Local Network",
+                    interfaceName = interfaceName ?: "network",
+                    url = "$scheme://$hostIp:$boundPort",
+                    isLocalOnly = isLoop,
+                    isPublic = false,
+                )
+            }
+        }
+        val activeUrl = if (isRunning) {
+            configuredPublic ?: reachable.firstOrNull { !it.isLocalOnly }?.url
+                ?: hostIp?.let { "$scheme://$it:$boundPort" }
         } else null
-        val code = if (state == DesktopServerState.RUNNING) security.pairingCode() else ""
+        val code = if (isRunning) security.pairingCode() else ""
         val pairUrl = if (activeUrl != null && code.isNotEmpty()) "$activeUrl/?pair=$code" else null
         return DesktopServerStatus(
             state = state,
@@ -366,7 +464,7 @@ class DesktopConnectServer(
             url = activeUrl,
             pairingUrl = pairUrl,
             pairingCode = code,
-            pairingExpiresAtMs = if (state == DesktopServerState.RUNNING) security.pairingExpiryMs() else 0L,
+            pairingExpiresAtMs = if (isRunning) security.pairingExpiryMs() else 0L,
             interfaceName = interfaceName,
             errorMessage = errorMessage,
             sessions = security.listSessions(),
@@ -375,6 +473,9 @@ class DesktopConnectServer(
             allowLoopbackFallback = allowLoopbackFallback,
             tlsEnabled = useTls,
             tlsCertFingerprint = tlsFingerprint,
+            bindAllInterfaces = boundAllInterfaces,
+            publicBaseUrl = configuredPublic,
+            reachableUrls = reachable,
         )
     }
 
@@ -423,8 +524,15 @@ class DesktopConnectServer(
     }
 
     private suspend fun handleConnection(socket: Socket) {
-        val remoteIp = socket.inetAddress?.hostAddress ?: "unknown"
+        val socketIp = socket.inetAddress?.hostAddress ?: "unknown"
         try {
+            val input = BufferedInputStream(socket.getInputStream(), 16 * 1024)
+            val headerData = readHttpHeaders(input) ?: run {
+                socket.close()
+                return
+            }
+            val (method, rawTarget, headers) = headerData
+            val remoteIp = security.resolveClientIp(socketIp, headers["x-forwarded-for"])
             if (!security.checkHttpRateLimit(remoteIp)) {
                 writeHttpJson(
                     socket.getOutputStream(),
@@ -437,13 +545,6 @@ class DesktopConnectServer(
                 socket.close()
                 return
             }
-
-            val input = BufferedInputStream(socket.getInputStream(), 16 * 1024)
-            val headerData = readHttpHeaders(input) ?: run {
-                socket.close()
-                return
-            }
-            val (method, rawTarget, headers) = headerData
             val path = rawTarget.substringBefore('?')
             val hostHeader = headers["host"]
             val originHeader = headers["origin"]
@@ -712,7 +813,7 @@ class DesktopConnectServer(
             socket.close()
         } catch (t: Throwable) {
             if (t !is SocketException && state == DesktopServerState.RUNNING) {
-                Log.w(tag, "Connection error from $remoteIp: ${t.javaClass.simpleName}: ${t.message}")
+                Log.w(tag, "Connection error from $socketIp: ${t.javaClass.simpleName}: ${t.message}")
             }
             runCatching { socket.close() }
         }

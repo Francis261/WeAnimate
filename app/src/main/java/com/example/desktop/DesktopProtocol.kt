@@ -79,6 +79,14 @@ data class DesktopSessionInfo(
         .put("activeConnections", activeConnections)
 }
 
+data class DesktopReachableEndpoint(
+    val label: String,
+    val interfaceName: String,
+    val url: String,
+    val isLocalOnly: Boolean = false,
+    val isPublic: Boolean = false,
+)
+
 data class DesktopServerStatus(
     val state: DesktopServerState = DesktopServerState.STOPPED,
     val hostIp: String? = null,
@@ -96,6 +104,9 @@ data class DesktopServerStatus(
     val tlsEnabled: Boolean = false,
     val tlsCertFingerprint: String? = null,
     val keepAliveInBackground: Boolean = true,
+    val bindAllInterfaces: Boolean = false,
+    val publicBaseUrl: String? = null,
+    val reachableUrls: List<DesktopReachableEndpoint> = emptyList(),
 ) {
     val activeSessionCount: Int
         get() = sessions.count { !it.revoked }

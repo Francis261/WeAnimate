@@ -56,6 +56,8 @@ class DesktopSecurityManager(
     private var currentPairingCodePlain: String = ""
     @Volatile
     private var pairingExpiresAtMs: Long = 0L
+    @Volatile
+    private var allowedPublicOrigin: String? = null
 
     private val sessionsById = ConcurrentHashMap<String, InternalSession>()
     private val sessionIdByTokenHash = ConcurrentHashMap<String, String>()
@@ -280,6 +282,29 @@ class DesktopSecurityManager(
         synchronized(opIdCache) { opIdCache[key] = responseJson }
     }
 
+    fun setAllowedPublicOrigin(publicBaseUrl: String?) {
+        allowedPublicOrigin = publicBaseUrl?.let { normalizePublicBaseUrl(it) }
+    }
+
+    /**
+     * Uses `X-Forwarded-For` ONLY when the direct TCP peer is loopback (e.g., a local tunnel
+     * such as cloudflared, ngrok, SSH -R, or adb reverse) so external callers cannot spoof
+     * rate-limit identities directly.
+     */
+    fun resolveClientIp(socketIp: String, forwardedForHeader: String?): String {
+        if (!LocalNetworkDiscovery.isLoopbackAddress(socketIp)) return socketIp
+        val first = forwardedForHeader
+            ?.split(',')
+            ?.firstOrNull()
+            ?.trim()
+            ?.trim('[', ']')
+            .orEmpty()
+        if (first.length in 3..45 && first.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == '.' || it == ':' }) {
+            return first
+        }
+        return socketIp
+    }
+
     fun isAllowedOrigin(originHeader: String?, hostHeader: String?): Boolean {
         if (originHeader.isNullOrBlank()) return true // Same-origin or non-browser client
         val trimmedOrigin = originHeader.trim()
@@ -292,6 +317,12 @@ class DesktopSecurityManager(
         if (originAuthority.isEmpty()) return false
         val expectedHost = hostHeader?.trim()?.lowercase().orEmpty()
         if (expectedHost.isNotEmpty() && originAuthority == expectedHost) return true
+        // Exact match against user-configured public/tunnel origin (handles proxies that rewrite Host)
+        val configuredOrigin = allowedPublicOrigin
+        if (configuredOrigin != null) {
+            val normalizedIncoming = normalizePublicBaseUrl(trimmedOrigin)
+            if (normalizedIncoming != null && normalizedIncoming == configuredOrigin) return true
+        }
         // Allow localhost loopback variants matching the same port for local testing
         val originPort = originAuthority.substringAfter(":", "")
         val expectedPort = expectedHost.substringAfter(":", "")
@@ -346,6 +377,32 @@ class DesktopSecurityManager(
             val segments = trimmed.split('/')
             if (segments.any { it.isEmpty() || it == "." || it == ".." }) return null
             return trimmed
+        }
+
+        /**
+         * Validates and normalizes an optional user-supplied public/tunnel/port-forward URL
+         * to a root origin (`http://host[:port]` or `https://host[:port]`).
+         * Rejects non-HTTP schemes, userinfo, query strings, fragments, spaces, and extra paths.
+         */
+        fun normalizePublicBaseUrl(rawUrl: String): String? {
+            val trimmed = rawUrl.trim().trimEnd('/')
+            if (trimmed.isEmpty() || trimmed.length > 256) return null
+            if (trimmed.any { it.code <= 0x20 || it == '\\' }) return null
+            if (trimmed.contains('?') || trimmed.contains('#') || trimmed.contains('@')) return null
+            val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme != "http" && scheme != "https") return null
+            val host = uri.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
+            if (uri.path.orEmpty().isNotEmpty() && uri.path != "/") return null
+            val port = uri.port
+            if (port != -1 && port !in 1..65535) return null
+            val isDefaultPort = (scheme == "http" && port == 80) || (scheme == "https" && port == 443)
+            val hostPart = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
+            return if (port == -1 || isDefaultPort) {
+                "$scheme://$hostPart"
+            } else {
+                "$scheme://$hostPart:$port"
+            }
         }
 
         fun formatPairingCodeForDisplay(code: String): String {

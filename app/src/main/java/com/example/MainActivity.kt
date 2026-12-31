@@ -104,6 +104,9 @@ class MainActivity : ComponentActivity() {
                             onToggleTls = { enabled ->
                                 com.example.desktop.DesktopConnectManager.setTlsEnabled(enabled)
                             },
+                            onSetPublicUrl = { rawUrl ->
+                                com.example.desktop.DesktopConnectManager.setPublicBaseUrl(rawUrl)
+                            },
                             onDismiss = { com.example.desktop.DesktopConnectManager.setShowSheet(false) },
                         )
                     }

@@ -11,6 +11,7 @@ import com.example.desktop.DesktopSecurityManager
 import com.example.desktop.DesktopServerBackend
 import com.example.desktop.DesktopServerState
 import com.example.desktop.DesktopSessionInfo
+import com.example.desktop.DesktopTlsGenerator
 import com.example.desktop.LocalNetworkDiscovery
 import com.example.desktop.QrCodeGenerator
 import kotlinx.coroutines.runBlocking
@@ -617,6 +618,116 @@ class DesktopConnectTest {
         } finally {
             server.stop()
         }
+    }
+
+    @Test
+    fun security_publicUrlNormalization_originMatching_andLoopbackOnlyForwardedFor() {
+        assertEquals(
+            "https://my-studio.trycloudflare.com",
+            DesktopSecurityManager.normalizePublicBaseUrl("  https://MY-STUDIO.trycloudflare.com/  "),
+        )
+        assertEquals(
+            "http://203.0.113.10:8765",
+            DesktopSecurityManager.normalizePublicBaseUrl("http://203.0.113.10:8765"),
+        )
+        assertEquals(
+            "https://studio.example.com",
+            DesktopSecurityManager.normalizePublicBaseUrl("https://studio.example.com:443/"),
+        )
+        assertNull(DesktopSecurityManager.normalizePublicBaseUrl("ftp://studio.example.com"))
+        assertNull(DesktopSecurityManager.normalizePublicBaseUrl("javascript:alert(1)"))
+        assertNull(DesktopSecurityManager.normalizePublicBaseUrl("https://user:pass@studio.example.com"))
+        assertNull(DesktopSecurityManager.normalizePublicBaseUrl("https://studio.example.com/subpath"))
+        assertNull(DesktopSecurityManager.normalizePublicBaseUrl("https://studio.example.com?pair=1234"))
+        assertNull(DesktopSecurityManager.normalizePublicBaseUrl("https://studio.example.com#frag"))
+        assertNull(DesktopSecurityManager.normalizePublicBaseUrl("https://studio.example.com:99999"))
+
+        val sec = DesktopSecurityManager()
+        sec.setAllowedPublicOrigin("https://demo-tunnel.trycloudflare.com")
+        assertTrue(sec.isAllowedOrigin("https://demo-tunnel.trycloudflare.com", "127.0.0.1:8765"))
+        assertTrue(sec.isAllowedOrigin("https://demo-tunnel.trycloudflare.com", "demo-tunnel.trycloudflare.com"))
+        assertFalse(sec.isAllowedOrigin("https://evil.example.com", "127.0.0.1:8765"))
+        assertFalse(sec.isAllowedOrigin("null", "demo-tunnel.trycloudflare.com"))
+
+        // X-Forwarded-For only trusted when direct TCP peer is loopback
+        assertEquals("203.0.113.9", sec.resolveClientIp("127.0.0.1", "203.0.113.9, 127.0.0.1"))
+        assertEquals("2001:db8::5", sec.resolveClientIp("::1", "2001:db8::5"))
+        assertEquals("127.0.0.1", sec.resolveClientIp("127.0.0.1", "bad ip!"))
+        assertEquals("192.168.1.50", sec.resolveClientIp("192.168.1.50", "203.0.113.9"))
+    }
+
+    @Test
+    fun server_wildcardAllInterfaceMode_startsWithoutWifi_exposesPublicTunnelUrl_andAcceptsTunnelOrigin() {
+        val sec = DesktopSecurityManager()
+        val backend = object : DesktopServerBackend {
+            override fun loadStaticAsset(relativePath: String) = null
+            override suspend fun handleCommand(request: DesktopCommandRequest, session: DesktopSessionInfo) =
+                DesktopCommandResponse(request.id, request.opId, request.command, true, "ok")
+            override suspend fun buildInitialState(session: DesktopSessionInfo) = JSONObject().put("ok", true)
+        }
+        val publicUrl = "https://demo-tunnel.trycloudflare.com"
+        val server = DesktopConnectServer(
+            security = sec,
+            backend = backend,
+            preferredPort = 0,
+            allowLoopbackFallback = true,
+            allowAnyInterface = true,
+            initialPublicBaseUrl = publicUrl,
+        )
+        try {
+            val status = server.start().getOrThrow()
+            assertEquals(DesktopServerState.RUNNING, status.state)
+            assertTrue("Expected wildcard all-interface bind", status.bindAllInterfaces)
+            assertEquals(publicUrl, status.url)
+            assertTrue(status.pairingUrl!!.startsWith("$publicUrl/?pair="))
+            assertTrue(status.reachableUrls.any { it.isPublic && it.url == publicUrl })
+            assertTrue(status.reachableUrls.any { it.isLocalOnly })
+
+            fun sendRawGetStatus(origin: String): String {
+                Socket("127.0.0.1", status.port).use { sock ->
+                    sock.soTimeout = 3000
+                    val out = sock.getOutputStream()
+                    val req = "GET /api/status HTTP/1.1\r\n" +
+                        "Host: 127.0.0.1:${status.port}\r\n" +
+                        "Origin: $origin\r\n" +
+                        "X-Forwarded-For: 203.0.113.42\r\n" +
+                        "Connection: close\r\n\r\n"
+                    out.write(req.toByteArray(Charsets.ISO_8859_1))
+                    out.flush()
+                    return readUntilDoubleCrlf(BufferedInputStream(sock.getInputStream()))
+                        .lineSequence()
+                        .firstOrNull()
+                        .orEmpty()
+                }
+            }
+
+            assertTrue(sendRawGetStatus(publicUrl).contains("200"))
+            assertTrue(sendRawGetStatus("https://evil.example.com").contains("403"))
+
+            // Clearing public URL revokes its extra origin allowance immediately
+            assertTrue(server.setPublicBaseUrl(null))
+            assertNull(server.currentStatus().publicBaseUrl)
+            assertTrue(sendRawGetStatus(publicUrl).contains("403"))
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun tlsGenerator_wildcardOrMultipleSanIps_producesValidCertificate() {
+        val bundle = DesktopTlsGenerator.createSslBundle(
+            lanIp = "0.0.0.0",
+            extraIps = listOf("10.0.0.5", "100.64.0.12", "10.0.0.5"),
+        )
+        assertTrue(bundle.certSha256Fingerprint.isNotBlank())
+        val sans = bundle.certificate.subjectAlternativeNames
+            .orEmpty()
+            .mapNotNull { it.getOrNull(1)?.toString() }
+        assertTrue("Expected localhost DNS SAN", sans.contains("localhost"))
+        assertTrue("Expected 127.0.0.1 IP SAN", sans.contains("127.0.0.1"))
+        assertTrue("Expected LAN IP SAN", sans.contains("10.0.0.5"))
+        assertTrue("Expected VPN/CGNAT IP SAN", sans.contains("100.64.0.12"))
+        assertFalse("Wildcard 0.0.0.0 must not be emitted as a cert SAN", sans.contains("0.0.0.0"))
     }
 
     private fun readUntilDoubleCrlf(inp: InputStream): String {

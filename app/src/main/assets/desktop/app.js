@@ -180,7 +180,7 @@
       connectWebSocket();
       return true;
     } catch (_err) {
-      setConnState("error", "Android server is unreachable. Confirm both devices share Wi-Fi.");
+      setConnState("error", "Android server is unreachable. Check your link, network, or tunnel.");
       el.pairingError.textContent = "Could not reach WeAnimate on Android.";
       el.pairingError.classList.remove("hidden");
       return false;
@@ -288,7 +288,7 @@
       const delayMs = Math.min(800 * Math.pow(1.6, runtime.reconnectAttempt - 1), 8000);
       setConnState(
         "reconnecting",
-        `Connection lost (attempt ${runtime.reconnectAttempt}). Keep WeAnimate open on the same Wi-Fi — retrying in ${Math.round(delayMs / 1000)}s…`
+        `Connection lost (attempt ${runtime.reconnectAttempt}). Keep WeAnimate running and check your network or tunnel — retrying in ${Math.round(delayMs / 1000)}s…`
       );
       clearTimeout(runtime.reconnectTimer);
       runtime.reconnectTimer = setTimeout(connectWebSocket, delayMs);
@@ -298,7 +298,7 @@
       if (!runtime.manualDisconnect && runtime.connState !== "connected") {
         setConnState(
           "error",
-          "Cannot reach WeAnimate on Android. Check Wi-Fi, keep the app running, or rescan the QR code if the IP changed."
+          "Cannot reach WeAnimate on Android. Keep the app running, verify your network or tunnel, or open the latest shared link."
         );
       }
     };
