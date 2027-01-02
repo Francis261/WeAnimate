@@ -203,7 +203,7 @@ class FirebaseAiArtistProvider(
                         appendLine("COMPACT_MODE: Previous response hit max tokens. Emit 1-2 concise tool calls, max 8 elements, max 6 points per path, brief observation/critique. The task, layer ids and active frame above are still authoritative - never restart the task.")
                     } else {
                         if (canvasBitmap != null) {
-                            appendLine("VISION_RULER: Single-frame views show subtle 0.2/0.4/0.6/0.8 edge ticks and faint 0.1 hairlines (AI-only overlay). Read coordinates directly off the ruler for exact placement.")
+                            appendLine("VISION_RULER: Single-frame views show subtle 0.2/0.4/0.6/0.8 edge ticks, faint 0.1 hairlines, and numbered Spatial Grid cell IDs matching SPATIAL_GRID (adaptive COARSE 6x6 / MEDIUM 10x10 / FINE 20x20). Read both edge ticks and numbered cell IDs (regionCells) directly off the image for exact placement.")
                         }
                         appendLine("The attached image is the CURRENT rendered canvas state. Execute high-craft native drawing/refinement tools (max 14 elements this turn for crisp pacing). Only claim what you can actually see in the image.")
                     }

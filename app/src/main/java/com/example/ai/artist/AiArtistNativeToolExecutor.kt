@@ -1243,10 +1243,13 @@ object AiArtistNativeToolExecutor {
             ).clamped()
         } else null
         val isInkBrush = brush == BrushStyle.INK || brush == BrushStyle.G_PEN || brush == BrushStyle.BRUSH_PEN || brush == BrushStyle.MAPPING_PEN || brush == BrushStyle.DIP_PEN_HARD
-        // Do NOT force tapered ribbon rendering onto closed filled contours (it fragments
-        // silhouettes into disconnected straight-line segments). Keep automatic tapering for
-        // open ink linework, lashes, folds, and strands — or when explicitly requested.
-        val useTapered = spec.tapered || (isInkBrush && !(isClosed && effectivelyFilled))
+        // Preserve expressive tapering for open ink strokes, explicit taper/brushTaper requests,
+        // and true cubic Bézier curves (sampled smoothly at 8 subdivisions per segment).
+        // Avoid forcing tapered ribbons onto plain non-cubic closed filled contours, which
+        // previously fragmented simple silhouettes into straight-line chords.
+        val useTapered = spec.tapered ||
+            (spec.brushTaper != null && spec.brushTaper > 0f) ||
+            (isInkBrush && (hasCubic || !(isClosed && effectivelyFilled)))
 
         return StrokeElement(
             points = finalPts,

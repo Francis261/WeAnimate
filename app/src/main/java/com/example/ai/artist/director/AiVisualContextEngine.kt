@@ -5,6 +5,7 @@ import android.graphics.Color
 import com.example.ai.artist.AiStudioInspector
 import com.example.ai.artist.AnimationTaskManager
 import com.example.ai.artist.ArtistInspectionRequest
+import com.example.ai.artist.ArtistLayerRole
 import com.example.ai.artist.ArtistViewportMode
 import com.example.data.model.ProjectData
 import com.example.engine.AnimationQcEngine
@@ -131,6 +132,8 @@ object AiVisualContextEngine {
         supportsVision: Boolean,
         lastSentSignature: String?,
         forceUpload: Boolean = false,
+        stageRole: ArtistLayerRole? = null,
+        stageTitle: String = "",
     ): ProviderVisualContext {
         // The attached image must be the REAL composition the model just produced.
         // Previously every frame > 0 silently swapped the full canvas for an onion-skin
@@ -177,11 +180,17 @@ object AiVisualContextEngine {
             if (adjPreview != null && adjPreview.geometricDeltaHint.isNotBlank()) {
                 append(" | ${adjPreview.geometricDeltaHint}")
             }
+            val activeGridRes = com.example.ai.artist.spatial.SpatialContextFormatter.resolveAdaptiveGridResolution(
+                stageRole = stageRole,
+                stageTitle = stageTitle,
+                inspectionMode = effectiveMode,
+                isFrameEmpty = com.example.ai.artist.spatial.SpatialContextFormatter.isFrameEmpty(project, frameIndex),
+            )
             val spatialSummary = com.example.ai.artist.spatial.SpatialContextFormatter.buildSpatialContextSummary(
                 project = project,
                 frameIndex = frameIndex,
-                resolution = com.example.ai.artist.spatial.SpatialGridResolution.MEDIUM,
-                maxChars = 420,
+                resolution = activeGridRes,
+                maxChars = 640,
             )
             if (spatialSummary.isNotBlank()) {
                 append("\n")

@@ -1,6 +1,8 @@
 package com.example.ai.artist.spatial
 
 import com.example.ai.artist.AiArtistSceneModel
+import com.example.ai.artist.ArtistLayerRole
+import com.example.ai.artist.ArtistViewportMode
 import com.example.data.model.LayerData
 import com.example.data.model.ProjectData
 import com.example.data.model.StrokeElement
@@ -408,6 +410,50 @@ class SpatialOccupancyIndex(val spec: SpatialGridSpec) {
  * Never dumps the entire grid; reports only the active/focus region, key objects, and deltas.
  */
 object SpatialContextFormatter {
+
+    private val FINE_DETAIL_TOKENS = listOf(
+        "eye", "face", "brow", "lip", "mouth", "hand", "finger",
+        "lash", "hair", "detail", "expression", "weapon", "blade",
+        "portrait", "jewel",
+    )
+
+    fun isFrameEmpty(project: ProjectData, frameIndex: Int): Boolean {
+        return project.layers.none { layer ->
+            layer.isVisible &&
+                !layer.isBackgroundFill &&
+                layer.frames.getOrNull(frameIndex)?.elements?.any { !it.isEraser } == true
+        }
+    }
+
+    /**
+     * Picks the spatial grid granularity matching the current stage:
+     * - [SpatialGridResolution.FINE] (20x20) for zoomed regions, ink/shading/highlight/detail
+     *   stages, or fine facial/hand/weapon features.
+     * - [SpatialGridResolution.COARSE] (6x6) for broad background passes or empty-canvas
+     *   layout blocking.
+     * - [SpatialGridResolution.MEDIUM] (10x10) for general blocking and prop stages.
+     */
+    fun resolveAdaptiveGridResolution(
+        stageRole: ArtistLayerRole? = null,
+        stageTitle: String = "",
+        inspectionMode: ArtistViewportMode = ArtistViewportMode.FULL_CANVAS,
+        isFrameEmpty: Boolean = false,
+    ): SpatialGridResolution {
+        val normalizedTitle = stageTitle.lowercase(Locale.US)
+        val hasFineDetailToken = normalizedTitle.isNotBlank() &&
+            FINE_DETAIL_TOKENS.any { token -> normalizedTitle.contains(token) }
+        val isFineRole = stageRole == ArtistLayerRole.LINE_ART ||
+            stageRole == ArtistLayerRole.SHADING ||
+            stageRole == ArtistLayerRole.HIGHLIGHTS ||
+            stageRole == ArtistLayerRole.DETAILS
+
+        return when {
+            inspectionMode == ArtistViewportMode.ZOOM_REGION -> SpatialGridResolution.FINE
+            isFineRole || hasFineDetailToken -> SpatialGridResolution.FINE
+            stageRole == ArtistLayerRole.BACKGROUND || isFrameEmpty -> SpatialGridResolution.COARSE
+            else -> SpatialGridResolution.MEDIUM
+        }
+    }
 
     fun buildSpatialContextSummary(
         project: ProjectData,

@@ -2641,6 +2641,8 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                     supportsVision = provider.capabilities.supportsVision,
                     lastSentSignature = lastSentVisualSignature,
                     forceUpload = pendingReviewContactBmp != null,
+                    stageRole = stage.layerRole,
+                    stageTitle = stage.title,
                 )
             }
             val beforeBmp = visualCtx.bitmap ?: withContext(Dispatchers.Default) {
@@ -2675,6 +2677,13 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                     ArtistViewportMode.COLOR_PASS,
                     ArtistViewportMode.CHARACTER_ONLY,
                 )
+            val isFrameEmpty = com.example.ai.artist.spatial.SpatialContextFormatter.isFrameEmpty(projBefore, frameIdx)
+            val activeGridRes = com.example.ai.artist.spatial.SpatialContextFormatter.resolveAdaptiveGridResolution(
+                stageRole = stage.layerRole,
+                stageTitle = stage.title,
+                inspectionMode = effectiveInspect.mode,
+                isFrameEmpty = isFrameEmpty,
+            )
             val stepPropRatio = AiArtistQualityPolicy.inferCharacterProportionRatio(projBefore, stage.title, task.mainObjective)
             val disposableRulerBmp: Bitmap? = if (shouldOverlayVisionRuler) {
                 rawVisionBmpToSend?.let { src ->
@@ -2682,6 +2691,8 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                         source = src,
                         showProportionGuide = stepPropRatio != null,
                         headUnits = stepPropRatio ?: 5.5f,
+                        showSpatialCells = true,
+                        spatialResolution = activeGridRes,
                     )
                     if (stamped !== src) stamped else null
                 }
@@ -2714,7 +2725,8 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                 project = projBefore,
                 frameIndex = frameIdx,
                 sceneModel = task.sceneModel,
-                maxChars = 480,
+                resolution = activeGridRes,
+                maxChars = 760,
             )
             val (budgetedMemory, memoryAssembly) = AiArtistWorkingMemory.buildCompactSummary(
                 task,

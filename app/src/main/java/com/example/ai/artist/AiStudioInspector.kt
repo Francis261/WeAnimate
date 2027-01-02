@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
+import com.example.ai.artist.spatial.SpatialGridEngine
+import com.example.ai.artist.spatial.SpatialGridResolution
 import com.example.data.model.DrawingTool
 import com.example.data.model.ProjectData
 import com.example.data.model.SymbolItem
@@ -568,6 +570,8 @@ object AiStudioInspector {
         source: Bitmap,
         showProportionGuide: Boolean = false,
         headUnits: Float = 5.5f,
+        showSpatialCells: Boolean = false,
+        spatialResolution: SpatialGridResolution = SpatialGridResolution.MEDIUM,
     ): Bitmap {
         val copy = source.copy(Bitmap.Config.ARGB_8888, true) ?: return source
         val w = copy.width.toFloat()
@@ -702,6 +706,59 @@ object AiStudioInspector {
                 val by = (fy - propH / 2f).coerceIn(2f, (h - propH - padV - 2f).coerceAtLeast(2f))
                 canvas.drawRoundRect(bx, by, bx + tw + padH * 2f, by + propH + padV, 3f, 3f, bgPaint)
                 canvas.drawText(tag, bx + padH, by - propFm.ascent, propTextPaint)
+            }
+        }
+        // Optional subtle numbered spatial grid cells (AI-only overlay) matching `regionCells` IDs.
+        if (showSpatialCells) {
+            val gridSpec = SpatialGridEngine.specFor(spatialResolution, copy.width, copy.height)
+            val cellW = w / gridSpec.cols.toFloat()
+            val cellH = h / gridSpec.rows.toFloat()
+            val minCell = min(cellW, cellH)
+            val step = when {
+                gridSpec.cols <= 10 -> 1
+                minCell >= 34f -> 1
+                minCell >= 20f -> 2
+                else -> 4
+            }
+            val cellLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(46, 56, 189, 248)
+                strokeWidth = 0.85f
+                style = Paint.Style.STROKE
+            }
+            if (spatialResolution != SpatialGridResolution.MEDIUM) {
+                for (c in 1 until gridSpec.cols) {
+                    val gx = c * cellW
+                    canvas.drawLine(gx, 0f, gx, h, cellLinePaint)
+                }
+                for (r in 1 until gridSpec.rows) {
+                    val gy = r * cellH
+                    canvas.drawLine(0f, gy, w, gy, cellLinePaint)
+                }
+            }
+            val cellFont = (minCell * if (step == 1) 0.25f else 0.40f).coerceIn(8.5f, 13f)
+            val cellTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(175, 226, 232, 240)
+                textSize = cellFont
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+            }
+            val cellBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(86, 15, 23, 42)
+                style = Paint.Style.FILL
+            }
+            val cfm = cellTextPaint.fontMetrics
+            val ch = cfm.descent - cfm.ascent
+            for (r in 0 until gridSpec.rows step step) {
+                for (c in 0 until gridSpec.cols step step) {
+                    // Keep top & left margin clear of edge ruler labels
+                    if (r == 0 && c == 0) continue
+                    val id = r * gridSpec.cols + c + 1
+                    val tag = gridSpec.formatCellId(id)
+                    val tw = cellTextPaint.measureText(tag)
+                    val bx = c * cellW + 2f
+                    val by = r * cellH + 2f
+                    canvas.drawRoundRect(bx, by, bx + tw + 4f, by + ch + 1f, 2f, 2f, cellBgPaint)
+                    canvas.drawText(tag, bx + 2f, by - cfm.ascent, cellTextPaint)
+                }
             }
         }
         return copy

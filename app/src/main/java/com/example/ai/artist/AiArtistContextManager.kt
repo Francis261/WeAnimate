@@ -271,14 +271,13 @@ object AiArtistContextManager {
             )
         }
 
-        // ---- optional sections (dropped first when the budget is tight) ----
         if (spatialContextSummary.isNotBlank()) {
             sections.add(
                 AiContextSection(
                     "SPATIAL_GRID",
-                    spatialContextSummary.take(600),
-                    protected = false,
-                    priority = 9,
+                    spatialContextSummary.take(900),
+                    protected = true,
+                    priority = 5,
                 ),
             )
         }
