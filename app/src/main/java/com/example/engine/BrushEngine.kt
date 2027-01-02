@@ -582,6 +582,7 @@ object BrushEngine {
             style == BrushStyle.SUMI_INK ||
             style == BrushStyle.DRY_BRUSH
         val rng = if (jitterAmp > 0.1f) Random(el.id.hashCode() xor 0x5A3C) else null
+        var prevWidth = -1f
         var i = 0
         while (i < n - 1) {
             val nextIdx = (i + spacingStep).coerceAtMost(n - 1)
@@ -629,7 +630,10 @@ object BrushEngine {
                 alphaScale *= (0.38f + 0.62f * avgPressure.coerceIn(0f, 1.15f))
             }
             segPaint.alpha = (baseA * alphaScale).toInt().coerceIn(8, 255)
-            segPaint.strokeWidth = (strokePx * widthFactor).coerceAtLeast(1.0f)
+            val rawWidth = (strokePx * widthFactor).coerceAtLeast(1.0f)
+            val smoothedWidth = if (prevWidth < 0f) rawWidth else (prevWidth * 0.35f + rawWidth * 0.65f)
+            prevWidth = smoothedWidth
+            segPaint.strokeWidth = smoothedWidth
             val jx = if (rng != null) (rng.nextFloat() - 0.5f) * 2f * jitterAmp else 0f
             val jy = if (rng != null) (rng.nextFloat() - 0.5f) * 2f * jitterAmp else 0f
             canvas.drawLine(p0.x * width + jx, p0.y * height + jy, p1.x * width + jx, p1.y * height + jy, segPaint)

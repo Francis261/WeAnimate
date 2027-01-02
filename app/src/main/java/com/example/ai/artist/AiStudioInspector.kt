@@ -85,8 +85,8 @@ data class StudioStateSnapshot(
  */
 object AiStudioInspector {
 
-    private const val FULL_MAX_DIM = 640
-    private const val REGION_MAX_DIM = 512
+    private const val FULL_MAX_DIM = 960
+    private const val REGION_MAX_DIM = 768
 
     fun buildStudioSnapshot(
         project: ProjectData,

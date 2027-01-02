@@ -810,7 +810,7 @@ object ExternalAiChatClient {
 
     private fun encodeBitmapJpegBase64(bitmap: Bitmap): String {
         val baos = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 78, baos)
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 88, baos)
         return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
     }
 }

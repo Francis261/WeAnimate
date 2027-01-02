@@ -133,11 +133,14 @@ object AiArtistQualityPolicy {
     fun isWireframePropDraw(call: ArtistNativeToolCall): Boolean {
         if (call.tool != ArtistNativeToolKind.DRAW_ELEMENTS || call.elements.isEmpty()) return false
         val name = call.layerName.trim()
-        if (!isStaticPropOrBackdropLayer(name) || isBackdropLayerName(name)) return false
         if (isExemptFromSparseWarning(call)) return false
         val hasFilled = call.elements.any { it.filled || it.fillHex.isNotBlank() }
-        if (!hasFilled) return true
-        val lower = name.lowercase()
+        val elementText = call.elements.joinToString(" ") { "${it.label} ${it.partId} ${it.groupTag}".lowercase() }
+        val mentionsProp = STATIC_PROP_TOKENS.any { it in name.lowercase() || it in elementText }
+        val isBackdrop = isBackdropLayerName(name)
+        if (!mentionsProp && (!isStaticPropOrBackdropLayer(name) || isBackdrop)) return false
+        if (!hasFilled && (mentionsProp || !isBackdrop)) return true
+        val lower = "$name $elementText".lowercase()
         if ("table" in lower || "desk" in lower || "chair" in lower) {
             var minY = Float.POSITIVE_INFINITY
             var maxY = Float.NEGATIVE_INFINITY
@@ -170,6 +173,22 @@ object AiArtistQualityPolicy {
                     "Use PLACE_STUDIO_PROP with preset=\"${if ("stool" in lower) "STOOL" else "CHAIR"}\", centerX=0.50, centerY=0.66."
                 "floor" in lower || "ground" in lower || "stage" in lower || "platform" in lower ->
                     "Use PLACE_STUDIO_PROP with preset=\"PLATFORM\", centerX=0.50, centerY=0.68, scaleX=0.70 (or PAINT_ANIME_BACKDROP for a full room/scene)."
+                "car" in lower || "vehicle" in lower || "auto" in lower ->
+                    "Use PLACE_OBJECT_BLUEPRINT with preset=\"CAR\" for accurate body, roof, windows, wheels, headlights, and shadow, then customize/refine it."
+                "house" in lower || "home" in lower || "cottage" in lower || "building" in lower ->
+                    "Use PLACE_OBJECT_BLUEPRINT with preset=\"HOUSE\" for accurate perspective walls, roof, door, windows, and shadow, then customize/refine it."
+                "pine" in lower ->
+                    "Use PLACE_OBJECT_BLUEPRINT with preset=\"PINE_TREE\" for layered shaded foliage and trunk, then customize/refine it."
+                "tree" in lower || "oak" in lower ->
+                    "Use PLACE_OBJECT_BLUEPRINT with preset=\"TREE\" for layered shaded foliage and trunk, then customize/refine it."
+                "rocket" in lower || "spaceship" in lower ->
+                    "Use PLACE_OBJECT_BLUEPRINT with preset=\"ROCKET\" for symmetrical hull, fins, window, and flame, then customize/refine it."
+                "sword" in lower || "katana" in lower || "blade" in lower ->
+                    "Use PLACE_OBJECT_BLUEPRINT with preset=\"SWORD\" for symmetrical bevelled blade, guard, grip, and pommel, then customize/refine it."
+                "lantern" in lower || "lamp" in lower ->
+                    "Use PLACE_OBJECT_BLUEPRINT with preset=\"LANTERN\" for symmetrical glowing lantern structure."
+                "hero" in lower || "knight" in lower || "portrait" in lower || "bust" in lower || "anime" in lower ->
+                    "Use PLACE_OBJECT_BLUEPRINT with preset=\"ANIME_BUST\" for accurate symmetrical face, hair, eyes, neck, and shoulders, then refine expression/outfit/weapon!"
                 isBackdropLayerName(name) ->
                     "Upgrade sparse backdrop with PAINT_ANIME_BACKDROP across all frames."
                 else ->

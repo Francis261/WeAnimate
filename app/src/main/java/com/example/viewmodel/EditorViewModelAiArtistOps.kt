@@ -41,6 +41,7 @@ import com.example.ai.artist.AiColorStateUpdate
 import com.example.ai.artist.AiMediaRequest
 import com.example.ai.artist.AiPlaybackCommand
 import com.example.ai.artist.AiQcGatePolicy
+import com.example.ai.artist.AiArtistStageIntegrityGuard
 import com.example.ai.artist.AiStageOverridePolicy
 import com.example.ai.artist.AiStudioInspector
 import com.example.ai.artist.AiToolEditorContext
@@ -2021,7 +2022,10 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
                 characters = projectForInspect.characters,
             )
         }
-    val deterministicIssues = deterministicCritiques.flatMap { it.issues }
+    val animConsistencyIssues = AiArtistStageIntegrityGuard.analyzeCrossFrameAnimationConsistency(
+        project = projectForInspect,
+    )
+    val deterministicIssues = deterministicCritiques.flatMap { it.issues } + animConsistencyIssues
     val deterministicBlocking = deterministicIssues.filter { it.severity.isBlocking }
 
     // Normal multi-step authoring (adding real artwork or applying real non-destructive project
@@ -2199,23 +2203,39 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
     }
 
     val canAdvanceStage = canAdvanceCandidate && reviewApproved
+    var autoHiddenGuidesCount = 0
     if (directorBlockedConflict) {
         val reason = directorBlockReason.ifBlank { "Director blocked — missing/locked target layer or user edit conflict." }
         updatedStages[curIdx] = curStage.copy(
             status = ArtistStageStatus.NEEDS_MANUAL_REVIEW,
             attempts = curStage.attempts,
             verified = false,
-            notes = reason.take(96),
+            notes = AiArtistStageIntegrityGuard.trimCleanly(reason, 120),
             lastQcScore = qcReport.score,
         )
         pauseForManualReview = true
         extraObs = reason
     } else if (canAdvanceStage) {
+        val (cleanedProject, hiddenGuides) = AiArtistStageIntegrityGuard.autoHideLeftoverGuides(
+            project = _uiState.value.project ?: projectForInspect,
+            aiAuthoredLayerIds = nextTask.aiAuthoredLayerIds,
+            aiAuthoredElementIds = nextTask.aiAuthoredElementIds,
+        )
+        if (hiddenGuides > 0) {
+            autoHiddenGuidesCount = hiddenGuides
+            _uiState.update { it.copy(project = cleanedProject) }
+        }
+        val cleanStageNote = when {
+            stepResp.correctionsNote.isNotBlank() && !AiArtistStageIntegrityGuard.isFuturePromiseNote(stepResp.correctionsNote) ->
+                AiArtistStageIntegrityGuard.trimCleanly(stepResp.correctionsNote, 120)
+            else ->
+                AiArtistStageIntegrityGuard.trimCleanly("QC ${qcReport.score}/100 [$actualReviewSource] · ${stepResp.observation}", 120)
+        }
         updatedStages[curIdx] = curStage.copy(
             status = ArtistStageStatus.COMPLETED,
             attempts = nextAttempts,
             verified = qcReport.passedGate && (changeRatio > 0.002f || curStage.verified || exec.elementsAddedCount > 0 || stageFramesComplete),
-            notes = stepResp.correctionsNote.ifBlank { "QC ${qcReport.score}/100 [$actualReviewSource] · ${stepResp.observation.take(44)}" },
+            notes = cleanStageNote,
             lastQcScore = qcReport.score,
         )
         if (curIdx < updatedStages.lastIndex) {
@@ -2378,21 +2398,28 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
         },
     )
 
+    val sayVsDoMismatch = AiArtistStageIntegrityGuard.detectStageSayVsDoMismatch(
+        stepResp = stepResp,
+        exec = exec,
+        stageTitle = curStage.title,
+    )
+    if (!sayVsDoMismatch.isNullOrBlank()) {
+        extraObs = listOf(extraObs, sayVsDoMismatch).filter { it.isNotBlank() }.joinToString("\n")
+    }
     val stepToolBlocks = buildArtistStepToolBlocks(stepResp, exec, extraToolBlocks, inspLabel)
     val stepChatMsg = AiChatMessage(
         role = AiChatRole.ASSISTANT,
-        text = buildString {
-            if (stepResp.reply.isNotBlank() && !stepResp.reply.trimStart().startsWith("{")) {
-                append(stepResp.reply.take(220))
-            } else {
-                append("Stage ${curIdx + 1}/${updatedStages.size}: ${curStage.title}")
-                if (stepResp.observation.isNotBlank()) append(" — ${stepResp.observation.take(180)}")
-            }
-            if (stepResp.correctionsNote.isNotBlank()) append("\nFix: ${stepResp.correctionsNote.take(120)}")
-            if (pauseForManualReview) {
-                append("\nPaused: ${extraObs.ifBlank { gate.reason }.take(180)}")
-            }
-        },
+        text = AiArtistStageIntegrityGuard.buildHonestStepSummary(
+            stepResp = stepResp,
+            exec = exec,
+            curStageIndex = curIdx,
+            totalStages = updatedStages.size,
+            stageTitle = curStage.title,
+            autoHiddenGuides = autoHiddenGuidesCount,
+            sayVsDoMismatch = sayVsDoMismatch,
+            pauseForManualReview = pauseForManualReview,
+            pauseReason = extraObs.ifBlank { gate.reason },
+        ),
         mode = AiChatMode.DRAW,
         toolBlocks = stepToolBlocks,
         visionPreviewPath = afterVisionPath,

@@ -202,6 +202,9 @@ class FirebaseAiArtistProvider(
                     if (compact) {
                         appendLine("COMPACT_MODE: Previous response hit max tokens. Emit 1-2 concise tool calls, max 8 elements, max 6 points per path, brief observation/critique. The task, layer ids and active frame above are still authoritative - never restart the task.")
                     } else {
+                        if (canvasBitmap != null) {
+                            appendLine("VISION_RULER: Single-frame views show subtle 0.2/0.4/0.6/0.8 edge ticks and faint 0.1 hairlines (AI-only overlay). Read coordinates directly off the ruler for exact placement.")
+                        }
                         appendLine("The attached image is the CURRENT rendered canvas state. Execute high-craft native drawing/refinement tools (max 14 elements this turn for crisp pacing). Only claim what you can actually see in the image.")
                     }
                 }
@@ -948,15 +951,22 @@ class FirebaseAiArtistProvider(
                 val labelVal = e.optString("label", "").ifBlank {
                     e.optString("id", "").ifBlank { e.optString("name", "") }
                 }.trim()
+                val fillHexVal = (if (e.isNull("fillHex")) "" else e.optString("fillHex", "").trim())
+                    .ifBlank { if (e.isNull("fillColor")) "" else e.optString("fillColor", "").trim() }
+                    .ifBlank {
+                        val rawFill = e.opt("fill")
+                        if (rawFill is String) rawFill.trim() else ""
+                    }
+                val filledVal = e.optBoolean("filled", false) || (e.opt("fill") is Boolean && e.optBoolean("fill", false))
                 out.add(
                     ArtistElementSpec(
                         shape = shapeVal,
                         colorHex = colorVal,
-                        fillHex = if (e.isNull("fillHex")) "" else e.optString("fillHex", "").trim(),
+                        fillHex = fillHexVal,
                         gradientEndHex = if (e.isNull("gradientEndHex")) "" else e.optString("gradientEndHex", "").trim(),
                         gradientStyle = e.optString("gradientStyle", "NONE").trim().uppercase(),
                         brushStyle = e.optString("brushStyle", "PEN").trim().uppercase(),
-                        filled = e.optBoolean("filled", false),
+                        filled = filledVal,
                         smoothCurve = e.optBoolean("smoothCurve", true),
                         isClosedPath = closedVal,
                         tapered = e.optBoolean("tapered", false),

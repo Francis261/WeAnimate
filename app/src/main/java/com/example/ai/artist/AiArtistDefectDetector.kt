@@ -100,10 +100,16 @@ object AiArtistDefectDetector {
     )
 
     /** Minimum area (normalized) for an unfilled closed region to count as a real hole. */
-    private const val MIN_UNFILLED_AREA = 0.004f
+    private const val MIN_UNFILLED_AREA = 0.008f
 
     /** Tolerance used when testing whether a limb touches the torso. */
-    private const val CONNECTIVITY_TOLERANCE = 0.02f
+    private const val CONNECTIVITY_TOLERANCE = 0.035f
+
+    /** Closed paths whose semantic name indicates intentional hollow linework (not an uncolored fill). */
+    private val INTENTIONAL_HOLLOW_TOKENS = listOf(
+        "outline", "lineart", "line_art", "ring", "halo", "glasses", "spectacle",
+        "frame", "wire", "rim", "orbit", "ripple", "hoop", "collar_trim",
+    )
 
     /**
      * Builds the full critique of one frame.
@@ -252,6 +258,8 @@ object AiArtistDefectDetector {
                 if (!el.isClosedPath) return@forEach
                 if (el.fillColorArgb != null) return@forEach
                 if (el.shapeFilled) return@forEach
+                val semantic = "${el.label.orEmpty()} ${el.partId.orEmpty()}".lowercase()
+                if (INTENTIONAL_HOLLOW_TOKENS.any { it in semantic }) return@forEach
                 val b = boundsOf(el)
                 val area = (b[2] - b[0]) * (b[3] - b[1])
                 if (area >= MIN_UNFILLED_AREA) {
