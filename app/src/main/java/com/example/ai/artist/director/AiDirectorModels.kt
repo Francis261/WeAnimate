@@ -150,7 +150,7 @@ data class DirectorComponentSpec(
     val qualityRequirements: List<String> = emptyList(),
     val status: DirectorCompletionStatus = DirectorCompletionStatus.NOT_STARTED,
     val attempts: Int = 0,
-    val maxAttempts: Int = 4,
+    val maxAttempts: Int = 20,
     val outstandingCorrections: List<String> = emptyList(),
     // Distinct frame lifecycle tracking (never equate populated content with task completion!)
     val populatedFrames: Set<Int> = emptySet(),
@@ -409,7 +409,7 @@ data class AnimationPlan(
                         qualityRequirements = cp.strList("qualityRequirements"),
                         status = runCatching { DirectorCompletionStatus.valueOf(cp.optString("status")) }.getOrDefault(DirectorCompletionStatus.NOT_STARTED),
                         attempts = cp.optInt("attempts", 0),
-                        maxAttempts = cp.optInt("maxAttempts", 4),
+                        maxAttempts = cp.optInt("maxAttempts", 20),
                         outstandingCorrections = cp.strList("outstandingCorrections"),
                         populatedFrames = cp.intList("populatedFrames").toSet(),
                         drawnCompleteFrames = cp.intList("drawnCompleteFrames").toSet(),

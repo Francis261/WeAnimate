@@ -449,6 +449,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     val memDir = File(app.filesDir, "ai_chat_memory")
                     val loadedMemory = com.example.ai.AiStudioMemoryManager.load(memDir, loaded.id)
+                    val loadedChatMessages = com.example.ai.AiChatHistoryStore.load(memDir, loaded.id)
                     val loadedProviderRegistry = com.example.ai.AiProviderStore(app).loadRegistry()
                     val loadedPermissions = com.example.ai.AiPermissionStore(app).load()
                     val effectiveGeminiModel = if (loadedProviderRegistry.activeProvider.protocol == com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
@@ -465,6 +466,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     DeferredProjectState(
                         missingMediaCount = audit.missingPaths.size,
                         loadedMemory = loadedMemory,
+                        loadedChatMessages = loadedChatMessages,
                         loadedProviderRegistry = loadedProviderRegistry,
                         effectiveGeminiModel = effectiveGeminiModel,
                         resumedDirector = resumedDirector,
@@ -491,16 +493,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             hasUnfinishedResume = !dirSession.task.isCompleted,
                         ),
                     )
-                } ?: com.example.ai.artist.AiArtistUiState()
+                } ?: com.example.ai.artist.AiArtistUiState(
+                    autoApproveDestructive = bgData.loadedPermissions.autoApproveDestructiveActions,
+                )
                 _uiState.update { cur ->
                     if (cur.project?.id != projectId) return@update cur
                     val restoredFrame = recoveredArtistState.task?.activeFrameIndex
                         ?.coerceIn(0, (loaded.frameCount - 1).coerceAtLeast(0))
+                    val mergedChat = if (cur.aiChatMessages.isNotEmpty()) cur.aiChatMessages else bgData.loadedChatMessages
                     cur.copy(
                         currentFrameIndex = if (cur.currentFrameIndex == 0 && restoredFrame != null) restoredFrame else cur.currentFrameIndex,
                         missingMediaCount = bgData.missingMediaCount,
                         selectedAiModel = bgData.effectiveGeminiModel,
                         aiMemory = bgData.loadedMemory,
+                        aiChatMessages = mergedChat,
                         aiProviderRegistry = bgData.loadedProviderRegistry,
                         aiPermissions = bgData.loadedPermissions,
                         aiArtistState = recoveredArtistState,
@@ -544,6 +550,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private data class DeferredProjectState(
         val missingMediaCount: Int,
         val loadedMemory: com.example.ai.AiLongTermMemory,
+        val loadedChatMessages: List<AiChatMessage>,
         val loadedProviderRegistry: com.example.ai.AiProviderRegistryState,
         val effectiveGeminiModel: com.example.ai.AiStudioModelOption,
         val resumedDirector: com.example.ai.artist.director.AiAnimationDirector.DirectorSession?,
@@ -6464,6 +6471,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 aiThinkingLabel = "",
             )
         }
+        persistAiChatMessages()
         showStatus("Stopped AI generation")
     }
 
@@ -6630,6 +6638,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 }
             )
         }
+        persistAiChatMessages()
         sendAiChatMessage(
             prompt = "${card.title}: $answer",
             attachFrame = false,
@@ -6715,6 +6724,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 aiChatMessages = listOf(divider) + result.keptRecentMessages,
             )
         }
+        persistAiChatMessages()
         if (!silentIfNothing) showStatus("Compacted ${result.compactedMessageCount} messages into Memory")
     }
 
@@ -6740,6 +6750,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 },
             )
         }
+        persistAiChatMessages()
         val prompt = buildString {
             append("Execute this plan step by step on the canvas (inspect existing layers first and complete the work using tools): ")
             append(plan.objective)
@@ -6755,6 +6766,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun retryAiChatMessage(message: AiChatMessage, compactFirst: Boolean) {
+        if (message.isResumeTaskRetry && _uiState.value.aiArtistState.task != null) {
+            resumeArtistFromExactCheckpoint()
+            return
+        }
         val prompt = message.retryPrompt ?: return
         if (compactFirst) {
             compactAiMemoryNow(silentIfNothing = true)
@@ -6762,8 +6777,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         sendAiChatMessage(prompt, message.retryAttachFrame)
     }
 
+    internal fun persistAiChatMessages() {
+        val st = _uiState.value
+        val projectId = st.project?.id ?: st.aiMemory.projectId.ifBlank { return }
+        val memDir = File(getApplication<Application>().filesDir, "ai_chat_memory")
+        com.example.ai.AiChatHistoryStore.save(memDir, projectId, st.aiChatMessages)
+    }
+
     fun clearAiChat() {
         stopAiArtist()
+        val st = _uiState.value
+        val projectId = st.project?.id ?: st.aiMemory.projectId.ifBlank { "default" }
+        val memDir = File(getApplication<Application>().filesDir, "ai_chat_memory")
+        com.example.ai.AiChatHistoryStore.clear(memDir, projectId)
         _uiState.update {
             it.copy(
                 aiChatMessages = emptyList(),

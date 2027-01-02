@@ -102,6 +102,8 @@ object AiStudioInspector {
         panY: Float = 0f,
         activeLayerId: String? = null,
         layerEntries: Map<String, LayerRegistryEntry> = emptyMap(),
+        aiAuthoredLayerIds: Set<String> = emptySet(),
+        aiAuthoredElementIds: Set<String> = emptySet(),
     ): StudioStateSnapshot {
         val ratio = project.aspectRatio.coerceIn(0.45f, 2.25f)
         val w = if (ratio >= 1f) 1280 else (1280 * ratio).roundToInt().coerceAtLeast(540)
@@ -116,6 +118,14 @@ object AiStudioInspector {
             val populated = AnimationTaskManager.populatedFrameIndices(l)
             val populatedStr = if (populated.isEmpty()) "empty" else populated.sorted().joinToString(",") { "F${it + 1}" }
             val purpose = layerEntries[l.id]?.purpose?.takeIf { it.isNotBlank() } ?: AnimationTaskManager.inferPurpose(l.name)
+            val elList = f?.elements.orEmpty()
+            val humanElCount = elList.count { it.id !in aiAuthoredElementIds }
+            val aiElCount = elList.count { it.id in aiAuthoredElementIds }
+            val ownerTag = when {
+                l.id in aiAuthoredLayerIds && humanElCount == 0 -> "owner=AI"
+                aiElCount > 0 && humanElCount > 0 -> "owner=MIXED(human=$humanElCount,ai=$aiElCount)"
+                else -> "owner=HUMAN"
+            }
             val flags = buildList {
                 if (!l.staticImagePath.isNullOrBlank() || !f?.backgroundImagePath.isNullOrBlank()) add("img")
                 if (l.clipToLayerBelow) add("clip")
@@ -128,7 +138,7 @@ object AiStudioInspector {
                 if (l.hasTrimRange) add("trim=${l.effectiveTrimStart(project.frameCount) + 1}-${l.effectiveTrimEnd(project.frameCount) + 1}")
                 if (l.parentLayerId != null) add("child")
             }.joinToString(",")
-            "[$idx] \"${l.name}\" id=${l.id} role=$purpose (strokes=$strokeCount,frames=[$populatedStr/${project.frameCount}],op=${"%.2f".format(l.opacity)},${l.blendMode.name}${if (flags.isNotEmpty()) ",$flags" else ""})"
+            "[$idx] \"${l.name}\" id=${l.id} role=$purpose $ownerTag (strokes=$strokeCount,frames=[$populatedStr/${project.frameCount}],op=${"%.2f".format(l.opacity)},${l.blendMode.name}${if (flags.isNotEmpty()) ",$flags" else ""})"
         }
         val prevSummary = AnimationTaskManager.computePreviousFrameSummary(
             project = project,

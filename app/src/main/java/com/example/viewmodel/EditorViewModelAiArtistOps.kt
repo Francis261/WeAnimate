@@ -41,6 +41,7 @@ import com.example.ai.artist.AiColorStateUpdate
 import com.example.ai.artist.AiMediaRequest
 import com.example.ai.artist.AiPlaybackCommand
 import com.example.ai.artist.AiQcGatePolicy
+import com.example.ai.artist.AiStageOverridePolicy
 import com.example.ai.artist.AiStudioInspector
 import com.example.ai.artist.AiToolEditorContext
 import com.example.ai.artist.AnimationTaskManager
@@ -83,9 +84,19 @@ import com.example.data.model.StrokeElement
 import com.example.data.model.SymbolItem
 import com.example.engine.AnimationQcEngine
 import com.example.engine.CanvasRenderer
+import com.example.ai.AiAgentForegroundService
+import com.example.ai.AiChatHistoryStore
+import com.example.data.model.BrushStyle
+import com.example.data.model.BrushTuning
+import com.example.data.model.DrawingTool
+import com.example.data.model.FillMode
+import com.example.data.model.GradientStyle
+import com.example.data.model.SymmetryMode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
@@ -96,13 +107,37 @@ import java.io.FileOutputStream
 import java.util.UUID
 
 private const val ARTIST_TAG = "AiArtistOrchestrator"
-private const val MAX_CONSECUTIVE_FAILURES = 3
+private const val MAX_CONSECUTIVE_FAILURES = 20
 
 /**
- * Per-ViewModel runtime controller storing the sole unified AI Animator coroutine job,
- * reversible transaction checkpoints, and active provider configuration.
+ * Isolated internal tool/cursor state used ONLY by the AI Agent so AI brush/tool/selection/frame
+ * operations never open user panels, change user brushes, or yank the user's viewed frame.
+ */
+internal data class AiInternalToolSession(
+    val activeTool: DrawingTool = DrawingTool.DRAW,
+    val brushStyle: BrushStyle = BrushStyle.PEN,
+    val brushColorArgb: Long = 0xFF16161DL,
+    val brushSizeNorm: Float = 0.014f,
+    val brushOpacity: Float = 1f,
+    val brushTuning: BrushTuning = BrushTuning(),
+    val brushStabilizer: Float = 0.35f,
+    val fillMode: FillMode = FillMode.BUCKET,
+    val gradientStyle: GradientStyle = GradientStyle.NONE,
+    val gradientEndColorArgb: Long = 0xFF3A7BD5L,
+    val selectedElementIds: Set<String> = emptySet(),
+    val clipboardElements: List<StrokeElement> = emptyList(),
+    val activeSymmetry: SymmetryMode = SymmetryMode.OFF,
+    val activeFrameIndex: Int = 0,
+    val activeLayerIndex: Int = 0,
+)
+
+/**
+ * Per-ViewModel / process runtime controller storing the sole unified AI Animator coroutine job,
+ * background scope for uninterrupted off-screen work, isolated AI tool state, reversible
+ * transaction checkpoints, and active provider configuration.
  */
 internal object AiArtistRuntime {
+    val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     var activeJob: Job? = null
     val checkpoints = ArrayDeque<ProjectData>()
     val transactions = ArrayDeque<DrawingTransaction>()
@@ -110,6 +145,7 @@ internal object AiArtistRuntime {
     var pendingConfirmedOnce: Boolean = false
     var provider: AiArtistProvider = FirebaseAiArtistProvider()
     var activeDirectorSession: AiAnimationDirector.DirectorSession? = null
+    var aiToolSession: AiInternalToolSession = AiInternalToolSession()
     // Production observability counters (used to verify single authoritative path & visual delivery)
     var directorStepsExecuted: Int = 0
     var visualImagesAttachedCount: Int = 0
@@ -172,7 +208,379 @@ fun EditorViewModel.stopAiArtist() {
             ),
         )
     }
+    AiAgentForegroundService.stop(getApplication())
     persistArtistTask(stopped)
+}
+
+/**
+ * Resumes a blocked, paused, or retry-exhausted AI Artist task EXACTLY where it left off
+ * without sending any "continue" user message to the model or replanning from scratch.
+ * Progress percent, checkpoints, layer registries, scene model, and completed stages stay intact.
+ */
+fun EditorViewModel.resumeArtistFromExactCheckpoint() {
+    val st = _uiState.value
+    val task = st.aiArtistState.task ?: return
+    val (provider, readinessError) = resolveUnifiedAiArtistProvider()
+    if (provider == null) {
+        showStatus(readinessError ?: "Configure an AI provider before retrying.")
+        return
+    }
+    val preservedProgress = task.progressPercent
+    val revivedStages = task.stages.mapIndexed { idx, s ->
+        when {
+            s.status == ArtistStageStatus.NEEDS_MANUAL_REVIEW || s.status == ArtistStageStatus.FAILED -> s.copy(
+                status = if (idx == task.activeStageIndex) ArtistStageStatus.IN_PROGRESS else ArtistStageStatus.NEEDS_REVISION,
+                attempts = 0,
+                maxAttempts = maxOf(s.maxAttempts, 20),
+            )
+            idx == task.activeStageIndex && s.attempts >= s.maxAttempts -> s.copy(
+                attempts = 0,
+                maxAttempts = maxOf(s.maxAttempts, 20),
+            )
+            else -> s
+        }
+    }
+    val revivedAnimTasks = task.animationTasks.map { comp ->
+        if (comp.status == AnimationTaskStatus.BLOCKED) {
+            comp.copy(status = AnimationTaskStatus.IN_PROGRESS)
+        } else comp
+    }
+    val resumedTask = task.copy(
+        stages = revivedStages,
+        animationTasks = revivedAnimTasks,
+        isPaused = false,
+        isStopped = false,
+        isCompleted = false,
+        awaitingConfirmation = null,
+        lastError = null,
+        lastKnownProgressPercent = preservedProgress,
+        lastOperation = "Resuming from exact checkpoint (${preservedProgress}%)…",
+    )
+    AiArtistRuntime.activeDirectorSession = AiArtistRuntime.activeDirectorSession?.let { ds ->
+        ds.copy(
+            overallStatus = DirectorCompletionStatus.IN_PROGRESS,
+            task = resumedTask,
+            lastError = null,
+            plan = ds.plan.copy(
+                components = ds.plan.components.map { cp ->
+                    if (cp.status == DirectorCompletionStatus.BLOCKED || cp.attempts >= cp.maxAttempts) {
+                        cp.copy(
+                            status = DirectorCompletionStatus.IN_PROGRESS,
+                            attempts = 0,
+                            maxAttempts = maxOf(cp.maxAttempts, 20),
+                        )
+                    } else cp
+                },
+            ),
+        )
+    }
+    persistArtistTask(resumedTask)
+    _uiState.update {
+        it.copy(
+            aiIsThinking = true,
+            aiThinkingLabel = "Resuming from checkpoint (${preservedProgress}%)…",
+            aiArtistState = it.aiArtistState.copy(
+                isActive = true,
+                isRunning = true,
+                task = resumedTask,
+                directorSummary = AiAnimationDirector.buildUiSummary(AiArtistRuntime.activeDirectorSession, it.project),
+                logFeed = (it.aiArtistState.logFeed + "Resumed exactly from checkpoint (${preservedProgress}%).").takeLast(20),
+            ),
+        )
+    }
+    resumeArtistLoopFromCurrentState()
+}
+
+/**
+ * Manual override: accept a stage (e.g., stuck near passing QC) and advance straight to the
+ * next stage without sending a "continue" message or replanning.
+ */
+fun EditorViewModel.acceptArtistStageAndContinue(stageId: String) {
+    applyStageOverrideCompletion(stageId = stageId, markCompleted = true)
+}
+
+/**
+ * Manual override: skip a stage that isn't needed or keeps failing, and advance straight to
+ * the next stage without losing existing artwork or progress.
+ */
+fun EditorViewModel.skipArtistStageAndContinue(stageId: String) {
+    applyStageOverrideCompletion(stageId = stageId, markCompleted = false)
+}
+
+private fun EditorViewModel.applyStageOverrideCompletion(
+    stageId: String,
+    markCompleted: Boolean,
+) {
+    val st = _uiState.value
+    val task = st.aiArtistState.task ?: return
+    if (task.stages.isEmpty()) return
+
+    AiArtistRuntime.activeJob?.cancel()
+    AiArtistRuntime.activeJob = null
+
+    val result = if (markCompleted) {
+        AiStageOverridePolicy.acceptStage(task, stageId)
+    } else {
+        AiStageOverridePolicy.skipStage(task, stageId)
+    }
+    val nextTask = result.task
+    val memDir = File(getApplication<Application>().filesDir, "ai_artist_memory")
+    val projectNow = st.project
+
+    val updatedSession = AiArtistRuntime.activeDirectorSession?.let { ds ->
+        val updatedComponents = ds.plan.components.map { cp ->
+            if (cp.id == result.targetStage.id ||
+                cp.targetLayerName.equals(result.targetStage.targetLayerName, ignoreCase = true)
+            ) {
+                cp.copy(
+                    status = DirectorCompletionStatus.ACCEPTED,
+                    outstandingCorrections = emptyList(),
+                )
+            } else cp
+        }
+        val nextOverall = if (result.completedAllStages) {
+            DirectorCompletionStatus.ACCEPTED
+        } else {
+            DirectorCompletionStatus.IN_PROGRESS
+        }
+        val nextPlan = ds.plan.copy(components = updatedComponents)
+        val checkpoints = if (projectNow != null) {
+            AiRecoveryManager.saveCheckpoint(
+                memDir,
+                DirectorCheckpoint(
+                    kind = DirectorCheckpointKind.MANUAL_USER_EDIT,
+                    label = if (markCompleted) "User accepted: ${result.targetStage.title}" else "User skipped: ${result.targetStage.title}",
+                    projectId = projectNow.id,
+                    projectRevision = st.revision.toLong(),
+                    taskSnapshot = nextTask,
+                    planSnapshot = nextPlan,
+                    aiCreatedLayerIdsAtPoint = nextTask.aiAuthoredLayerIds,
+                    aiCreatedElementIdsAtPoint = nextTask.aiAuthoredElementIds,
+                ),
+            )
+        } else ds.checkpoints
+        AiRecoveryManager.savePlan(memDir, nextPlan)
+        ds.copy(
+            plan = nextPlan,
+            task = nextTask,
+            overallStatus = nextOverall,
+            lastError = null,
+            checkpoints = checkpoints,
+        )
+    }
+    AiArtistRuntime.activeDirectorSession = updatedSession
+    persistArtistTask(nextTask)
+
+    val noteMsg = AiChatMessage(
+        role = AiChatRole.ASSISTANT,
+        text = result.logMessage,
+        mode = AiChatMode.DRAW,
+    )
+    if (result.completedAllStages) {
+        AiAgentForegroundService.stop(getApplication())
+        _uiState.update {
+            it.copy(
+                aiIsThinking = false,
+                aiThinkingLabel = "",
+                aiChatMessages = it.aiChatMessages + noteMsg,
+                aiArtistState = it.aiArtistState.copy(
+                    isRunning = false,
+                    task = nextTask,
+                    directorSummary = AiAnimationDirector.buildUiSummary(updatedSession, it.project),
+                    logFeed = (it.aiArtistState.logFeed + result.logMessage).takeLast(20),
+                ),
+            )
+        }
+        persistAiChatMessages()
+        showStatus(result.logMessage)
+        return
+    }
+
+    val (provider, readinessError) = resolveUnifiedAiArtistProvider()
+    if (provider == null) {
+        _uiState.update {
+            it.copy(
+                aiIsThinking = false,
+                aiThinkingLabel = "",
+                aiChatMessages = it.aiChatMessages + noteMsg,
+                aiArtistState = it.aiArtistState.copy(
+                    isRunning = false,
+                    task = nextTask.copy(isPaused = true),
+                    directorSummary = AiAnimationDirector.buildUiSummary(updatedSession, it.project),
+                    logFeed = (it.aiArtistState.logFeed + result.logMessage).takeLast(20),
+                ),
+            )
+        }
+        persistAiChatMessages()
+        showStatus(readinessError ?: result.logMessage)
+        return
+    }
+
+    _uiState.update {
+        it.copy(
+            aiIsThinking = true,
+            aiThinkingLabel = result.logMessage,
+            aiChatMessages = it.aiChatMessages + noteMsg,
+            aiArtistState = it.aiArtistState.copy(
+                isActive = true,
+                isRunning = true,
+                task = nextTask,
+                directorSummary = AiAnimationDirector.buildUiSummary(updatedSession, it.project),
+                logFeed = (it.aiArtistState.logFeed + result.logMessage).takeLast(20),
+            ),
+        )
+    }
+    persistAiChatMessages()
+    resumeArtistLoopFromCurrentState()
+}
+
+/**
+ * Manual override: reassign a stuck or blocked stage to either an existing project layer
+ * or a freshly created unlocked layer (isolated from the user's currently selected layer)
+ * and resume immediately from the current checkpoint.
+ */
+fun EditorViewModel.reassignArtistStageLayer(
+    stageId: String,
+    existingLayerId: String? = null,
+    newLayerName: String? = null,
+) {
+    val st = _uiState.value
+    val task = st.aiArtistState.task ?: return
+    val proj = st.project ?: return
+    val stage = task.stages.firstOrNull { it.id == stageId }
+        ?: task.stages.getOrNull(task.activeStageIndex.coerceIn(0, (task.stages.size - 1).coerceAtLeast(0)))
+        ?: return
+
+    AiArtistRuntime.activeJob?.cancel()
+    AiArtistRuntime.activeJob = null
+
+    val chosenLayer: LayerData
+    val chosenOrderIndex: Int
+    val existing = existingLayerId?.let { id -> proj.layers.withIndex().firstOrNull { it.value.id == id } }
+    if (existing != null) {
+        chosenLayer = existing.value
+        chosenOrderIndex = existing.index
+    } else {
+        val baseName = newLayerName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "${stage.targetLayerName.ifBlank { stage.title }} Alt"
+        val existingCount = proj.layers.count { it.name.startsWith(baseName, ignoreCase = true) }
+        val finalName = if (existingCount == 0) baseName else "$baseName ${existingCount + 1}"
+        val created = LayerData(
+            name = finalName.take(36),
+            frames = List(proj.frameCount.coerceAtLeast(1)) { FrameData() },
+            isVisible = true,
+            isLocked = false,
+        )
+        // Mutate the project WITHOUT switching the user's activeLayerIndex.
+        commitMutation(recordUndo = true, historyLabel = "Create AI Layer: ${created.name}") { p ->
+            p.copy(layers = p.layers + created)
+        }
+        chosenLayer = created
+        chosenOrderIndex = (_uiState.value.project?.layers?.size ?: (proj.layers.size + 1)) - 1
+    }
+
+    val updatedProj = _uiState.value.project ?: proj
+    val overrideResult = AiStageOverridePolicy.reassignStageLayer(
+        task = task,
+        stageId = stage.id,
+        layerId = chosenLayer.id,
+        layerName = chosenLayer.name,
+        layerOrderIndex = chosenOrderIndex,
+        projectFrameCount = updatedProj.frameCount,
+    )
+    val nextTask = if (existing == null) {
+        overrideResult.task.copy(
+            aiAuthoredLayerIds = overrideResult.task.aiAuthoredLayerIds + chosenLayer.id,
+        )
+    } else {
+        overrideResult.task
+    }
+
+    // Isolate AI cursor so user's viewed layer stays untouched.
+    AiArtistRuntime.aiToolSession = AiArtistRuntime.aiToolSession.copy(
+        activeLayerIndex = chosenOrderIndex.coerceIn(0, (updatedProj.layers.size - 1).coerceAtLeast(0)),
+    )
+
+    val memDir = File(getApplication<Application>().filesDir, "ai_artist_memory")
+    val updatedSession = AiArtistRuntime.activeDirectorSession?.let { ds ->
+        val updatedComponents = ds.plan.components.map { cp ->
+            if (cp.id == stage.id || cp.targetLayerName.equals(stage.targetLayerName, ignoreCase = true)) {
+                cp.copy(
+                    targetLayerName = chosenLayer.name,
+                    status = DirectorCompletionStatus.IN_PROGRESS,
+                    attempts = 0,
+                    maxAttempts = maxOf(cp.maxAttempts, 20),
+                    outstandingCorrections = emptyList(),
+                )
+            } else cp
+        }
+        val nextPlan = ds.plan.copy(components = updatedComponents)
+        val checkpoints = AiRecoveryManager.saveCheckpoint(
+            memDir,
+            DirectorCheckpoint(
+                kind = DirectorCheckpointKind.LAYER_SETUP,
+                label = "User switched \"${stage.title}\" to \"${chosenLayer.name}\"",
+                projectId = updatedProj.id,
+                projectRevision = _uiState.value.revision.toLong(),
+                taskSnapshot = nextTask,
+                planSnapshot = nextPlan,
+                aiCreatedLayerIdsAtPoint = nextTask.aiAuthoredLayerIds,
+                aiCreatedElementIdsAtPoint = nextTask.aiAuthoredElementIds,
+            ),
+        )
+        AiRecoveryManager.savePlan(memDir, nextPlan)
+        ds.copy(
+            plan = nextPlan,
+            task = nextTask,
+            overallStatus = DirectorCompletionStatus.IN_PROGRESS,
+            lastError = null,
+            checkpoints = checkpoints,
+        )
+    }
+    AiArtistRuntime.activeDirectorSession = updatedSession
+    persistArtistTask(nextTask)
+
+    val noteMsg = AiChatMessage(
+        role = AiChatRole.ASSISTANT,
+        text = overrideResult.logMessage,
+        mode = AiChatMode.DRAW,
+    )
+    val (provider, readinessError) = resolveUnifiedAiArtistProvider()
+    if (provider == null) {
+        _uiState.update {
+            it.copy(
+                aiIsThinking = false,
+                aiThinkingLabel = "",
+                aiChatMessages = it.aiChatMessages + noteMsg,
+                aiArtistState = it.aiArtistState.copy(
+                    isRunning = false,
+                    task = nextTask.copy(isPaused = true),
+                    directorSummary = AiAnimationDirector.buildUiSummary(updatedSession, it.project),
+                    logFeed = (it.aiArtistState.logFeed + overrideResult.logMessage).takeLast(20),
+                ),
+            )
+        }
+        persistAiChatMessages()
+        showStatus(readinessError ?: overrideResult.logMessage)
+        return
+    }
+
+    _uiState.update {
+        it.copy(
+            aiIsThinking = true,
+            aiThinkingLabel = overrideResult.logMessage,
+            aiChatMessages = it.aiChatMessages + noteMsg,
+            aiArtistState = it.aiArtistState.copy(
+                isActive = true,
+                isRunning = true,
+                task = nextTask,
+                directorSummary = AiAnimationDirector.buildUiSummary(updatedSession, it.project),
+                logFeed = (it.aiArtistState.logFeed + overrideResult.logMessage).takeLast(20),
+            ),
+        )
+    }
+    persistAiChatMessages()
+    resumeArtistLoopFromCurrentState()
 }
 
 fun EditorViewModel.dismissAiArtistPanel() {
@@ -186,11 +594,15 @@ fun EditorViewModel.dismissAiArtistPanel() {
     AiArtistWorkingMemory.clear(memDir)
     AiRecoveryManager.clearPlan(memDir)
     AiRecoveryManager.clearCheckpoints(memDir)
+    AiAgentForegroundService.stop(getApplication())
     _uiState.update {
         it.copy(
             aiIsThinking = false,
             aiThinkingLabel = "",
-            aiArtistState = AiArtistUiState(runMode = it.aiArtistState.runMode),
+            aiArtistState = AiArtistUiState(
+                runMode = it.aiArtistState.runMode,
+                autoApproveDestructive = it.aiPermissions.autoApproveDestructiveActions,
+            ),
         )
     }
 }
@@ -304,12 +716,30 @@ fun EditorViewModel.setAiAutoApproveDestructiveActions(enabled: Boolean) {
 
 fun EditorViewModel.resolveAiArtistConfirmation(approved: Boolean) {
     val task = _uiState.value.aiArtistState.task ?: return
+    val pending = task.awaitingConfirmation
     AiArtistRuntime.pendingConfirmedOnce = approved
+    val updatedDeclined = if (!approved && pending != null && pending.opSignature.isNotBlank()) {
+        task.declinedOpSignatures + pending.opSignature
+    } else {
+        task.declinedOpSignatures
+    }
     val updated = task.copy(
         awaitingConfirmation = null,
         isPaused = false,
-        lastOperation = if (approved) "Approved — applying operation…" else "Skipped destructive edit — continuing…",
-        decisions = if (approved) task.decisions else task.decisions + "User skipped destructive edit on existing artwork.",
+        declinedOpSignatures = updatedDeclined,
+        lastOperation = if (approved) {
+            "Approved — applying operation…"
+        } else {
+            "Declined \"${pending?.title ?: "edit"}\" — leaving your artwork intact and continuing…"
+        },
+        decisions = if (approved) {
+            task.decisions + "User approved: ${pending?.title ?: "edit"}."
+        } else {
+            task.decisions + "User declined \"${pending?.title ?: "edit"}\" on human artwork — skip it and continue remaining work."
+        },
+        pendingUserNotes = if (!approved && pending != null) {
+            task.pendingUserNotes + "Skip declined change \"${pending.title}\" on \"${pending.affectedLayerName}\" — preserve the human artwork and continue other tasks."
+        } else task.pendingUserNotes,
     )
     _uiState.update { it.copy(aiArtistState = it.aiArtistState.copy(task = updated)) }
     persistArtistTask(updated)
@@ -452,6 +882,7 @@ internal fun EditorViewModel.startUnifiedAiAnimatorFromChat(prompt: String, atta
             aiThinkingLabel = if (chatMode == AiChatMode.PLAN) "Checking project & drafting plan…" else "Planning artwork…",
         )
     }
+    persistAiChatMessages()
     activeLiveAiMsgId = liveMsgId
 
     if (chatMode == AiChatMode.PLAN) {
@@ -539,6 +970,7 @@ internal fun EditorViewModel.startUnifiedAiAnimatorFromChat(prompt: String, atta
                         aiThinkingLabel = "",
                     )
                 }
+                persistAiChatMessages()
             } catch (e: TimeoutCancellationException) {
                 val errMsg = AiChatMessage(
                     id = liveMsgId,
@@ -557,6 +989,7 @@ internal fun EditorViewModel.startUnifiedAiAnimatorFromChat(prompt: String, atta
                         aiThinkingLabel = "",
                     )
                 }
+                persistAiChatMessages()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -581,6 +1014,7 @@ internal fun EditorViewModel.startUnifiedAiAnimatorFromChat(prompt: String, atta
                         aiThinkingLabel = "",
                     )
                 }
+                persistAiChatMessages()
             } finally {
                 initBmp?.recycle()
                 if (activeLiveAiMsgId == liveMsgId) {
@@ -643,6 +1077,7 @@ fun EditorViewModel.startAutonomousAiArtist(
                 ),
             )
         }
+        persistAiChatMessages()
         showStatus(msg)
         return
     }
@@ -675,7 +1110,22 @@ fun EditorViewModel.startAutonomousAiArtist(
         )
     }
 
-    AiArtistRuntime.activeJob = viewModelScope.launch {
+    AiAgentForegroundService.onStopRequested = { stopAiArtist() }
+    AiAgentForegroundService.startOrUpdate(
+        context = getApplication(),
+        title = "AI Artist working",
+        detail = cleanRequest.take(90),
+        progress = 0,
+    )
+
+    AiArtistRuntime.aiToolSession = AiInternalToolSession(
+        activeFrameIndex = _uiState.value.currentFrameIndex.coerceIn(0, (initialProject.frameCount - 1).coerceAtLeast(0)),
+        activeLayerIndex = _uiState.value.activeLayerIndex.coerceIn(0, (initialProject.layers.size - 1).coerceAtLeast(0)),
+        activeSymmetry = initialProject.symmetryMode,
+        brushColorArgb = _uiState.value.brushColorArgb,
+    )
+
+    AiArtistRuntime.activeJob = AiArtistRuntime.backgroundScope.launch {
         val memDir = File(getApplication<Application>().filesDir, "ai_artist_memory")
         try {
             val routing = CapabilityAwareArtistRouter.resolveExecutionPath(
@@ -747,6 +1197,7 @@ fun EditorViewModel.startAutonomousAiArtist(
                         ),
                     )
                 }
+                persistAiChatMessages()
                 return@launch
             }
 
@@ -776,6 +1227,8 @@ fun EditorViewModel.startAutonomousAiArtist(
                 brushSizeNorm = stateNow.brushSizeNorm,
                 selectedElementCount = currentSelectionIds(stateNow).size,
                 symbols = stateNow.symbols,
+                aiAuthoredLayerIds = task.aiAuthoredLayerIds,
+                aiAuthoredElementIds = task.aiAuthoredElementIds,
             )
             val initBmp = withContext(Dispatchers.Default) {
                 AiStudioInspector.renderInspectionBitmap(projNow, frameIdx, ArtistInspectionRequest(ArtistViewportMode.FULL_CANVAS))
@@ -939,6 +1392,7 @@ fun EditorViewModel.startAutonomousAiArtist(
                     aiMemory = nextMem,
                 )
             }
+            persistAiChatMessages()
 
             runArtistExecutionLoop(memDir = memDir, provider = provider, attachFrameForRetry = attachFrame)
         } catch (e: CancellationException) {
@@ -982,6 +1436,7 @@ fun EditorViewModel.startAutonomousAiArtist(
                     ),
                 )
             }
+            persistAiChatMessages()
         } finally {
             activeLiveAiMsgId = null
             aiChatJob = null
@@ -991,6 +1446,14 @@ fun EditorViewModel.startAutonomousAiArtist(
 
 private fun EditorViewModel.resumeArtistLoopFromCurrentState() {
     AiArtistRuntime.activeJob?.cancel()
+    val taskNow = _uiState.value.aiArtistState.task
+    AiAgentForegroundService.onStopRequested = { stopAiArtist() }
+    AiAgentForegroundService.startOrUpdate(
+        context = getApplication(),
+        title = "AI Artist · ${taskNow?.progressPercent ?: 0}%",
+        detail = taskNow?.lastOperation ?: "Resuming artwork…",
+        progress = taskNow?.progressPercent ?: 0,
+    )
     _uiState.update {
         it.copy(
             aiIsThinking = true,
@@ -998,7 +1461,7 @@ private fun EditorViewModel.resumeArtistLoopFromCurrentState() {
             aiArtistState = it.aiArtistState.copy(isRunning = true),
         )
     }
-    AiArtistRuntime.activeJob = viewModelScope.launch {
+    AiArtistRuntime.activeJob = AiArtistRuntime.backgroundScope.launch {
         val memDir = File(getApplication<Application>().filesDir, "ai_artist_memory")
         runArtistExecutionLoop(memDir = memDir, provider = AiArtistRuntime.provider, attachFrameForRetry = false)
     }
@@ -1028,20 +1491,21 @@ internal fun EditorViewModel.buildAiToolEditorContext(
             c
         }.getOrNull()
     }
+    val aiSess = AiArtistRuntime.aiToolSession
     return AiToolEditorContext(
-        selectedElementIds = currentSelectionIds(st),
-        clipboardElements = copiedElements,
-        activeBrushStyle = st.brushStyle,
-        activeBrushColorArgb = st.brushColorArgb,
-        activeBrushSizeNorm = st.brushSizeNorm,
-        activeBrushOpacity = st.brushOpacity,
-        activeBrushTuning = st.brushTuning,
-        activeStabilizer = st.brushStabilizer,
-        activeSymmetry = project.symmetryMode,
-        activeTool = st.activeTool,
-        activeGradientStyle = st.gradientStyle,
-        activeGradientEndColorArgb = st.gradientEndColorArgb,
-        activeFillMode = st.fillMode,
+        selectedElementIds = aiSess.selectedElementIds,
+        clipboardElements = aiSess.clipboardElements,
+        activeBrushStyle = aiSess.brushStyle,
+        activeBrushColorArgb = aiSess.brushColorArgb,
+        activeBrushSizeNorm = aiSess.brushSizeNorm,
+        activeBrushOpacity = aiSess.brushOpacity,
+        activeBrushTuning = aiSess.brushTuning,
+        activeStabilizer = aiSess.brushStabilizer,
+        activeSymmetry = aiSess.activeSymmetry,
+        activeTool = aiSess.activeTool,
+        activeGradientStyle = aiSess.gradientStyle,
+        activeGradientEndColorArgb = aiSess.gradientEndColorArgb,
+        activeFillMode = aiSess.fillMode,
         rasterCutoutDir = repository.fillsDir,
         eyedropperColorSampler = eyedropperSampler,
         availableSymbols = st.symbols,
@@ -1056,59 +1520,44 @@ internal fun EditorViewModel.applyAiInteractiveState(
     colorUpdate: AiColorStateUpdate?,
     playbackCommand: AiPlaybackCommand?,
 ) {
+    // STRICT USER-SIDE ISOLATION: Keep all AI tool/brush/selection/clipboard/symmetry changes
+    // inside AiArtistRuntime.aiToolSession so the user's Brush & Symmetry sheet, active tool,
+    // selected frame, and selections are NEVER hijacked while the AI works alongside them.
+    var sess = AiArtistRuntime.aiToolSession
     if (selectedElementIds != null) {
-        _uiState.update { st ->
-            st.copy(
-                selectedElementId = if (selectedElementIds.size == 1) selectedElementIds.first() else null,
-                selectedElementIds = if (selectedElementIds.size > 1) selectedElementIds else emptySet(),
-                selectedLassoPolygon = selectedLassoPolygon ?: if (selectedElementIds.isEmpty()) emptyList() else st.selectedLassoPolygon,
-            )
-        }
+        sess = sess.copy(selectedElementIds = selectedElementIds)
     }
     if (newClipboard != null) {
-        copiedElements = newClipboard
-        _uiState.update { it.copy(hasCopiedElements = copiedElements.isNotEmpty()) }
+        sess = sess.copy(clipboardElements = newClipboard)
     }
     brushUpdate?.let { bu ->
-        _uiState.update { st ->
-            st.copy(
-                activeTool = bu.activeTool ?: st.activeTool,
-                brushStyle = bu.brushStyle ?: st.brushStyle,
-                brushSizeNorm = bu.brushSizeNorm ?: st.brushSizeNorm,
-                brushOpacity = bu.brushOpacity ?: st.brushOpacity,
-                brushColorArgb = bu.brushColorArgb ?: st.brushColorArgb,
-                brushStabilizer = bu.brushStabilizer ?: st.brushStabilizer,
-                fillMode = bu.fillMode ?: st.fillMode,
-                brushTuning = bu.brushTuning ?: st.brushTuning,
-                gradientStyle = bu.gradientStyle ?: st.gradientStyle,
-                gradientEndColorArgb = bu.gradientEndColorArgb ?: st.gradientEndColorArgb,
-            )
-        }
-        bu.symmetryMode?.let { nextSym ->
-            commitMutation(recordUndo = false) { p -> p.copy(symmetryMode = nextSym) }
-        }
+        sess = sess.copy(
+            activeTool = bu.activeTool ?: sess.activeTool,
+            brushStyle = bu.brushStyle ?: sess.brushStyle,
+            brushSizeNorm = bu.brushSizeNorm ?: sess.brushSizeNorm,
+            brushOpacity = bu.brushOpacity ?: sess.brushOpacity,
+            brushColorArgb = bu.brushColorArgb ?: sess.brushColorArgb,
+            brushStabilizer = bu.brushStabilizer ?: sess.brushStabilizer,
+            fillMode = bu.fillMode ?: sess.fillMode,
+            brushTuning = bu.brushTuning ?: sess.brushTuning,
+            gradientStyle = bu.gradientStyle ?: sess.gradientStyle,
+            gradientEndColorArgb = bu.gradientEndColorArgb ?: sess.gradientEndColorArgb,
+            activeSymmetry = bu.symmetryMode ?: sess.activeSymmetry,
+        )
     }
     colorUpdate?.let { cu ->
-        _uiState.update { st ->
-            st.copy(
-                brushColorArgb = cu.brushColorArgb ?: st.brushColorArgb,
-                gradientEndColorArgb = cu.gradientEndColorArgb ?: st.gradientEndColorArgb,
-                gradientStyle = cu.gradientStyle ?: st.gradientStyle,
-            )
-        }
+        sess = sess.copy(
+            brushColorArgb = cu.brushColorArgb ?: sess.brushColorArgb,
+            gradientEndColorArgb = cu.gradientEndColorArgb ?: sess.gradientEndColorArgb,
+            gradientStyle = cu.gradientStyle ?: sess.gradientStyle,
+        )
     }
     playbackCommand?.let { cmd ->
-        when (cmd.action) {
-            "PLAY" -> if (!_uiState.value.isPlaying) startPlayback()
-            "PAUSE", "STOP" -> stopPlayback()
-            "JUMP_FRAME" -> cmd.frameIndex?.let { selectFrame(it) }
-            "TOGGLE_LOOP" -> _uiState.update { it.copy(isLooping = cmd.enabled ?: !it.isLooping) }
-            "TOGGLE_ONION" -> commitMutation(recordUndo = false) { p ->
-                p.copy(onionSkin = p.onionSkin.copy(enabled = cmd.enabled ?: !p.onionSkin.enabled))
-            }
-            "TOGGLE_CAMERA_PREVIEW" -> _uiState.update { it.copy(applyCameraPreview = cmd.enabled ?: !it.applyCameraPreview) }
+        if (cmd.action == "JUMP_FRAME" && cmd.frameIndex != null) {
+            sess = sess.copy(activeFrameIndex = cmd.frameIndex)
         }
     }
+    AiArtistRuntime.aiToolSession = sess
 }
 
 private fun EditorViewModel.drainPendingAiSteeringNotes(): List<String> =
@@ -1123,7 +1572,7 @@ private fun EditorViewModel.resolveGuidedFrameAndLayer(
     stBefore: EditorUiState,
 ): Pair<Int, EditorUiState> {
     val maxFrameIdx = (projBefore.frameCount - 1).coerceAtLeast(0)
-    val uiFrameIdx = stBefore.currentFrameIndex.coerceIn(0, maxFrameIdx)
+    val aiFrameIdx = AiArtistRuntime.aiToolSession.activeFrameIndex.coerceIn(0, maxFrameIdx)
     val pendingAnimTask = AnimationTaskManager.nextActionableTask(task)
     val dirComp = AiArtistRuntime.activeDirectorSession?.plan?.components?.firstOrNull {
         pendingAnimTask == null || it.id == pendingAnimTask.id
@@ -1133,25 +1582,22 @@ private fun EditorViewModel.resolveGuidedFrameAndLayer(
     val frameIdx = if (
         nextIncomplete != null &&
         ((dirComp?.totalFrames ?: pendingAnimTask?.totalPlannedFrames ?: 1) > 1) &&
-        uiFrameIdx != nextIncomplete &&
-        (uiFrameIdx in (dirComp?.drawnCompleteFrames ?: pendingAnimTask?.completedFrames.orEmpty()))
+        aiFrameIdx != nextIncomplete &&
+        (aiFrameIdx in (dirComp?.drawnCompleteFrames ?: pendingAnimTask?.completedFrames.orEmpty()))
     ) {
         nextIncomplete
     } else {
-        uiFrameIdx
-    }
-    if (frameIdx != stBefore.currentFrameIndex) {
-        _uiState.update { it.copy(currentFrameIndex = frameIdx) }
+        aiFrameIdx
     }
     val guidedLayerIdx = pendingAnimTask?.layerId?.takeIf { it.isNotBlank() }?.let { lid ->
         projBefore.layers.indexOfFirst { it.id == lid }.takeIf { it >= 0 }
-    }
-    val stEffective = if (guidedLayerIdx != null && guidedLayerIdx != stBefore.activeLayerIndex) {
-        _uiState.update { it.copy(activeLayerIndex = guidedLayerIdx) }
-        stBefore.copy(currentFrameIndex = frameIdx, activeLayerIndex = guidedLayerIdx)
-    } else {
-        stBefore.copy(currentFrameIndex = frameIdx)
-    }
+    } ?: AiArtistRuntime.aiToolSession.activeLayerIndex.coerceIn(0, (projBefore.layers.size - 1).coerceAtLeast(0))
+    // Keep AI cursor isolated — NEVER mutate _uiState.currentFrameIndex or _uiState.activeLayerIndex!
+    AiArtistRuntime.aiToolSession = AiArtistRuntime.aiToolSession.copy(
+        activeFrameIndex = frameIdx,
+        activeLayerIndex = guidedLayerIdx,
+    )
+    val stEffective = stBefore.copy(currentFrameIndex = frameIdx, activeLayerIndex = guidedLayerIdx)
     return frameIdx to stEffective
 }
 
@@ -1301,7 +1747,6 @@ private suspend fun EditorViewModel.executeExpandedArtistCalls(
             commitMutation(recordUndo = (callIdx == 0), historyLabel = "AI: ${stage.title}") { workingProj }
             _uiState.update {
                 it.copy(
-                    activeLayerIndex = workingActiveLayer.coerceIn(0, (workingProj.layers.size - 1).coerceAtLeast(0)),
                     aiThinkingLabel = "Drawing on \"$activeLayerName\" (${callIdx + 1}/${expandedCalls.size})…",
                     aiArtistState = it.aiArtistState.copy(
                         task = workingTask.copy(
@@ -1310,6 +1755,9 @@ private suspend fun EditorViewModel.executeExpandedArtistCalls(
                     ),
                 )
             }
+            AiArtistRuntime.aiToolSession = AiArtistRuntime.aiToolSession.copy(
+                activeLayerIndex = workingActiveLayer.coerceIn(0, (workingProj.layers.size - 1).coerceAtLeast(0)),
+            )
             if (progressiveCfg.pacingDelayMs > 0L) delay(progressiveCfg.pacingDelayMs)
         }
     }
@@ -1370,14 +1818,16 @@ private fun EditorViewModel.applyPostArtistExecState(
             recordUndo = (expandedCallsCount <= 1 || exec.elementsAddedCount == 0),
             historyLabel = "AI: ${stage.title}",
         ) { exec.updatedProject }
-        _uiState.update {
-            it.copy(activeLayerIndex = exec.activeLayerIndex.coerceIn(0, (exec.updatedProject.layers.size - 1).coerceAtLeast(0)))
-        }
+        AiArtistRuntime.aiToolSession = AiArtistRuntime.aiToolSession.copy(
+            activeLayerIndex = exec.activeLayerIndex.coerceIn(0, (exec.updatedProject.layers.size - 1).coerceAtLeast(0)),
+        )
     }
 
     if (exec.requestedUndo) undoLastAiArtistStep()
     exec.requestedJumpToFrame?.let { jf ->
-        selectFrame(jf.coerceIn(0, (exec.updatedProject.frameCount - 1).coerceAtLeast(0)))
+        AiArtistRuntime.aiToolSession = AiArtistRuntime.aiToolSession.copy(
+            activeFrameIndex = jf.coerceIn(0, (exec.updatedProject.frameCount - 1).coerceAtLeast(0)),
+        )
     }
     applyAiInteractiveState(
         selectedElementIds = exec.selectedElementIds,
@@ -1756,6 +2206,7 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
             attempts = curStage.attempts,
             verified = false,
             notes = reason.take(96),
+            lastQcScore = qcReport.score,
         )
         pauseForManualReview = true
         extraObs = reason
@@ -1765,6 +2216,7 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
             attempts = nextAttempts,
             verified = qcReport.passedGate && (changeRatio > 0.002f || curStage.verified || exec.elementsAddedCount > 0 || stageFramesComplete),
             notes = stepResp.correctionsNote.ifBlank { "QC ${qcReport.score}/100 [$actualReviewSource] · ${stepResp.observation.take(44)}" },
+            lastQcScore = qcReport.score,
         )
         if (curIdx < updatedStages.lastIndex) {
             nextStageIdx = curIdx + 1
@@ -1782,6 +2234,7 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
                 attempts = nextAttempts,
                 verified = false,
                 notes = "Review retry limit (${curStage.maxAttempts}) reached: $defectNote".take(96),
+                lastQcScore = qcReport.score,
             )
             pauseForManualReview = true
             extraObs = "Stage \"${curStage.title}\" failed review $nextAttempts times (limit ${curStage.maxAttempts}). " +
@@ -1792,6 +2245,7 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
                 attempts = nextAttempts,
                 verified = false,
                 notes = defectNote.take(96),
+                lastQcScore = qcReport.score,
             )
             extraObs = "Post-drawing review [$actualReviewSource] rejected stage \"${curStage.title}\": ${reviewDefectSummary.joinToString("; ")}. Fix the affected frames/components."
         }
@@ -1806,6 +2260,7 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
                 attempts = curStage.attempts,
                 verified = false,
                 notes = blockNote.take(96),
+                lastQcScore = qcReport.score,
             )
             pauseForManualReview = true
             extraObs = blockNote
@@ -1823,6 +2278,7 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
                 attempts = curStage.attempts, // frame progression is expected, not a failed retry
                 verified = false,
                 notes = progressNote.take(96),
+                lastQcScore = qcReport.score,
             )
             extraObs = progressNote
         }
@@ -1832,6 +2288,7 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
             attempts = effectiveNextAttempts,
             verified = false,
             notes = gate.reason.take(96),
+            lastQcScore = qcReport.score,
         )
         if (gate.requireManualReview) {
             pauseForManualReview = true
@@ -1946,10 +2403,13 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
         generatedFps = generatedFps,
         modelLabel = nextTask.activeModelLabel,
         hasExportAction = finished || hasGeneratedSequence,
+        canRetry = pauseForManualReview,
+        isResumeTaskRetry = pauseForManualReview,
         retryPrompt = if (pauseForManualReview) nextTask.originalRequest else null,
         retryAttachFrame = attachFrameForRetry,
     )
     val memDirChat = File(getApplication<Application>().filesDir, "ai_chat_memory")
+    val nextChatList = _uiState.value.aiChatMessages + stepChatMsg
     val updatedChatMemory = AiStudioMemoryManager.recordTurnOutcome(
         memory = _uiState.value.aiMemory.copy(projectId = projectForInspect.id),
         userPrompt = nextTask.mainObjective,
@@ -1959,9 +2419,16 @@ private suspend fun EditorViewModel.evaluateAndRecordArtistStepOutcome(
         extraNextSteps = if (!finished && nextStageIdx < updatedStages.size) listOf("Next: ${updatedStages[nextStageIdx].title}") else emptyList(),
         extraDecisions = listOfNotNull(stepResp.decisionNote.takeIf { it.isNotBlank() }),
         extraIssues = exec.errors,
-        currentMessages = _uiState.value.aiChatMessages + stepChatMsg,
+        currentMessages = nextChatList,
     )
     AiStudioMemoryManager.save(memDirChat, updatedChatMemory)
+    AiChatHistoryStore.save(memDirChat, projectForInspect.id, nextChatList)
+    AiAgentForegroundService.updateProgressOnly(
+        context = getApplication(),
+        title = "AI Artist · ${nextTask.progressPercent}%",
+        detail = opSummary,
+        progress = nextTask.progressPercent,
+    )
 
     _uiState.update {
         it.copy(
@@ -2416,6 +2883,7 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
                         ),
                     )
                 }
+                persistAiChatMessages()
                 break
             }
 
@@ -2711,6 +3179,7 @@ private suspend fun EditorViewModel.runArtistExecutionLoop(
         }
     } finally {
         pendingReviewContactBmp?.recycle()
+        AiAgentForegroundService.stop(getApplication())
         _uiState.update {
             it.copy(
                 aiIsThinking = false,
@@ -2947,6 +3416,7 @@ internal fun EditorViewModel.generateUnifiedAiAnimatic(
                     aiThinkingLabel = "",
                 )
             }
+            persistAiChatMessages()
             showStatus("Animatic ready ($createdCount scenes)!")
         } catch (e: CancellationException) {
             throw e
@@ -2963,6 +3433,7 @@ internal fun EditorViewModel.generateUnifiedAiAnimatic(
                     aiThinkingLabel = "",
                 )
             }
+            persistAiChatMessages()
         }
     }
 }
@@ -3026,6 +3497,8 @@ private fun EditorViewModel.prepareArtistStepContext(
         symbols = state.symbols,
         activeLayerId = nextActionTask?.layerId?.takeIf { it.isNotBlank() } ?: readyTask.activeLayerId,
         layerEntries = readyTask.layerEntries,
+        aiAuthoredLayerIds = readyTask.aiAuthoredLayerIds,
+        aiAuthoredElementIds = readyTask.aiAuthoredElementIds,
     )
     val memorySummary = AiArtistWorkingMemory.buildCompactSummary(readyTask)
     val directorSession = AiArtistRuntime.activeDirectorSession?.copy(task = readyTask)

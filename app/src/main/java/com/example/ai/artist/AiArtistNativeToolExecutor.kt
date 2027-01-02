@@ -168,6 +168,22 @@ object AiArtistNativeToolExecutor {
             } else {
                 AiArtistWorkingMemory.computeOpSignature("$activeStageId:F$fi", call)
             }
+            if (opSig in ctx.task.declinedOpSignatures) {
+                skippedDuplicates++
+                ctx.applied.add("Skipped ${call.tool.name} (declined by user — human artwork preserved)")
+                ctx.opResults.add(
+                    DrawingOpResult(
+                        operationId = opId,
+                        tool = call.tool,
+                        status = DrawingOpStatus.SKIPPED_DUPLICATE,
+                        affectedLayerIds = listOfNotNull(call.layerId.takeIf { it.isNotBlank() }),
+                        affectedFrameIndices = listOf(fi),
+                        summary = "Skipped — user declined modifying human artwork",
+                        warnings = validation.warnings,
+                    )
+                )
+                continue
+            }
             if (isIdempotentTool) {
                 val priorOp = AnimationTaskManager.findCompletedOperation(ctx.task, call.operationId, opSig)
                 val alreadyExecutedSig = opSig in ctx.task.executedOpSignatures
@@ -279,6 +295,8 @@ object AiArtistNativeToolExecutor {
                             detail = "The AI wants to clear \"${target.name}\", which contains your existing artwork.",
                             affectedLayerName = target.name,
                             toolKind = call.tool,
+                            opSignature = opSig,
+                            affectedLayerId = target.id,
                         )
                         break
                     }
@@ -557,6 +575,8 @@ object AiArtistNativeToolExecutor {
                             detail = "The AI wants to erase strokes inside a region on \"${target.name}\".",
                             affectedLayerName = target.name,
                             toolKind = call.tool,
+                            opSignature = opSig,
+                            affectedLayerId = target.id,
                         )
                         break
                     }
@@ -576,6 +596,19 @@ object AiArtistNativeToolExecutor {
                     val f = target.frames.getOrNull(fi) ?: continue
                     val newColor = parseHexColor(call.colorHex) ?: continue
                     val gradEnd = parseHexColor(call.secondaryHex)
+                    val matchedForRecolor = f.elements.filter { matchesTarget(it, call) }
+                    val touchesUserRecolor = matchedForRecolor.any { it.id !in ctx.task.aiAuthoredElementIds }
+                    if (touchesUserRecolor && !ctx.userConfirmedDestructive && !call.confirmed) {
+                        ctx.pendingConfirm = ArtistPendingConfirmation(
+                            title = "Recolor your artwork?",
+                            detail = "The AI wants to recolor ${matchedForRecolor.count { it.id !in ctx.task.aiAuthoredElementIds }} human-made element(s) on \"${target.name}\" to ${call.colorHex}.",
+                            affectedLayerName = target.name,
+                            toolKind = call.tool,
+                            opSignature = opSig,
+                            affectedLayerId = target.id,
+                        )
+                        break
+                    }
                     var count = 0
                     val updatedEls = f.elements.map { el ->
                         if (matchesTarget(el, call)) {
@@ -603,6 +636,18 @@ object AiArtistNativeToolExecutor {
                     val f = target.frames.getOrNull(fi) ?: continue
                     val matching = f.elements.filter { matchesTarget(it, call) }
                     if (matching.isEmpty()) continue
+                    val touchesUserTransform = matching.any { it.id !in ctx.task.aiAuthoredElementIds }
+                    if (touchesUserTransform && !ctx.userConfirmedDestructive && !call.confirmed) {
+                        ctx.pendingConfirm = ArtistPendingConfirmation(
+                            title = "Modify your artwork?",
+                            detail = "The AI wants to move/scale/rotate ${matching.count { it.id !in ctx.task.aiAuthoredElementIds }} human-made element(s) on \"${target.name}\".",
+                            affectedLayerName = target.name,
+                            toolKind = call.tool,
+                            opSignature = opSig,
+                            affectedLayerId = target.id,
+                        )
+                        break
+                    }
                     val allPts = matching.flatMap { it.points }
                     val cx = allPts.map { it.x }.average().toFloat()
                     val cy = allPts.map { it.y }.average().toFloat()
@@ -645,6 +690,8 @@ object AiArtistNativeToolExecutor {
                             detail = "The AI wants to delete ${targets.size} element(s) on \"${target.name}\".",
                             affectedLayerName = target.name,
                             toolKind = call.tool,
+                            opSignature = opSig,
+                            affectedLayerId = target.id,
                         )
                         break
                     }
@@ -854,6 +901,9 @@ object AiArtistNativeToolExecutor {
                     if (!handledInteractive) {
                         val keepGoing = AiArtistExtendedToolOps.execute(ctx, call, ::matchesTarget)
                         if (!keepGoing) {
+                            ctx.pendingConfirm = ctx.pendingConfirm?.let { pc ->
+                                if (pc.opSignature.isBlank()) pc.copy(opSignature = opSig) else pc
+                            }
                             ctx.opResults.add(
                                 DrawingOpResult(
                                     operationId = opId,

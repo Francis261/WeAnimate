@@ -260,6 +260,16 @@ object AiArtistContextManager {
                 ),
             )
         }
+        if (state.declinedOpSignatures.isNotEmpty()) {
+            sections.add(
+                AiContextSection(
+                    "COLLABORATION_RULE",
+                    "HUMAN_COLLAB_NOTE: ${state.declinedOpSignatures.size} requested edit(s) on human-authored artwork were DECLINED by the user. Leave those human edits untouched, do NOT retry them, and continue remaining work cleanly.",
+                    protected = true,
+                    priority = 7,
+                ),
+            )
+        }
 
         // ---- optional sections (dropped first when the budget is tight) ----
         if (spatialContextSummary.isNotBlank()) {

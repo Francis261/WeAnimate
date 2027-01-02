@@ -89,8 +89,9 @@ data class ArtistStage(
     val status: ArtistStageStatus = ArtistStageStatus.PENDING,
     val notes: String = "",
     val attempts: Int = 0,
-    val maxAttempts: Int = 3,
+    val maxAttempts: Int = 20,
     val verified: Boolean = false,
+    val lastQcScore: Int? = null,
 )
 
 data class ArtistPendingConfirmation(
@@ -99,6 +100,15 @@ data class ArtistPendingConfirmation(
     val detail: String,
     val affectedLayerName: String,
     val toolKind: ArtistNativeToolKind,
+    val opSignature: String = "",
+    val affectedLayerId: String = "",
+)
+
+data class ArtistLayerChoice(
+    val id: String,
+    val name: String,
+    val isLocked: Boolean = false,
+    val isVisible: Boolean = true,
 )
 
 /**
@@ -176,16 +186,36 @@ data class ArtistTaskState(
     val contextCompactionCount: Int = 0,
     val contextEstimateTokens: Int = 0,
     val lastContextBudgetSource: String = "",
+    /** Op signatures the user explicitly declined so the AI skips them and keeps working. */
+    val declinedOpSignatures: Set<String> = emptySet(),
+    /** High-water progress percent so blocking/stopping never drops the bar back to 0%. */
+    val lastKnownProgressPercent: Int = 0,
 ) {
     val progressPercent: Int
         get() {
             if (isCompleted) return 100
-            if (stages.isEmpty()) return 0
+            if (stages.isEmpty()) return lastKnownProgressPercent.coerceIn(0, 99)
             val done = stages.count {
                 it.status == ArtistStageStatus.COMPLETED || it.status == ArtistStageStatus.SKIPPED
             }
-            val inProg = if (stages.any { it.status == ArtistStageStatus.IN_PROGRESS || it.status == ArtistStageStatus.NEEDS_REVISION }) 0.35f else 0f
-            return (((done + inProg) / stages.size.coerceAtLeast(1)) * 100f).toInt().coerceIn(0, 99)
+            val activeStage = stages.any {
+                it.status == ArtistStageStatus.IN_PROGRESS ||
+                    it.status == ArtistStageStatus.NEEDS_REVISION ||
+                    it.status == ArtistStageStatus.NEEDS_MANUAL_REVIEW
+            }
+            val frameFraction = if (animationTasks.isNotEmpty()) {
+                val totalPlanned = animationTasks.sumOf { it.totalPlannedFrames.coerceAtLeast(1) }
+                val totalDone = animationTasks.sumOf { it.completedFrameCount.coerceAtLeast(0) }
+                if (totalPlanned > 0) (totalDone.toFloat() / totalPlanned.toFloat()).coerceIn(0f, 0.99f) else 0f
+            } else 0f
+            val stepFraction = when {
+                activeStage && totalModelCalls > 0 -> (0.25f + (iterationCount.coerceAtLeast(1) * 0.08f)).coerceAtMost(0.85f)
+                activeStage -> 0.35f
+                else -> 0f
+            }
+            val stageProgress = (((done + stepFraction) / stages.size.coerceAtLeast(1)) * 100f).toInt()
+            val animProgress = (frameFraction * 100f).toInt()
+            return maxOf(lastKnownProgressPercent, stageProgress, animProgress).coerceIn(0, 99)
         }
 
     val currentStage: ArtistStage?

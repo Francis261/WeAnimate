@@ -179,6 +179,8 @@ object AiArtistWorkingMemory {
         o.put("contextCompactionCount", state.contextCompactionCount)
         o.put("contextEstimateTokens", state.contextEstimateTokens)
         o.put("lastContextBudgetSource", state.lastContextBudgetSource)
+        o.put("declinedOpSignatures", JSONArray(state.declinedOpSignatures.toList().takeLast(200)))
+        o.put("lastKnownProgressPercent", state.progressPercent)
 
         val stagesArr = JSONArray()
         state.stages.forEach { s ->
@@ -194,6 +196,7 @@ object AiArtistWorkingMemory {
                     put("attempts", s.attempts)
                     put("maxAttempts", s.maxAttempts)
                     put("verified", s.verified)
+                    if (s.lastQcScore != null) put("lastQcScore", s.lastQcScore)
                 }
             )
         }
@@ -303,8 +306,9 @@ object AiArtistWorkingMemory {
                     status = runCatching { ArtistStageStatus.valueOf(s.optString("status")) }.getOrDefault(ArtistStageStatus.PENDING),
                     notes = s.optString("notes", ""),
                     attempts = s.optInt("attempts", 0),
-                    maxAttempts = s.optInt("maxAttempts", 3),
+                    maxAttempts = s.optInt("maxAttempts", 20),
                     verified = s.optBoolean("verified", false),
+                    lastQcScore = if (s.has("lastQcScore") && !s.isNull("lastQcScore")) s.optInt("lastQcScore") else null,
                 )
             )
         }
@@ -436,6 +440,8 @@ object AiArtistWorkingMemory {
             contextCompactionCount = o.optInt("contextCompactionCount", 0),
             contextEstimateTokens = o.optInt("contextEstimateTokens", 0),
             lastContextBudgetSource = o.optString("lastContextBudgetSource", ""),
+            declinedOpSignatures = o.optStringList("declinedOpSignatures").toSet(),
+            lastKnownProgressPercent = o.optInt("lastKnownProgressPercent", 0),
         )
     }
 }

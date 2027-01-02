@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -170,7 +171,12 @@ fun AiStudioChatDialog(
     onSendAiArtistSteering: (String) -> Unit = {},
     onResolveAiArtistConfirm: (Boolean) -> Unit = {},
     onDismissAiArtist: () -> Unit = {},
+    onRetryResumeAiArtist: () -> Unit = onPauseResumeAiArtist,
     onRollbackAiTask: () -> Unit = {},
+    availableLayers: List<com.example.ai.artist.ArtistLayerChoice> = emptyList(),
+    onAcceptAiStage: (String) -> Unit = {},
+    onSkipAiStage: (String) -> Unit = {},
+    onReassignAiStageLayer: (String, String?, String?) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
 ) {
     var isFullscreen by remember { mutableStateOf(true) }
@@ -252,8 +258,13 @@ fun AiStudioChatDialog(
                 onSendAiArtistSteering = onSendAiArtistSteering,
                 onResolveAiArtistConfirm = onResolveAiArtistConfirm,
                 onDismissAiArtist = onDismissAiArtist,
+                onRetryResumeAiArtist = onRetryResumeAiArtist,
                 onRollbackAiTask = onRollbackAiTask,
-                onClose = onDismiss,
+                availableLayers = availableLayers,
+                onAcceptAiStage = onAcceptAiStage,
+                onSkipAiStage = onSkipAiStage,
+                onReassignAiStageLayer = onReassignAiStageLayer,
+                onClose = onMinimize,
                 isDocked = false,
             )
         }
@@ -419,7 +430,12 @@ fun AiDirectorChatPanel(
     onSendAiArtistSteering: (String) -> Unit = {},
     onResolveAiArtistConfirm: (Boolean) -> Unit = {},
     onDismissAiArtist: () -> Unit = {},
+    onRetryResumeAiArtist: () -> Unit = onPauseResumeAiArtist,
     onRollbackAiTask: () -> Unit = {},
+    availableLayers: List<com.example.ai.artist.ArtistLayerChoice> = emptyList(),
+    onAcceptAiStage: (String) -> Unit = {},
+    onSkipAiStage: (String) -> Unit = {},
+    onReassignAiStageLayer: (String, String?, String?) -> Unit = { _, _, _ -> },
     onClose: (() -> Unit)? = null,
     isDocked: Boolean = false,
     modifier: Modifier = Modifier,
@@ -585,12 +601,12 @@ fun AiDirectorChatPanel(
                     }
                     if (onClose != null) {
                         IconButton(
-                            onClick = onClose,
+                            onClick = onMinimize ?: onClose,
                             modifier = Modifier.testTag("ai_chat_close"),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = "Close",
+                                contentDescription = "Minimize",
                                 tint = TextSecondary,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -774,6 +790,29 @@ fun AiDirectorChatPanel(
                             fontSize = 10.sp,
                         )
                     }
+                    val dirCanRetry = !artistState.isRunning && !activeArtistTask.isCompleted && (
+                        activeArtistTask.isPaused ||
+                            activeArtistTask.isStopped ||
+                            dirSum?.overallStatusLabel?.equals("Blocked", ignoreCase = true) == true
+                        )
+                    if (dirCanRetry) {
+                        Surface(
+                            onClick = onRetryResumeAiArtist,
+                            shape = RoundedCornerShape(6.dp),
+                            color = BrandPink,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("ai_director_bar_retry_btn"),
+                        ) {
+                            Text(
+                                text = "Retry",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                     Text(
                         text = if (showDirectorPanel) "Hide" else "Manage",
                         color = BrandPink,
@@ -786,6 +825,8 @@ fun AiDirectorChatPanel(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(max = 440.dp)
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
                     AiArtistActivityPanel(
@@ -797,7 +838,13 @@ fun AiDirectorChatPanel(
                         onUndoLastStage = onUndoAiArtistStep,
                         onSendSteering = onSendAiArtistSteering,
                         onDismissTask = onDismissAiArtist,
+                        onCollapse = { showDirectorPanel = false },
+                        onRetryResume = onRetryResumeAiArtist,
                         onRollbackAiTask = onRollbackAiTask,
+                        availableLayers = availableLayers,
+                        onAcceptStage = onAcceptAiStage,
+                        onSkipStage = onSkipAiStage,
+                        onReassignStageLayer = onReassignAiStageLayer,
                     )
                 }
             }
@@ -1120,18 +1167,18 @@ fun AiDirectorChatPanel(
                                         onClick = { onResolveAiArtistConfirm(false) },
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(44.dp)
+                                            .height(48.dp)
                                             .testTag("ai_approval_reject"),
                                         shape = RoundedCornerShape(10.dp),
                                     ) {
-                                        Text("Reject", color = TextPrimary, fontSize = 12.sp)
+                                        Text("Decline (Skip)", color = TextPrimary, fontSize = 12.sp)
                                     }
                                     Button(
                                         onClick = { onResolveAiArtistConfirm(true) },
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD166)),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(44.dp)
+                                            .height(48.dp)
                                             .testTag("ai_approval_approve"),
                                         shape = RoundedCornerShape(10.dp),
                                     ) {
@@ -1676,6 +1723,21 @@ private fun AiMessageBubble(
                 fontSize = 14.sp,
                 lineHeight = 21.sp,
             )
+            if (message.isResumeTaskRetry && message.canRetry) {
+                Button(
+                    onClick = { onRetry(false) },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("ai_msg_retry_resume_btn"),
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Retry & Continue Where Stopped", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                }
+            }
         }
 
         // Structured Plan Card

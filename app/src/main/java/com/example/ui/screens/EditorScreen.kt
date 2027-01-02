@@ -408,13 +408,17 @@ import com.example.viewmodel.addAiRasterAssetToCanvas
 import com.example.viewmodel.dismissAiArtistPanel
 import com.example.viewmodel.generateAiStudioAsset
 import com.example.viewmodel.pauseResumeAiArtist
+import com.example.viewmodel.acceptArtistStageAndContinue
+import com.example.viewmodel.reassignArtistStageLayer
 import com.example.viewmodel.resolveAiArtistConfirmation
+import com.example.viewmodel.resumeArtistFromExactCheckpoint
 import com.example.viewmodel.setAiAutoApproveDestructiveActions
 import com.example.viewmodel.saveAiAnimatedClipToMyAssets
 import com.example.viewmodel.saveAiRasterAssetToMyAssets
 import com.example.viewmodel.rollbackCurrentAiDirectorTask
 import com.example.viewmodel.sendAiArtistSteering
 import com.example.viewmodel.setAiArtistRunMode
+import com.example.viewmodel.skipArtistStageAndContinue
 import com.example.viewmodel.startAutonomousAiArtist
 import com.example.viewmodel.stopAiArtist
 import com.example.viewmodel.undoLastAiArtistStep
@@ -1202,12 +1206,18 @@ fun EditorScreen(
                             onSelectArtistRunMode = { viewModel.setAiArtistRunMode(it) },
                             onStartAiArtist = { viewModel.startAutonomousAiArtist(it) },
                             onPauseResumeAiArtist = { viewModel.pauseResumeAiArtist() },
+                            onRetryResumeAiArtist = { viewModel.resumeArtistFromExactCheckpoint() },
                             onStopAiArtist = { viewModel.stopAiArtist() },
                             onUndoAiArtistStep = { viewModel.undoLastAiArtistStep() },
                             onSendAiArtistSteering = { viewModel.sendAiArtistSteering(it) },
                             onResolveAiArtistConfirm = { viewModel.resolveAiArtistConfirmation(it) },
                             onDismissAiArtist = { viewModel.dismissAiArtistPanel() },
                             onRollbackAiTask = { viewModel.rollbackCurrentAiDirectorTask() },
+                            onAcceptAiStage = { viewModel.acceptArtistStageAndContinue(it) },
+                            onSkipAiStage = { viewModel.skipArtistStageAndContinue(it) },
+                            onReassignAiStageLayer = { stageId, existingId, newName ->
+                                viewModel.reassignArtistStageLayer(stageId, existingId, newName)
+                            },
                             toolsContent = {
                                 val activeLayer = project.layers.getOrNull(state.activeLayerIndex)
                                 Row(
@@ -2711,13 +2721,27 @@ fun EditorScreen(
             onSelectArtistRunMode = { viewModel.setAiArtistRunMode(it) },
             onStartAiArtist = { viewModel.startAutonomousAiArtist(it) },
             onPauseResumeAiArtist = { viewModel.pauseResumeAiArtist() },
+            onRetryResumeAiArtist = { viewModel.resumeArtistFromExactCheckpoint() },
             onStopAiArtist = { viewModel.stopAiArtist() },
             onUndoAiArtistStep = { viewModel.undoLastAiArtistStep() },
             onSendAiArtistSteering = { viewModel.sendAiArtistSteering(it) },
             onResolveAiArtistConfirm = { viewModel.resolveAiArtistConfirmation(it) },
             onDismissAiArtist = { viewModel.dismissAiArtistPanel() },
             onRollbackAiTask = { viewModel.rollbackCurrentAiDirectorTask() },
-            onDismiss = { viewModel.setShowAiStudioDialog(false) },
+            availableLayers = project?.layers?.map {
+                com.example.ai.artist.ArtistLayerChoice(
+                    id = it.id,
+                    name = it.name,
+                    isLocked = it.isLocked,
+                    isVisible = it.isVisible,
+                )
+            }.orEmpty(),
+            onAcceptAiStage = { viewModel.acceptArtistStageAndContinue(it) },
+            onSkipAiStage = { viewModel.skipArtistStageAndContinue(it) },
+            onReassignAiStageLayer = { stageId, existingId, newName ->
+                viewModel.reassignArtistStageLayer(stageId, existingId, newName)
+            },
+            onDismiss = { viewModel.minimizeAiChat() },
         )
     }
     if (state.showAiProviderSettings) {
@@ -3248,7 +3272,7 @@ fun EditorScreen(
             },
         )
         // Live floating AI Artist HUD pinned at top of canvas so users can watch strokes arrive in real time
-        if (state.aiArtistState.isActive && !state.showAiStudioDialog) {
+        if (state.aiArtistState.isActive && !state.showAiStudioDialog && !state.aiChatMinimized) {
             androidx.compose.ui.window.Popup(
                 alignment = Alignment.TopCenter,
                 properties = androidx.compose.ui.window.PopupProperties(
@@ -3260,14 +3284,17 @@ fun EditorScreen(
                 AiArtistFloatingHud(
                     state = state.aiArtistState,
                     onPauseToggle = { viewModel.pauseResumeAiArtist() },
-                    onStop = { if (state.aiArtistState.isRunning) viewModel.stopAiArtist() else viewModel.dismissAiArtistPanel() },
+                    onStop = {
+                        if (state.aiArtistState.isRunning) viewModel.stopAiArtist()
+                        else viewModel.minimizeAiChat()
+                    },
                     onOpenPanel = { viewModel.setShowAiStudioDialog(true) },
                     modifier = Modifier
                         .statusBarsPadding()
                         .padding(top = 56.dp, start = 12.dp, end = 12.dp),
                 )
             }
-        } else if ((state.aiChatMinimized || state.aiIsThinking) && !state.showAiStudioDialog) {
+        } else if ((state.aiChatMinimized || state.aiIsThinking || state.aiArtistState.isRunning) && !state.showAiStudioDialog) {
             androidx.compose.ui.window.Popup(
                 alignment = Alignment.TopCenter,
                 properties = androidx.compose.ui.window.PopupProperties(
@@ -3276,9 +3303,15 @@ fun EditorScreen(
                     dismissOnClickOutside = false,
                 ),
             ) {
+                val activeArtistTask = state.aiArtistState.task
+                val pillStatus = when {
+                    activeArtistTask != null && state.aiArtistState.isRunning -> "Director ${activeArtistTask.progressPercent}% · ${activeArtistTask.lastOperation}"
+                    activeArtistTask != null && !activeArtistTask.isCompleted -> "Director ${activeArtistTask.progressPercent}% · Paused"
+                    else -> state.aiThinkingLabel
+                }
                 AiChatMinimizedPill(
-                    isRunning = state.aiIsThinking,
-                    statusText = state.aiThinkingLabel,
+                    isRunning = state.aiIsThinking || state.aiArtistState.isRunning,
+                    statusText = pillStatus,
                     modelLabel = if (state.aiProviderRegistry.activeProvider.protocol == com.example.ai.AiProviderProtocol.FIREBASE_GEMINI) {
                         state.selectedAiModel.shortName
                     } else {

@@ -117,6 +117,7 @@ data class AiChatMessage(
     val isError: Boolean = false,
     val isMaxTokenError: Boolean = false,
     val canRetry: Boolean = false,
+    val isResumeTaskRetry: Boolean = false,
     val retryPrompt: String? = null,
     val retryAttachFrame: Boolean = false,
 ) {

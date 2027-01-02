@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -63,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import com.example.ai.artist.AiArtistRunMode
 import com.example.ai.artist.AiArtistUiState
 import com.example.ai.artist.AnimationTaskStatus
+import com.example.ai.artist.ArtistLayerChoice
 import com.example.ai.artist.ArtistStageStatus
 import com.example.ui.theme.BrandPink
 import com.example.ui.theme.MonoFontFamily
@@ -201,12 +204,19 @@ fun AiArtistActivityPanel(
     onUndoLastStage: () -> Unit,
     onSendSteering: (note: String) -> Unit,
     onDismissTask: () -> Unit,
+    onCollapse: () -> Unit = onDismissTask,
+    onRetryResume: () -> Unit = onPauseToggle,
     onRollbackAiTask: () -> Unit = {},
+    availableLayers: List<ArtistLayerChoice> = emptyList(),
+    onAcceptStage: (stageId: String) -> Unit = {},
+    onSkipStage: (stageId: String) -> Unit = {},
+    onReassignStageLayer: (stageId: String, existingLayerId: String?, newLayerName: String?) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     var steerInput by remember { mutableStateOf("") }
     var launchPrompt by remember { mutableStateOf("") }
     var confirmRollback by remember { mutableStateOf(false) }
+    var selectedReviewStageId by remember { mutableStateOf<String?>(null) }
     val task = state.task
 
     Surface(
@@ -229,10 +239,8 @@ fun AiArtistActivityPanel(
                     Icon(Icons.Rounded.Brush, contentDescription = null, tint = BrandPink, modifier = Modifier.size(18.dp))
                     Text("Autonomous AI Artist", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
                 }
-                if (task != null && !state.isRunning) {
-                    IconButton(onClick = onDismissTask, modifier = Modifier.testTag("ai_artist_dismiss")) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Dismiss task", tint = TextSecondary, modifier = Modifier.size(18.dp))
-                    }
+                IconButton(onClick = onCollapse, modifier = Modifier.testTag("ai_artist_dismiss")) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Minimize AI Artist panel", tint = TextSecondary, modifier = Modifier.size(18.dp))
                 }
             }
 
@@ -319,8 +327,8 @@ fun AiArtistActivityPanel(
 
             // Objective & progress
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(task.mainObjective, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+                    Text(task.mainObjective, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
                     Text("${task.progressPercent}%", color = if (task.isCompleted) StudioSuccess else BrandPink, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
@@ -459,9 +467,9 @@ fun AiArtistActivityPanel(
                     }
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(task.lastOperation, color = OnionPrevBlue, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(task.lastOperation, color = OnionPrevBlue, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                     if (task.lastCritique.isNotBlank()) {
-                        Text(task.lastCritique, color = TextSecondary, fontSize = 11.sp, lineHeight = 14.5.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
+                        Text(task.lastCritique, color = TextSecondary, fontSize = 11.sp, lineHeight = 14.5.sp)
                     }
                 }
             }
@@ -522,27 +530,106 @@ fun AiArtistActivityPanel(
                 }
             }
 
-            // Stage checklist
+            // Stage checklist (tappable for manual review / override on any non-terminal stage)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 task.stages.forEach { st ->
                     val (icon, tint) = when (st.status) {
                         ArtistStageStatus.COMPLETED -> Icons.Rounded.CheckCircle to StudioSuccess
+                        ArtistStageStatus.SKIPPED -> Icons.Rounded.SkipNext to TextSecondary
                         ArtistStageStatus.IN_PROGRESS -> Icons.Rounded.Brush to BrandPink
                         ArtistStageStatus.NEEDS_REVISION -> Icons.Rounded.WarningAmber to Color(0xFFFFD166)
                         ArtistStageStatus.NEEDS_MANUAL_REVIEW -> Icons.Rounded.ErrorOutline to StudioError
                         ArtistStageStatus.FAILED -> Icons.Rounded.ErrorOutline to StudioError
                         else -> Icons.Rounded.RadioButtonUnchecked to TextSecondary
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    val isTerminal = st.status == ArtistStageStatus.COMPLETED || st.status == ArtistStageStatus.SKIPPED
+                    val isSelected = selectedReviewStageId == st.id
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (isSelected) tint.copy(alpha = 0.14f) else Color.Transparent,
+                        border = if (isSelected) BorderStroke(1.dp, tint.copy(alpha = 0.45f)) else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable(enabled = !isTerminal) {
+                                selectedReviewStageId = if (selectedReviewStageId == st.id) null else st.id
+                            }
+                            .testTag("ai_stage_row_${st.id}"),
                     ) {
-                        Icon(icon, contentDescription = st.status.label, tint = tint, modifier = Modifier.size(14.dp))
-                        Text(st.title, color = if (st.status == ArtistStageStatus.PENDING) TextSecondary else TextPrimary, fontSize = 11.5.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(st.status.label, color = tint, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Icon(icon, contentDescription = st.status.label, tint = tint, modifier = Modifier.size(15.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = st.title,
+                                    color = if (st.status == ArtistStageStatus.PENDING) TextSecondary else TextPrimary,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val meta = buildString {
+                                    append(st.targetLayerName.ifBlank { st.layerRole.label })
+                                    if (st.lastQcScore != null) append(" · QC ${st.lastQcScore}")
+                                    if (st.attempts > 0) append(" · ${st.attempts}/${st.maxAttempts}")
+                                }
+                                Text(
+                                    text = meta,
+                                    color = TextSecondary,
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 9.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = st.status.label,
+                                color = tint,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
+            }
+
+            // Stage Review & Manual Override card (auto-shown when blocked/review/paused, or for tapped stage)
+            val reviewStage = remember(task.stages, task.activeStageIndex, task.isPaused, task.isStopped, task.isCompleted, selectedReviewStageId) {
+                when {
+                    task.isCompleted -> null
+                    selectedReviewStageId != null -> task.stages.firstOrNull {
+                        it.id == selectedReviewStageId &&
+                            it.status != ArtistStageStatus.COMPLETED &&
+                            it.status != ArtistStageStatus.SKIPPED
+                    }
+                    else -> task.stages.firstOrNull {
+                        it.status == ArtistStageStatus.NEEDS_MANUAL_REVIEW || it.status == ArtistStageStatus.FAILED
+                    } ?: task.currentStage?.takeIf {
+                        it.status != ArtistStageStatus.COMPLETED &&
+                            it.status != ArtistStageStatus.SKIPPED &&
+                            (it.status == ArtistStageStatus.NEEDS_REVISION || !state.isRunning || task.isPaused || task.isStopped)
+                    }
+                }
+            }
+            if (reviewStage != null) {
+                AiStageReviewCard(
+                    stage = reviewStage,
+                    availableLayers = availableLayers,
+                    onAcceptStage = {
+                        selectedReviewStageId = null
+                        onAcceptStage(reviewStage.id)
+                    },
+                    onSkipStage = {
+                        selectedReviewStageId = null
+                        onSkipStage(reviewStage.id)
+                    },
+                    onReassignLayer = { existingId, newName ->
+                        selectedReviewStageId = null
+                        onReassignStageLayer(reviewStage.id, existingId, newName)
+                    },
+                )
             }
 
             // Last error if any
@@ -556,18 +643,43 @@ fun AiArtistActivityPanel(
                 }
             }
 
+            // Prominent Retry / Exact Resume button when blocked, retry-limited, or stopped
+            val needsExactResume = !state.isRunning && !task.isCompleted && (
+                task.isStopped ||
+                    task.isPaused ||
+                    state.directorSummary?.overallStatusLabel?.equals("Blocked", ignoreCase = true) == true ||
+                    task.stages.any { it.status == ArtistStageStatus.NEEDS_MANUAL_REVIEW || it.status == ArtistStageStatus.FAILED }
+                )
+            if (needsExactResume) {
+                Button(
+                    onClick = onRetryResume,
+                    colors = ButtonDefaults.buttonColors(containerColor = BrandPink),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("ai_artist_retry_resume_btn"),
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Retry & Continue (${task.progressPercent}%)",
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
             // Control buttons: Pause/Resume | Stop | Undo Stage
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!task.isCompleted && !task.isStopped) {
                     OutlinedButton(
-                        onClick = onPauseToggle,
+                        onClick = if (needsExactResume) onRetryResume else onPauseToggle,
                         modifier = Modifier.weight(1f).height(48.dp).testTag("ai_artist_pause_btn"),
                         contentPadding = PaddingValues(horizontal = 8.dp),
                         shape = RoundedCornerShape(10.dp),
                     ) {
-                        Icon(if (task.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(16.dp))
+                        Icon(if (task.isPaused || !state.isRunning) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, contentDescription = null, tint = OnionPrevBlue, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(if (task.isPaused) "Resume" else "Pause", color = OnionPrevBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(if (task.isPaused || !state.isRunning) "Resume" else "Pause", color = OnionPrevBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
                         onClick = onStop,
